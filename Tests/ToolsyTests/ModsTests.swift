@@ -762,6 +762,53 @@ struct ModPreferencesOfInstalledModsTests {
         await fixture.cleanUp()
     }
 
+    @Test func aTileIsAsWideAsItsQuickControlsNeedUntilTheUserChooses() async throws {
+        let fixture = try Fixture()
+        let quick = try await fixture.installConfirmed(try fixture.modFolder("q", Self.quickMod), id: "q")
+        let plain = try await fixture.installConfirmed(try fixture.modFolder("p", plainManifest("p")), id: "p")
+        let one = #"{"schema": 1, "id": "o", "name": "One", "version": "1", "commands": {"go": {"shell": "true"}}, "#
+            + #""quick": [{"type": "button", "label": "Go", "icon": "play.fill", "command": "go"}]}"#
+        let single = try await fixture.installConfirmed(try fixture.modFolder("o", one), id: "o")
+        let toggle = #"{"schema": 1, "id": "t", "name": "Toggle", "version": "1", "settings": {"on": false}, "#
+            + #""quick": [{"type": "toggle", "label": "On", "icon": "power", "bind": "on"}]}"#
+        let singleToggle = try await fixture.installConfirmed(try fixture.modFolder("t", toggle), id: "t")
+        let model = fixture.model
+
+        // A small tile has room for one button with an icon, in its corner; anything more needs a medium tile.
+        #expect(model.tileSize(of: plain) == .small)
+        #expect(model.tileSize(of: single) == .small)
+        #expect(model.tileSize(of: singleToggle) == .medium)
+        #expect(model.tileSize(of: quick) == .medium)
+        // The user's size wins, whatever the mod has; choosing the size the mod would have is no choice.
+        model.setTileSize(.wide, of: plain)
+        #expect(model.tileSize(of: plain) == .wide)
+        model.setTileSize(.medium, of: quick)
+        #expect(model.preferences.tileSize(of: "q") == nil)
+        model.setTileSize(.small, of: quick)
+        #expect(model.tileSize(of: quick) == .small)
+        model.setTileSize(.medium, of: quick)
+        #expect(model.preferences.tileSize(of: "q") == nil, "back to following its quick controls")
+
+        // A small tile shows a first button with an icon in its corner; a medium one a row of two, a wide one of four.
+        let shown = model.shownQuickControls(of: quick)
+        #expect(shown.map(\.index) == [0, 1, 2], "the last one waits for its when")
+        #expect(ModTileControls(columns: 1, shown: shown).corner?.index == 0)
+        #expect(ModTileControls(columns: 1, shown: shown).row.isEmpty)
+        #expect(ModTileControls(columns: 2, shown: shown).corner == nil)
+        #expect(ModTileControls(columns: 2, shown: shown).row.map(\.index) == [0, 1])
+        #expect(ModTileControls(columns: 3, shown: shown).row.map(\.index) == [0, 1, 2])
+        // A toggle or a picker first leaves all of them to the menu.
+        #expect(ModTileControls(columns: 1, shown: Array(shown.dropFirst())).corner == nil)
+
+        // Removed, the mod takes its size along.
+        model.remove(plain)
+        _ = try await fixture.waitForDialog()
+        fixture.panel.dismissDialog(confirmed: true)
+        try await fixture.waitUntil("the removal") { model.mod(id: "p") == nil }
+        #expect(model.preferences.tileSize(of: "p") == nil)
+        await fixture.cleanUp()
+    }
+
     @Test func aButtonThatAsksFirstAsksInThePanelOpenedOnItsMod() async throws {
         let fixture = try Fixture()
         let manifest = #"{"schema": 1, "id": "c", "name": "Careful", "version": "1", "commands": {"wipe": {"shell": "echo '{\"wiped\": true}'"}}, "#

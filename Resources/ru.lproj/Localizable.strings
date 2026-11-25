@@ -453,10 +453,12 @@
 "Show in the List of Mods" = "Показывать в списке модов";
 "Arrange Mods…" = "Упорядочить моды…";
 "List Style" = "Вид списка";
-"Cards" = "Карточки";
-"Compact" = "Компактно";
+"Grid" = "Сетка";
+"List" = "Список";
 "Hidden" = "Скрыт";
 "Drag a mod to move it. A hidden mod keeps working, and its widgets stay on the dashboard." = "Перетащите мод, чтобы переместить его. Скрытый мод продолжает работать, а его виджеты остаются на месте.";
+"Drag a tile to move it, and click it for its size. A hidden mod keeps working, and its widgets stay on the dashboard." = "Перетащите плитку, чтобы переместить её, или нажмите на неё, чтобы выбрать размер. Скрытый мод продолжает работать, а его виджеты остаются на месте.";
+"Tile Size" = "Размер плитки";
 "Move Up" = "Переместить выше";
 "Move Down" = "Переместить ниже";
 "Reorderable rows" = "Перетаскиваемые строки";

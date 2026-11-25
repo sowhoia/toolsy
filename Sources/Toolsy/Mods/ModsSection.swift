@@ -2,8 +2,8 @@ import AppKit
 import SwiftUI
 import ToolsyEngine
 
-/// The mods on the root page: a header with the install button, the mods in the user's order as cards or as the
-/// rows of one group, the hidden ones folded away at the end, the folders that failed to load, or the empty state.
+/// The mods on the root page: a header with the install button, the mods in the user's order as a grid of tiles or as
+/// the rows of one group, the hidden ones folded away at the end, the folders that failed to load, or the empty state.
 struct ModsSection: View {
     @Environment(ModsModel.self) private var model
     @Environment(PanelState.self) private var panel
@@ -40,10 +40,8 @@ struct ModsSection: View {
 
             if !shown.isEmpty {
                 switch preferences.listStyle {
-                case .cards:
-                    ForEach(shown) { mod in
-                        ModCard(mod: mod)
-                    }
+                case .grid:
+                    ModGrid(mods: shown, isEditing: false)
                 case .compact:
                     SectionGroup {
                         ForEach(shown) { mod in
@@ -78,73 +76,6 @@ struct ModsSection: View {
 
     private func chooseMods() {
         model.chooseAndInstall()
-    }
-}
-
-/// One installed mod as a card: icon, name, one status line and the main switch, and under them the mod's quick
-/// controls. Clicking it elsewhere opens the mod's page.
-private struct ModCard: View {
-    let mod: Mod
-    @Environment(ModsModel.self) private var model
-    @Environment(PanelState.self) private var panel
-
-    private static let padding: CGFloat = 10
-    private static let badgeSize: CGFloat = 32
-
-    var body: some View {
-        let appearance = model.appearance(of: mod)
-        let isOn = mod.hasSwitch && model.isSwitchedOn(mod)
-        let quick = model.shownQuickControls(of: mod)
-        // A mod that is on glows in its colour; one without a switch is always ready, so its badge is lit.
-        Tile(tint: isOn ? appearance.tint : nil, padding: Self.padding, action: { panel.push(.mod(mod.id)) }) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 10) {
-                    IconBadge(appearance.symbol, tint: appearance.tint, size: Self.badgeSize, isLit: isOn || !mod.hasSwitch)
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 5) {
-                            Text(appearance.name)
-                                .font(.system(size: 13, weight: .semibold))
-                                .lineLimit(1)
-                            ModAttention(mod: mod)
-                        }
-                        statusLine
-                    }
-                    Spacer(minLength: mod.hasSwitch ? GlassSwitch.trackSize.width + 12 : 0)
-                }
-                if !quick.isEmpty {
-                    // Room for the quick controls, which lie over it.
-                    Color.clear.frame(height: Metrics.controlHeight)
-                }
-            }
-        }
-        // The switch and the quick controls lie on top of the tile's button rather than inside it, so a click on them
-        // is theirs. The switch is centred on the badge's row.
-        .overlay(alignment: .topTrailing) {
-            if mod.hasSwitch {
-                ModSwitch(mod: mod)
-                    .padding(.top, Self.padding + (Self.badgeSize - GlassSwitch.trackSize.height) / 2)
-                    .padding(.trailing, 12)
-                    .debugAnchor("tile-switch:\(mod.id)")
-            }
-        }
-        .overlay(alignment: .bottom) {
-            if !quick.isEmpty {
-                ModQuickRow(mod: mod, controls: quick)
-                    .padding([.horizontal, .bottom], Self.padding)
-            }
-        }
-        .environment(\.modTint, appearance.tint)
-        .contextMenu { ModMenu(mod: mod) }
-        .debugAnchor("tile:\(mod.id)")
-    }
-
-    @ViewBuilder
-    private var statusLine: some View {
-        if let status = mod.status, !status.isEmpty {
-            ModStatus(mod: mod, status: status)
-        } else if let summary = mod.manifest.summary, !summary.isEmpty {
-            Text(summary).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-        }
     }
 }
 
@@ -196,7 +127,7 @@ private struct CompactModRow: View {
 }
 
 /// A mod's status with the dot of its level, or as plain text without one.
-private struct ModStatus: View {
+struct ModStatus: View {
     let mod: Mod
     let status: String
 
@@ -210,7 +141,7 @@ private struct ModStatus: View {
 }
 
 /// A quiet mark next to a mod's name when something needs the user: a failure or missing access.
-private struct ModAttention: View {
+struct ModAttention: View {
     let mod: Mod
     @Environment(ModsModel.self) private var model
 
@@ -239,8 +170,8 @@ private struct ModAttention: View {
     }
 }
 
-/// The context menu of a mod in the list: open it, switch it, use its quick controls, change how it looks or where it
-/// is listed, remove it.
+/// The context menu of a mod in the list: open it, switch it, use its quick controls, change how it looks, the size of its
+/// tile or where it is listed, remove it.
 struct ModMenu: View {
     let mod: Mod
     @Environment(ModsModel.self) private var model
@@ -261,6 +192,16 @@ struct ModMenu: View {
         ModQuickMenuItems(mod: mod)
         Divider()
         Button(String(localized: "Appearance…"), systemImage: "paintbrush") { panel.push(.modAppearance(mod.id)) }
+        if model.preferences.listStyle == .grid, !isHidden {
+            Picker(String(localized: "Tile Size"), systemImage: "square.resize", selection: Binding(
+                get: { model.tileSize(of: mod) },
+                set: { size in withAnimation(Motion.resolve(Motion.gentle, reduceMotion: reduceMotion)) { model.setTileSize(size, of: mod) } }
+            )) {
+                ForEach(WidgetSize.pickerOptions) { option in
+                    Text(option.label).tag(option.value)
+                }
+            }
+        }
         Button(isHidden ? String(localized: "Show in the List") : String(localized: "Hide from the List"),
                systemImage: isHidden ? "eye" : "eye.slash") {
             withAnimation(Motion.resolve(Motion.gentle, reduceMotion: reduceMotion)) { model.preferences.setHidden(!isHidden, mod.id) }
@@ -273,7 +214,7 @@ struct ModMenu: View {
     }
 }
 
-/// The main switch of a mod, on its tile and in its page header, in the mod's colour.
+/// The main switch of a mod, on its row in the compact list and in its page header, in the mod's colour.
 struct ModSwitch: View {
     let mod: Mod
     @Environment(ModsModel.self) private var model

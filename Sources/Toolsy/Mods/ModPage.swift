@@ -170,7 +170,7 @@ private struct ModWidgetsSection: View {
     }
 }
 
-/// How the mod looks in Toolsy, and whether it is in the list of mods.
+/// How the mod looks in Toolsy, whether it is in the list of mods, and how wide its tile is there.
 private struct PresentationSection: View {
     let mod: Mod
     @Environment(ModsModel.self) private var model
@@ -192,6 +192,13 @@ private struct PresentationSection: View {
                 set: { shown in withAnimation(Motion.resolve(Motion.gentle, reduceMotion: reduceMotion)) { preferences.setHidden(!shown, mod.id) } }
             ))
             .debugAnchor("mod-listed")
+            if preferences.listStyle == .grid, !preferences.isHidden(mod.id) {
+                PickerRow(String(localized: "Tile Size"), icon: "square.resize", selection: Binding(
+                    get: { model.tileSize(of: mod) },
+                    set: { model.setTileSize($0, of: mod) }
+                ), options: WidgetSize.pickerOptions)
+                .debugAnchor("mod-tile-size")
+            }
         }
     }
 }

@@ -206,6 +206,7 @@ struct TileGrid<Item: Identifiable, Tile: View, Accessory: View, Lifted: View, E
             if !active { cancelDrag() }  // a drag that ended without onEnded, e.g. its tile went away
         }
         .onChange(of: isEditing) { drag = nil }
+        .preference(key: TileGridDragKey.self, value: drag != nil)
     }
 
     // MARK: Tiles
@@ -340,6 +341,16 @@ struct TileGrid<Item: Identifiable, Tile: View, Accessory: View, Lifted: View, E
         } completion: {
             if drag?.isSettling == true { drag = nil }
         }
+    }
+}
+
+/// Whether a tile of a `TileGrid` is being dragged. A page with two grids raises the one being dragged in above the
+/// other, so the floating tile passes over the other grid rather than under it.
+nonisolated struct TileGridDragKey: PreferenceKey {
+    static let defaultValue = false
+
+    static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        value = value || nextValue()
     }
 }
 

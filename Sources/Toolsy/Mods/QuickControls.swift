@@ -63,6 +63,8 @@ struct ModQuickControl: View {
                 GlassSwitch(isOn: Binding(get: { isOn }, set: { set(toggle, $0) }), tint: tint, label: label)
             } else {
                 ToggleChip(label: label, isOn: isOn, tint: tint) { set(toggle, !isOn) }
+                    // A narrow chip cuts its text short; the tooltip has all of it.
+                    .help(control.help.flatMap { $0.isEmpty ? nil : $0 } ?? label)
             }
         case .picker(let picker):
             let options = ModInterface.options(of: picker, state: mod.state)

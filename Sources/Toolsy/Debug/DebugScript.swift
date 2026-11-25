@@ -27,7 +27,8 @@ import ToolsyShared
 ///     dashboard edit|done|reset|print|add <widget>|remove <widget>|move <widget> <index>
 ///               size <widget> small|medium|wide|style <widget> line|area|bar|unit <widget> bytes|bits
 ///               deviceline on|off
-///     modlist print|style cards|compact|hide <mod>|show <mod>|move <mod> <position>|look <mod> <json>|look <mod> reset
+///     modlist print|style grid|compact|hide <mod>|show <mod>|move <mod> <position>|size <mod> small|medium|wide
+///             look <mod> <json>|look <mod> reset
 ///     arrange                        (Arrange Mods… of a mod's context menu: Customise, scrolled to the mods)
 ///     statusmenu print|capture <name> (the menu bar icon's menu: its items and submenus, or a picture of it popped up on
 ///                                     the panel)
@@ -38,8 +39,8 @@ import ToolsyShared
 ///                                     failed or restarts Toolsy; print what the check found and the installation)
 ///
 /// Pages are root, settings, gallery, mod:<id> and appearance:<id>. Anchors are the names given with `debugAnchor`
-/// (`tile:<id>`, `widget:<widget>`, `widget-remove:<widget>`, `gallery:<widget>`, `edit-widgets`, `edit-done`,
-/// `option-size`, `fold:<section title>`, `widget-switch:<widget>`, `mod-reload`, `recent-runs`, `detail:memory`,
+/// (`tile:<id>`, `tile-switch:<id>`, `tile-listed:<id>`, `tile-option-size`, `widget:<widget>`, `widget-remove:<widget>`,
+/// `gallery:<widget>`, `edit-widgets`, `edit-done`, `option-size`, `fold:<section title>`, `widget-switch:<widget>`, `mod-reload`, `recent-runs`, `detail:memory`,
 /// `memory-optimize`, `memory-status`, `memory-dismiss`, `process-list:memory|cpu`, `process-quit:<n>` for the n-th quit
 /// control of the list, …; a widget is `cpu`, `gpu`, … or `mod:<mod>/<widget>`); a mod's control is `<id>/<index path>`
 /// or found by a field,
@@ -457,7 +458,7 @@ private final class Runner {
     /// Arranges and dresses the mods through the preferences, as Customise and Appearance do, and prints the list.
     func modList(_ rest: String) async throws {
         let preferences = mods.preferences
-        let usage = ScriptError("modlist print|style cards|compact|hide <mod>|show <mod>|move <mod> <position>|look <mod> <json>|reset")
+        let usage = ScriptError("modlist print|style grid|compact|hide <mod>|show <mod>|move <mod> <position>|size <mod> <size>|look <mod> <json>|reset")
         let parts = rest.split(separator: " ", maxSplits: 2).map(String.init)
         guard let command = parts.first else { throw usage }
         let mod = parts.count > 1 ? mods.mod(id: parts[1]) : nil
@@ -473,6 +474,9 @@ private final class Runner {
         case "move":
             guard let mod, parts.count == 3, let position = Int(parts[2]) else { throw usage }
             change = { preferences.move(mod.id, toPosition: position, among: self.mods.arrangedMods.map(\.id)) }
+        case "size":
+            guard let mod, parts.count == 3, let size = WidgetSize(rawValue: parts[2]) else { throw usage }
+            change = { self.mods.setTileSize(size, of: mod) }
         case "look":
             guard let mod, parts.count == 3 else { throw usage }
             let look = parts[2] == "reset" ? ModLook() : try JSONDecoder().decode(ModLook.self, from: Data(parts[2].utf8))
@@ -482,8 +486,9 @@ private final class Runner {
         withAnimation(Motion.gentle, change)
         let listed = mods.arrangedMods.map { mod in
             let look = preferences.look(of: mod.id)
-            return [mod.id, preferences.isHidden(mod.id) ? "hidden" : nil, look.name.map { "name=\($0)" }, look.icon.map { "icon=\($0)" },
-                    look.tint.map { "tint=\($0)" }].compactMap(\.self).joined(separator: ":")
+            return [mod.id, preferences.isHidden(mod.id) ? "hidden" : nil, "size=\(mods.tileSize(of: mod).rawValue)",
+                    look.name.map { "name=\($0)" }, look.icon.map { "icon=\($0)" }, look.tint.map { "tint=\($0)" }]
+                .compactMap(\.self).joined(separator: ":")
         }
         say("MODLIST style=\(preferences.listStyle.rawValue) \(listed.joined(separator: " "))")
         try await Task.sleep(for: .seconds(0.6))

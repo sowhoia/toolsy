@@ -6,6 +6,8 @@ struct RootPage: View {
     @Environment(PanelState.self) private var panel
     @Environment(DashboardStore.self) private var dashboard
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// A mod's tile is being dragged in Customise: the mods float above the dashboard for as long.
+    @State private var isDraggingMod = false
 
     var body: some View {
         PageScaffold("Toolsy") {
@@ -19,6 +21,8 @@ struct RootPage: View {
                     WidgetGallery()
                     DashboardSettings()
                     ModsArrangement()
+                        .onPreferenceChange(TileGridDragKey.self) { isDraggingMod = $0 }
+                        .zIndex(isDraggingMod ? 2 : 0)
                 }
                 .transition(.opacity)
             } else {

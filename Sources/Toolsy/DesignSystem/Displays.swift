@@ -24,20 +24,26 @@ struct StyledText: View {
 
 /// An SF Symbol on a tinted rounded square of glass, like the icons in System Settings. Unlit, for a mod that is
 /// switched off, the symbol keeps the colour on a faint wash of it, as a lamp that is out; it lights up when the
-/// mod comes on.
+/// mod comes on. `isRound` makes it a circle, the shape of a switch in Control Center (a mod's tile); `isBusy` puts a
+/// spinner in the symbol's place.
 struct IconBadge: View {
     private let symbol: String
     private let tint: Color
     private let size: CGFloat
     private let isLit: Bool
+    private let isRound: Bool
+    private let isBusy: Bool
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    init(_ symbol: String, tint: Color = .accentColor, size: CGFloat = Metrics.badgeSize, isLit: Bool = true) {
+    init(_ symbol: String, tint: Color = .accentColor, size: CGFloat = Metrics.badgeSize, isLit: Bool = true,
+         isRound: Bool = false, isBusy: Bool = false) {
         self.symbol = symbol
         self.tint = tint
         self.size = size
         self.isLit = isLit
+        self.isRound = isRound
+        self.isBusy = isBusy
     }
 
     var body: some View {
@@ -46,15 +52,25 @@ struct IconBadge: View {
             .foregroundStyle(isLit ? .white : unlitSymbol)
             .symbolEffect(.bounce, options: .nonRepeating, value: isLit)
             .symbolEffectsRemoved(reduceMotion)
+            .opacity(isBusy ? 0 : 1)
+            .overlay {
+                if isBusy {
+                    // On the colour the spinner is light, as the symbol is.
+                    ProgressView()
+                        .controlSize(.small)
+                        .environment(\.colorScheme, isLit ? .dark : colorScheme)
+                }
+            }
             .frame(width: size, height: size)
             .background {
-                let shape = RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+                let shape = RoundedRectangle(cornerRadius: isRound ? size / 2 : size * 0.28, style: isRound ? .circular : .continuous)
                 shape.fill(tint.opacity(isLit ? 1 : colorScheme == .dark ? 0.2 : 0.15))
                 shape.fill(LinearGradient(colors: [.white.opacity(0.24), .white.opacity(0)], startPoint: .top, endPoint: .center))
                     .opacity(isLit ? 1 : 0)
                 GlassRim(shape: shape, intensity: 0.7, lineWidth: 0.75)
             }
             .animation(Motion.fade, value: isLit)
+            .animation(Motion.fade, value: isBusy)
             .accessibilityHidden(true)
     }
 

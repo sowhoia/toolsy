@@ -33,7 +33,7 @@ struct WidgetID: Hashable, Codable, Sendable, RawRepresentable {
     }
 }
 
-/// How many of the dashboard's three columns a tile takes.
+/// How many of the three columns of a grid a tile takes: a widget's on the dashboard, or a mod's in the list of mods.
 enum WidgetSize: String, Codable, CaseIterable, Sendable {
     case small, medium, wide
 

@@ -19,9 +19,10 @@ struct ModPreferencesTests {
         preferences.arranged(ids, id: { $0 }, name: { Self.names[$0] ?? $0 })
     }
 
-    @Test func withoutAFileModsAreListedByNameAsCards() {
+    @Test func withoutAFileModsAreListedByNameInAGrid() {
         let preferences = ModPreferences(file: temporaryFile())
-        #expect(preferences.listStyle == .cards)
+        #expect(preferences.listStyle == .grid)
+        #expect(preferences.tileSize(of: "a") == nil)
         // By name in the user's language, ignoring case; the same name by id.
         #expect(arranged(preferences, ["c", "b", "d", "a"]) == ["a", "d", "b", "c"])
         #expect(!preferences.isHidden("a"))
@@ -71,12 +72,15 @@ struct ModPreferencesTests {
         preferences.move("b", toPosition: 0, among: ["a", "b"])
         preferences.setHidden(true, "a")
         preferences.setLook(ModLook(name: "Coffee", icon: "cup.and.saucer.fill", tint: "brown"), of: "b", originalName: "Beta")
+        preferences.setTileSize(.wide, of: "b")
 
         let read = ModPreferences(file: file)
         #expect(read.listStyle == .compact)
         #expect(read.order == ["b", "a"])
         #expect(read.isHidden("a"))
         #expect(read.look(of: "b") == ModLook(name: "Coffee", icon: "cup.and.saucer.fill", tint: "brown"))
+        #expect(read.tileSize(of: "b") == .wide)
+        #expect(read.tileSize(of: "a") == nil)
 
         read.setHidden(false, "a")
         #expect(!ModPreferences(file: file).isHidden("a"))
@@ -89,7 +93,7 @@ struct ModPreferencesTests {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try Data(contents.utf8).write(to: file)
             let preferences = ModPreferences(file: file)
-            #expect(preferences.listStyle == .cards)
+            #expect(preferences.listStyle == .grid)
             #expect(preferences.order.isEmpty)
             #expect(try String(contentsOf: file, encoding: .utf8) == contents)
 
@@ -103,13 +107,48 @@ struct ModPreferencesTests {
         let file = temporaryFile()
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         let looks = #"{"a": {}, "b": {"tint": "red"}, "c": {"name": " \n "}, "d": {"name": "Two\nlines ", "icon": ""}}"#
-        try Data(#"{"version": 1, "listStyle": "tiles", "order": ["b", "a", "b"], "looks": \#(looks)}"#.utf8).write(to: file)
+        let sizes = #"{"a": "wide", "b": "huge", "c": 2, "d": null, "e": {"columns": 2}}"#
+        try Data(#"{"version": 1, "listStyle": "tiles", "order": ["b", "a", "b"], "looks": \#(looks), "tileSizes": \#(sizes)}"#.utf8)
+            .write(to: file)
         let preferences = ModPreferences(file: file)
-        #expect(preferences.listStyle == .cards)
+        #expect(preferences.listStyle == .grid)
         #expect(preferences.order == ["b", "a"])
         #expect(preferences.hidden.isEmpty)
+        // A size this version cannot read is no size chosen, and costs nothing else.
+        #expect(preferences.tileSizes == ["a": .wide])
         // Looks are tidied as the panel keeps them: no blank names, one line.
         #expect(preferences.looks == ["b": ModLook(tint: "red"), "d": ModLook(name: "Two lines")])
+        cleanUp(preferences)
+    }
+
+    @Test func tileSizesThatAreNotAnObjectAreNone() throws {
+        let file = temporaryFile()
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(#"{"version": 1, "order": ["b"], "tileSizes": ["wide"]}"#.utf8).write(to: file)
+        let preferences = ModPreferences(file: file)
+        #expect(preferences.order == ["b"])
+        #expect(preferences.tileSizes.isEmpty)
+        cleanUp(preferences)
+    }
+
+    @Test func theCardsOfTheLastVersionAreNowTheGrid() throws {
+        let file = temporaryFile()
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        // What Toolsy 1.1.1 wrote, without tile sizes.
+        try Data(#"{"version": 1, "listStyle": "cards", "order": ["b"], "hidden": ["a"], "looks": {}}"#.utf8).write(to: file)
+        let preferences = ModPreferences(file: file)
+        #expect(preferences.listStyle == .grid)
+        #expect(preferences.order == ["b"])
+        #expect(preferences.isHidden("a"))
+        #expect(preferences.tileSizes.isEmpty)
+
+        // Saved again, the file names the grid and keeps what the older version reads.
+        preferences.setTileSize(.medium, of: "b")
+        let saved = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        #expect(saved["listStyle"] as? String == "grid")
+        #expect(saved["tileSizes"] as? [String: String] == ["b": "medium"])
+        #expect(saved["order"] as? [String] == ["b"])
+        #expect(saved["hidden"] as? [String] == ["a"])
         cleanUp(preferences)
     }
 
@@ -133,10 +172,12 @@ struct ModPreferencesTests {
         preferences.move("b", toPosition: 0, among: ["a", "b"])
         preferences.setHidden(true, "b")
         preferences.setLook(ModLook(tint: "red"), of: "b", originalName: "Beta")
+        preferences.setTileSize(.wide, of: "b")
         preferences.forget(modID: "b")
         #expect(preferences.order == ["a"])
         #expect(!preferences.isHidden("b"))
         #expect(preferences.looks.isEmpty)
+        #expect(preferences.tileSize(of: "b") == nil)
         #expect(ModPreferences(file: preferences.file).order == ["a"])
         cleanUp(preferences)
     }

@@ -10,11 +10,6 @@ struct WidgetOptions: View {
     @Environment(DashboardStore.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private static let sizes = [
-        PickerOption(value: WidgetSize.small, label: String(localized: "Small")),
-        PickerOption(value: WidgetSize.medium, label: String(localized: "Medium")),
-        PickerOption(value: WidgetSize.wide, label: String(localized: "Wide")),
-    ]
     private static let chartStyles = [
         PickerOption(value: ChartStyle.line, label: String(localized: "Line")),
         PickerOption(value: ChartStyle.area, label: String(localized: "Area")),
@@ -28,7 +23,8 @@ struct WidgetOptions: View {
     var body: some View {
         let id = widget.id
         SectionGroup(widget.info.name) {
-            PickerRow(String(localized: "Size"), selection: binding(widget.size) { store.setSize($0, of: id) }, options: Self.sizes)
+            PickerRow(String(localized: "Size"), selection: binding(widget.size) { store.setSize($0, of: id) },
+                      options: WidgetSize.pickerOptions)
                 .debugAnchor("option-size")
             if widget.info.defaultChartStyle != nil {
                 PickerRow(String(localized: "Chart"), selection: binding(widget.chartStyle) { store.setChartStyle($0, of: id) },
@@ -52,6 +48,15 @@ struct WidgetOptions: View {
             withAnimation(Motion.resolve(Motion.gentle, reduceMotion: reduceMotion)) { set(new) }
         })
     }
+}
+
+extension WidgetSize {
+    /// The sizes of a tile as a picker offers them, a widget's or a mod's.
+    static let pickerOptions = [
+        PickerOption(value: WidgetSize.small, label: String(localized: "Small")),
+        PickerOption(value: WidgetSize.medium, label: String(localized: "Medium")),
+        PickerOption(value: WidgetSize.wide, label: String(localized: "Wide")),
+    ]
 }
 
 /// The widgets that are not on the dashboard, built-in and from mods; a click adds one.

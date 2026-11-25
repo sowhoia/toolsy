@@ -7,8 +7,9 @@ private let logger = Logger(subsystem: ToolsyPaths.bundleIdentifier, category: "
 
 /// How the list of mods on the root page is drawn.
 enum ModListStyle: String, Codable, CaseIterable, Sendable {
-    /// A card per mod, its status under its name.
-    case cards
+    /// A tile per mod in a grid of three columns, each tile as wide as the user chose or the mod's quick controls need.
+    /// It replaced the cards of Toolsy 1.1.1, a full-width card per mod, whose `cards` reads as the grid.
+    case grid
     /// The mods as the rows of one group, the status beside the name.
     case compact
 }
@@ -59,12 +60,12 @@ struct ModLook: Codable, Equatable, Sendable {
     static let maxNameLength = 80
 }
 
-/// The user's arrangement of the installed mods (their order, the ones hidden from the list, the list's style) and the
-/// looks they gave mods. Saved in `ModPreferences.json` in the data root after every change. One instance lives for the
-/// life of the app, owned by `ModsModel`.
+/// The user's arrangement of the installed mods (their order, the ones hidden from the list, the list's style, the size of
+/// each mod's tile) and the looks they gave mods. Saved in `ModPreferences.json` in the data root after every change. One
+/// instance lives for the life of the app, owned by `ModsModel`.
 ///
 /// Loading never fails: without a file, or with one that cannot be read or comes from a newer Toolsy, the mods are
-/// listed by name as cards and the file is left alone until the user changes something.
+/// listed by name in a grid and the file is left alone until the user changes something.
 @Observable
 final class ModPreferences {
     static let version = 1
@@ -73,6 +74,8 @@ final class ModPreferences {
     private(set) var order: [String]
     private(set) var hidden: Set<String>
     private(set) var looks: [String: ModLook]
+    /// The sizes the user chose for tiles; a mod missing from it has the size its quick controls need.
+    private(set) var tileSizes: [String: WidgetSize]
     var listStyle: ModListStyle {
         didSet { if listStyle != oldValue { save() } }
     }
@@ -85,7 +88,8 @@ final class ModPreferences {
         order = saved?.order ?? []
         hidden = saved?.hidden ?? []
         looks = saved?.looks ?? [:]
-        listStyle = saved?.listStyle ?? .cards
+        tileSizes = saved?.tileSizes ?? [:]
+        listStyle = saved?.listStyle ?? .grid
     }
 
     // MARK: Order
@@ -133,6 +137,17 @@ final class ModPreferences {
         }
     }
 
+    // MARK: Tiles
+
+    func tileSize(of id: String) -> WidgetSize? {
+        tileSizes[id]
+    }
+
+    /// Nil gives the tile the size its quick controls need again.
+    func setTileSize(_ size: WidgetSize?, of id: String) {
+        change { $0.tileSizes[id] = size }
+    }
+
     // MARK: Looks
 
     func look(of id: String) -> ModLook {
@@ -155,42 +170,49 @@ final class ModPreferences {
             preferences.order.removeAll { $0 == modID }
             preferences.hidden.remove(modID)
             preferences.looks[modID] = nil
+            preferences.tileSizes[modID] = nil
         }
     }
 
     // MARK: File
 
-    /// `ModPreferences.json`. Every field but the version may be missing; a list style this version does not know
-    /// reads as cards.
+    /// `ModPreferences.json`. Every field but the version may be missing; a list style this version does not know (the
+    /// `cards` of 1.1.1 too) reads as the grid, and a tile size it does not know as none chosen.
     private struct Saved: Codable, Equatable {
         var version: Int
         var listStyle: ModListStyle
         var order: [String]
         var hidden: Set<String>
         var looks: [String: ModLook]
+        var tileSizes: [String: WidgetSize]
 
         private enum CodingKeys: String, CodingKey {
-            case version, listStyle, order, hidden, looks
+            case version, listStyle, order, hidden, looks, tileSizes
         }
 
-        init(version: Int, listStyle: ModListStyle, order: [String], hidden: Set<String>, looks: [String: ModLook]) {
+        init(version: Int, listStyle: ModListStyle, order: [String], hidden: Set<String>, looks: [String: ModLook],
+             tileSizes: [String: WidgetSize]) {
             self.version = version
             self.listStyle = listStyle
             self.order = order
             self.hidden = hidden
             self.looks = looks
+            self.tileSizes = tileSizes
         }
 
         init(from decoder: any Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             version = try container.decode(Int.self, forKey: .version)
-            listStyle = try container.decodeIfPresent(String.self, forKey: .listStyle).flatMap(ModListStyle.init(rawValue:)) ?? .cards
+            listStyle = try container.decodeIfPresent(String.self, forKey: .listStyle).flatMap(ModListStyle.init(rawValue:)) ?? .grid
             var seen: Set<String> = []
             order = (try container.decodeIfPresent([String].self, forKey: .order) ?? []).filter { seen.insert($0).inserted }
             hidden = Set(try container.decodeIfPresent([String].self, forKey: .hidden) ?? [])
             // Tidied as `setLook` keeps them, so a hand-edited file cannot give a mod a blank name.
             looks = (try container.decodeIfPresent([String: ModLook].self, forKey: .looks) ?? [:])
                 .mapValues(\.tidied).filter { !$0.value.isEmpty }
+            // Read entry by entry, so that a size written by hand or by a newer Toolsy costs only itself.
+            tileSizes = ((try? container.decodeIfPresent([String: Lenient<String>].self, forKey: .tileSizes)) ?? [:])
+                .compactMapValues { $0.value.flatMap(WidgetSize.init(rawValue:)) }
         }
 
         func encode(to encoder: any Encoder) throws {
@@ -200,6 +222,7 @@ final class ModPreferences {
             try container.encode(order, forKey: .order)
             try container.encode(hidden.sorted(), forKey: .hidden)
             try container.encode(looks, forKey: .looks)
+            try container.encode(tileSizes, forKey: .tileSizes)
         }
     }
 
@@ -207,12 +230,22 @@ final class ModPreferences {
         var version: Int
     }
 
+    /// A value that may be of another type than expected; then it is nil.
+    private struct Lenient<Value: Decodable>: Decodable {
+        let value: Value?
+
+        init(from decoder: any Decoder) throws {
+            value = try? decoder.singleValueContainer().decode(Value.self)
+        }
+    }
+
     private var saved: Saved {
-        get { Saved(version: Self.version, listStyle: listStyle, order: order, hidden: hidden, looks: looks) }
+        get { Saved(version: Self.version, listStyle: listStyle, order: order, hidden: hidden, looks: looks, tileSizes: tileSizes) }
         set {
             order = newValue.order
             hidden = newValue.hidden
             looks = newValue.looks
+            tileSizes = newValue.tileSizes
         }
     }
 
