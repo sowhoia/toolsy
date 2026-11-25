@@ -1,4 +1,3 @@
-import CoreGraphics
 import ToolsyShared
 
 /// Names a widget in the saved layout: a built-in one by its metric (`cpu`), a mod's as
@@ -85,91 +84,5 @@ struct DashboardLayout: Codable, Equatable, Sendable {
         return DashboardLayout(widgets: metrics.map {
             PlacedWidget(id: .builtIn($0), size: $0 == .network ? .medium : nil)
         })
-    }
-}
-
-// MARK: Grid
-
-/// A tile's place in the three-column grid.
-nonisolated struct GridSlot: Equatable, Sendable {
-    var row: Int
-    var column: Int
-    var span: Int
-}
-
-nonisolated enum GridPacking {
-    static let columns = 3
-
-    /// Places tiles that want `spans` columns, in order: a row takes tiles until the next one does not
-    /// fit, and the last tile of a row that is not full stretches to its end, so the grid has no holes.
-    static func pack(_ spans: [Int]) -> [GridSlot] {
-        var slots: [GridSlot] = []
-        var row = 0, column = 0
-        func closeRow() {
-            slots[slots.count - 1].span += columns - column
-            row += 1
-            column = 0
-        }
-        for wanted in spans {
-            let span = min(max(wanted, 1), columns)
-            if column + span > columns { closeRow() }
-            slots.append(GridSlot(row: row, column: column, span: span))
-            column += span
-            if column == columns {
-                row += 1
-                column = 0
-            }
-        }
-        if column > 0 { closeRow() }
-        return slots
-    }
-
-    static func rowCount(_ slots: [GridSlot]) -> Int {
-        slots.map(\.row).max().map { $0 + 1 } ?? 0
-    }
-
-    /// Where a dragged tile goes: the position in the order whose slot for it is under the pointer, or
-    /// closest to it. It depends only on the pointer, so the tiles never flip back and forth while it rests.
-    static func dropIndex(of dragged: Int, spans: [Int], at point: CGPoint, in geometry: GridGeometry) -> Int {
-        var others = spans
-        let span = others.remove(at: dragged)
-        var best = (index: dragged, distance: CGFloat.infinity, centre: CGFloat.infinity)
-        for index in 0...others.count {
-            var order = others
-            order.insert(span, at: index)
-            let frame = geometry.frame(of: pack(order)[index])
-            let dx = max(frame.minX - point.x, 0, point.x - frame.maxX)
-            let dy = max(frame.minY - point.y, 0, point.y - frame.maxY)
-            let distance = (dx * dx + dy * dy).squareRoot()
-            let centre = hypot(frame.midX - point.x, frame.midY - point.y)
-            if (distance, centre) < (best.distance, best.centre) {
-                best = (index, distance, centre)
-            }
-        }
-        return best.index
-    }
-}
-
-/// Frames of grid slots for a grid of a given width whose rows are all `tileHeight` tall.
-nonisolated struct GridGeometry: Equatable, Sendable {
-    var width: CGFloat
-    var tileHeight: CGFloat
-    var spacing: CGFloat
-
-    var columnWidth: CGFloat {
-        max(0, (width - spacing * CGFloat(GridPacking.columns - 1)) / CGFloat(GridPacking.columns))
-    }
-
-    func width(ofSpan span: Int) -> CGFloat {
-        columnWidth * CGFloat(span) + spacing * CGFloat(span - 1)
-    }
-
-    func frame(of slot: GridSlot) -> CGRect {
-        CGRect(x: (columnWidth + spacing) * CGFloat(slot.column), y: (tileHeight + spacing) * CGFloat(slot.row),
-               width: width(ofSpan: slot.span), height: tileHeight)
-    }
-
-    func height(rows: Int) -> CGFloat {
-        rows > 0 ? tileHeight * CGFloat(rows) + spacing * CGFloat(rows - 1) : 0
     }
 }
