@@ -46,6 +46,7 @@ final class BatteryReader {
         }
         let voltage = property("Voltage")  // mV
         let amperage = property("InstantAmperage") ?? property("Amperage")  // mA, signed
+        let batteryData = numbers(in: "BatteryData")
         return BatteryReading(
             percent: Int((Double(current) / Double(maximum) * 100).rounded()),
             isCharging: battery[kIOPSIsChargingKey] as? Bool ?? false,
@@ -54,7 +55,7 @@ final class BatteryReader {
             minutesToEmpty: minutes(kIOPSTimeToEmptyKey),
             minutesToFull: minutes(kIOPSTimeToFullChargeKey),
             cycleCount: property("CycleCount").map(Int.init),
-            maximumCapacity: Self.maximumCapacity(property),
+            maximumCapacity: Self.maximumCapacity(entry: property, batteryData: batteryData),
             watts: voltage.flatMap { volts in amperage.map { Double(volts) * Double($0) / 1_000_000 } }
         )
     }
@@ -68,6 +69,12 @@ final class BatteryReader {
         guard let design = property("DesignCapacity"), design > 0,
               let full = property("NominalChargeCapacity") ?? property("AppleRawMaxCapacity"), full > 0 else { return nil }
         return Double(full) / Double(design)
+    }
+
+    /// The same from the entry's own properties, else from its `BatteryData`: macOS 27 keeps the capacities in mAh only
+    /// there, where earlier systems have them on the entry too.
+    static func maximumCapacity(entry: (String) -> Int64?, batteryData: [String: Int64]) -> Double? {
+        maximumCapacity { entry($0) ?? batteryData[$0] }
     }
 
     /// The power source description of the internal battery.
@@ -86,5 +93,13 @@ final class BatteryReader {
         // The registry stores the signed current as an unsigned 64-bit number; int64Value
         // reinterprets it correctly.
         return value.int64Value
+    }
+
+    /// The numbers of a dictionary property of the entry; empty when it has none.
+    private func numbers(in key: String) -> [String: Int64] {
+        guard service != 0,
+              let dictionary = IORegistryEntryCreateCFProperty(service, key as CFString, kCFAllocatorDefault, 0)?
+                  .takeRetainedValue() as? [String: Any] else { return [:] }
+        return dictionary.compactMapValues { ($0 as? NSNumber)?.int64Value }
     }
 }

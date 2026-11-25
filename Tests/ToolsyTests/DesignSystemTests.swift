@@ -152,6 +152,14 @@ struct BatteryHealthTests {
         #expect(BatteryReader.maximumCapacity { new[$0] } == 4700.0 / 4629)
     }
 
+    @Test func onMacOS27TheCapacitiesAreReadFromBatteryData() {
+        // macOS 27 has them only in the entry's BatteryData; where the entry has them too, the entry's come first.
+        let batteryData: [String: Int64] = ["DesignCapacity": 4629, "NominalChargeCapacity": 4262, "AppleRawMaxCapacity": 4135]
+        #expect(BatteryReader.maximumCapacity(entry: { _ in nil }, batteryData: batteryData) == 4262.0 / 4629)
+        #expect(BatteryReader.maximumCapacity(entry: { entry[$0] }, batteryData: batteryData) == 4399.0 / 4629)
+        #expect(BatteryReader.maximumCapacity(entry: { _ in nil }, batteryData: [:]) == nil)
+    }
+
     @Test func withoutBothCapacitiesItIsUnknown() {
         let entries: [[String: Int64]] = [
             ["DesignCapacity": 4629, "MaxCapacity": 100],  // only a percentage of the full charge
