@@ -174,6 +174,10 @@ profile "36 (5GHz, 80MHz)" spairport_security_mode_wpa3_personal "-58 dBm / -92 
 cp -R "$data/wifi" "$data/weak"
 profile "6 (2GHz, 20MHz)" spairport_security_mode_none "-75 dBm / -90 dBm" >"$data/weak/profile.json"
 
+# The same network as macOS 27 reports it, with the first letter of the security mode missing.
+cp -R "$data/wifi" "$data/wifi27"
+profile "36 (5GHz, 80MHz)" pairport_security_mode_wpa3_transition "-58 dBm / -92 dBm" >"$data/wifi27/profile.json"
+
 # The same network when system_profiler fails.
 cp -R "$data/wifi" "$data/no-profile"
 rm "$data/no-profile/profile.json"
@@ -241,6 +245,7 @@ keys=$($jq -c keys "$data/out")
 expect '.ipv6All[0].subtitle == "Временный" and .ipv6All[1].subtitle == "Постоянный"' read "$stubbed" FIXTURES="$data/wifi" TOOLSY_EVENT=network TOOLSY_LOCALE=ru-ru
 expect '.channel == "6" and .band == "2" and .width == "20" and .signalLevel == "error" and .security == "None"' read "$stubbed" FIXTURES="$data/weak" TOOLSY_EVENT=wake
 expect '.security == "Нет"' read "$stubbed" FIXTURES="$data/weak" TOOLSY_LOCALE=ru
+expect '.security == "WPA3 Transition"' read "$stubbed" FIXTURES="$data/wifi27"
 expect '.address == "192.0.2.10" and .dns != null and .channel == null and .signal == null and (.wifiProblem | startswith("Wi-Fi details could not be read"))' read "$stubbed" FIXTURES="$data/no-profile"
 expect '.interface == "en7" and .kind == "Desk \"LAN\" \\ 🙂" and .ipv4 == null and .mask == null and .router == null
     and .address == "2001:db8::7" and .ipv6 == "2001:db8::7" and .ipv6All == [{"title": "2001:db8::7", "subtitle": "Assigned"}]

@@ -6,7 +6,8 @@ def text: if . == "" then null else . end;
 def lines: split("\n") | map(select(. != ""));
 
 # The current network of $interface in system_profiler's report: channel "36 (5GHz, 80MHz)",
-# signal "-46 dBm / -92 dBm", security "spairport_security_mode_wpa2_personal".
+# signal "-46 dBm / -92 dBm", security "spairport_security_mode_wpa2_personal" (macOS 27 drops the first
+# letter: "pairport_security_mode_wpa3_transition").
 def wifi:
     [.SPAirPortDataType[]?.spairport_airport_interfaces[]? | select(._name == $interface)
      | .spairport_current_network_information? // empty][0] // {}
@@ -18,7 +19,7 @@ def wifi:
        signal: $signal, noise: ($levels.noise // null | if . then tonumber else null end),
        signalLevel: (if $signal == null then null elif $signal >= -60 then "ok" elif $signal >= -70 then "warn" else "error" end),
        security: (.spairport_security_mode // null | if . == null then null
-           else sub("^spairport_security_mode_"; "") | if . == "none" then $none
+           else sub("^.*security_mode_"; "") | if . == "none" then $none
            else split("_") | map(if test("^(wpa|wep)") then ascii_upcase else (.[0:1] | ascii_upcase) + .[1:] end) | join(" ") end end)};
 
 # Global IPv6 addresses as [address, kind]; the stable one is preferred, as temporary ones rotate.
