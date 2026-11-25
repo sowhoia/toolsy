@@ -1,11 +1,11 @@
 # Toolsy
 
 A menu bar app for macOS 26. Its panel opens on a dashboard of the Mac — CPU, memory, battery,
-network, storage, GPU and disk activity — that you arrange yourself, and below it a list of
+network, storage, GPU and disk activity — that you arrange yourself, and below it a grid of
 **mods**: small features you install from a file and switch on and off, such as keeping the Mac
 awake or a focus timer. Mods can show switches, sliders, pickers, text fields, buttons, gauges,
 charts and lists, put their own tiles on the dashboard, offer buttons, toggles and pickers right on
-their card and in the menu bar icon's menu, send notifications, and do their work with
+their tile and in the menu bar icon's menu, send notifications, and do their work with
 administrator privileges without asking for the password every time.
 
 Toolsy is native (Swift, AppKit, SwiftUI, Liquid Glass), has no third-party dependencies and
@@ -126,21 +126,28 @@ update that names another author.
 
 ### Your mods
 
-The list under the dashboard shows at a glance which mods are on: a mod that is on glows in its
-colour, with its badge lit and its switch in its colour; one that is off keeps its icon, unlit. A mod
-can put a few **quick controls** under its name: buttons, toggles and pickers for what you do with it
-most, such as resetting the timer, copying the address or choosing how long to keep the Mac awake.
-Each mod's context menu turns it on or off, offers its quick controls, opens it, hides it or leads
-to:
+The mods under the dashboard are tiles in its grid of three columns, a bento box you arrange
+yourself. The round badge of a mod is its switch: a click turns the mod on or off, and while it is on
+the badge is lit and the tile glows in its colour, as the switches of Control Center do; one that is
+off keeps its icon, unlit. A square badge marks a mod without a switch. A click anywhere else on a tile
+opens the mod's page.
+
+A mod can put a few **quick controls** on its tile: buttons, toggles and pickers for what you do with
+it most, such as resetting the timer, copying the address or choosing how long to keep the Mac awake.
+A medium tile shows two of them along its bottom and a wide one four; a small tile shows a button with
+an icon in its corner. A mod starts as a small tile when it has no quick control or only such a button,
+and as a medium tile otherwise. Each mod's context menu turns it on or off, offers all its quick
+controls, opens it, hides it, sets the size of its tile or leads to:
 
 - **Appearance**, also on the mod's page: give the mod a name, a colour and an icon of your own. They
   apply wherever Toolsy shows the mod — the list, its page, its widgets and its controls — and each
   falls back to the mod's own, which **Use the Mod's Own Look** brings back. The page's subtitle then
   names the mod as its author did.
-- **Arrange Mods**, also the arrows beside **+**, which opens **Customise** at the mods: drag them into
-  the order you like, hide the ones you rarely open, and choose how the list looks, as **Cards** or
-  **Compact** rows. A hidden mod keeps working and keeps its widgets; it waits in **Hidden** at the end
-  of the list.
+- **Arrange Mods**, also the arrows beside **+**, which opens **Customise** at the mods: drag the
+  tiles into the order you like, click one for its size (small, medium or wide), hide the ones you
+  rarely open with the eye in their corner, and choose how the mods are shown, as a **Grid** of tiles
+  or a **List** of compact rows. A hidden mod keeps working and keeps its widgets; it waits in
+  **Hidden** at the end of the list. A mod's page sets the size of its tile too.
 
 A right click on the menu bar icon lists the mods in the list that have a switch or quick controls,
 ticked while on: one click switches a mod that has only its switch, and a mod with quick controls has
@@ -200,7 +207,7 @@ design and its threat model are described in [docs/ARCHITECTURE.md](docs/ARCHITE
 | `~/Library/Application Support/Toolsy/Run/` | The running service of each mod, so a crash leaves none behind |
 | `~/Library/Application Support/Toolsy/Signers/` | The key that signed each installed mod, for mods that came signed |
 | `~/Library/Application Support/Toolsy/Dashboard.json` | The dashboard's widgets, order and options |
-| `~/Library/Application Support/Toolsy/ModPreferences.json` | The order of the mods, the hidden ones, the list's style, and the names, colours and icons you gave them |
+| `~/Library/Application Support/Toolsy/ModPreferences.json` | The order of the mods, the hidden ones, the list's style, the size of each tile, and the names, colours and icons you gave them |
 | `~/Library/Application Support/Toolsy/Settings.json` | The alerts switched on, whether to check for updates and the version that ran last |
 | `~/Library/Application Support/Toolsy/DeveloperMode` | Present while developer mode is on |
 | `/Library/PrivilegedHelperTools/app.toolsy.helper` | The helper (only after administrator access was set up) |

@@ -5,6 +5,36 @@ All notable changes to Toolsy are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+The mods are a bento grid of tiles: a click on a mod's round badge switches it, its quick controls
+work on its tile, and you choose how big each tile is.
+
+### Mods
+
+- The list of mods is a grid of tiles in the dashboard's three columns instead of a full-width card
+  per mod, so many more mods fit without scrolling. A mod without quick controls, or with only a
+  button with an icon, starts as a small tile and any other as a medium one; each can be made small,
+  medium or wide.
+- A mod's round badge is its switch: a click turns the mod on or off, and while it is on the badge is
+  lit and the tile glows in its colour, as in Control Center; a spinner shows while it changes. A
+  square badge marks a mod without a switch. A click elsewhere on the tile opens the mod's page.
+- A medium tile shows two quick controls along its bottom and a wide one four; a small tile shows a
+  button with an icon in its corner. The context menu has them all, and a toggle cut short by a
+  narrow tile says all of its label in its tooltip.
+- Customise arranges the mods as it arranges the dashboard: drag a tile to another place, click it
+  for its size, whether it is listed and its appearance, or hide it with the eye in its corner. The
+  size is also in the mod's context menu and on its page.
+- The styles of the list are now Grid and List. The Cards of 1.1.1 become the grid; their order,
+  hidden mods and looks are kept. `ModPreferences.json` keeps the sizes in `tileSizes`.
+
+### Fixes
+
+- On macOS 27 the battery detail shows the full charge again: the system moved the battery's
+  capacities into `BatteryData`.
+- Network Info 1.1.1 names the Wi-Fi security on macOS 27 ("WPA3 Transition" instead of "Pairport
+  Security Mode WPA3 Transition").
+
 ## [1.1.1] - 2026-11-19
 
 The list of mods shows which are on and is yours to arrange: rename, recolour, reorder and hide

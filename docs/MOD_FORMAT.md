@@ -483,7 +483,7 @@ on the mod's page.
 
 ## Quick controls
 
-Since 1.1.1 a mod may put up to four of its controls next to its name: on its card in the list of mods,
+Since 1.1.1 a mod may put up to four of its controls next to its name: on its tile in the list of mods,
 in its context menu, and in the menu of Toolsy's menu bar icon, where the mod has a submenu. They are
 for what the user does most without opening the page: a button for the mod's main action, a toggle or a
 picker for the setting that changes most.
@@ -501,7 +501,7 @@ picker for the setting that changes most.
 | --- | --- |
 | Types | `button`, `toggle` and `picker`, with the fields and rules they have on the page ([Inputs](#inputs)), `when`, `disabled` and `help` included. Any other type is refused. |
 | Number | At most 4. They count toward the 200 controls of the manifest. |
-| Card | Under the mod's name, side by side in equal columns, in the mod's colour. A toggle is a chip with a check that fills while it is on; a picker opens as a menu, whatever its `style`. In the compact list, a mod without a main switch shows its first quick control where the switch would be. |
+| Tile | Along the bottom of the mod's tile, side by side in equal columns, in the mod's colour: two on a medium tile, four on a wide one. A small tile shows the first one in its corner if it is a `button` with an `icon`, and leaves the others to the menus. A mod without quick controls, or with only a `button` with an `icon`, gets a small tile and any other a medium one, until the user chooses a size. A toggle is a chip with a check that fills while it is on; a picker opens as a menu, whatever its `style`. In the compact list, a mod without a main switch shows its first quick control where the switch would be. |
 | Menus | In the mod's context menu and in its submenu of the menu bar icon's menu: a button is an item, a toggle an item ticked while it is on, a picker its options under its `label`, the chosen one ticked. The main switch, when the mod has one, comes first. A mod with neither a main switch nor a quick control shown is not in the menu bar icon's menu. |
 | Questions | A button's `confirm`, and a command needing [administrator access](#administrator-privileges) the mod lacks, ask in the panel; chosen from the menu bar icon's menu, they open the panel on the mod's page to ask. |
 

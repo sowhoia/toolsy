@@ -158,7 +158,9 @@ so the layout survives a mod being reinstalled.
 
 Packing the grid is a pure function of the widgets and their sizes: rows of three columns fill in
 order, and the last tile of a row that is not full stretches, so the grid has no holes. In edit mode
-tiles are dragged, selected for their options and removed, and added back from a list.
+tiles are dragged, selected for their options and removed, and added back from a list. The grid itself
+(`TileGrid`: the packing, every row as tall as its tallest tile, a detail or options under a row, and
+dragging) is generic and lays out the mods too.
 
 A mod's widget is drawn from its manifest and the mod's state on every change, like a page: the
 caption, the rendered `value`, a sparkline from `Mod.history(of:)` or a level bar, in the mod's tint,
@@ -170,11 +172,22 @@ page.
 
 `ModPreferences` keeps what the user changes about the mods apart from each mod's own settings: the
 order (the ids the user placed; the other mods follow by the name they are shown with), the mods
-hidden from the list, the list's style (cards or compact rows) and a look per mod (`ModLook`: a name,
-an SF Symbol and a colour as `Tint` reads it, each nil to follow the manifest). It is saved to
-`ModPreferences.json` (`{"version": 1, "listStyle", "order", "hidden", "looks"}`) after every change
-and loads like `Dashboard.json`: a missing, unreadable, damaged or newer file gives the defaults and
-is left alone until the user changes something. Moving a mod among the listed ones keeps the places
+hidden from the list, the list's style (a grid of tiles or compact rows), the size the user chose for
+a mod's tile, and a look per mod (`ModLook`: a name, an SF Symbol and a colour as `Tint` reads it, each
+nil to follow the manifest). It is saved to `ModPreferences.json` (`{"version": 1, "listStyle", "order",
+"hidden", "looks", "tileSizes"}`) after every change and loads like `Dashboard.json`: a missing,
+unreadable, damaged or newer file gives the defaults and is left alone until the user changes
+something. The `cards` that 1.1.1 wrote as its style, a full-width card per mod, read as the grid that
+replaced them; 1.1.1 reads `grid`, which it does not know, as its cards and ignores `tileSizes`.
+
+The grid of mods is a `TileGrid` like the dashboard's. A tile asks for the size the user chose, else
+small for a mod without quick controls or with only a button with an icon, which fits its corner, and
+medium for any other, read from the manifest so that a tile never changes size by itself; choosing that
+size is no choice, so the tile follows an update of the mod. It draws what fits the columns it gets
+(`ModTileControls`).
+Its round badge is the mod's switch, laid over the tile's button with the quick controls so that a
+click on them is theirs. In Customise the same grid holds every mod, hidden ones dimmed, and its
+accessory under a tile's row is that tile's options. Moving a mod among the listed ones keeps the places
 of ids that are not listed, as the dashboard does. Removing a mod forgets its entries.
 
 `ModAppearance` resolves a mod's look over its manifest, and every view that names or draws an
@@ -184,10 +197,12 @@ the package says it is, never the user's look. The menu bar icon's menu is built
 (`AppDelegate.makeMenu`) from `ModsModel.menuEntries`: the listed mods that have a switch or a quick
 control shown, in the user's order, each with what its submenu holds.
 
-A mod's `quick` controls are the controls of its page reduced to three kinds. The card draws them with
-the page's components (a toggle as a chip), the context menus as SwiftUI menu items, the menu bar
-icon's submenu as `NSMenuItem`s that call `ModsModel.useQuickControl`. Every button of a mod, on the
-page, the card or a menu, goes through `ModsModel.press`, which asks a `confirm` in the panel and, from
+A mod's `quick` controls are the controls of its page reduced to three kinds. A tile draws them with
+the page's components (a toggle as a chip), as many as fit: two on a medium tile, four on a wide one,
+and on a small one a first button with an icon, in its corner. The context menus draw them all as
+SwiftUI menu items, the menu bar icon's submenu as `NSMenuItem`s that call `ModsModel.useQuickControl`.
+Every button of a mod, on the page, a tile or a menu, goes through `ModsModel.press`, which asks a
+`confirm` in the panel and, from
 the menu bar icon's menu, first opens the panel on the mod's page; so do toggles and pickers whose
 command needs administrator access the mod lacks.
 
