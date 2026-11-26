@@ -4,7 +4,7 @@ import PackageDescription
 // The menu bar app. Everything that is not UI lives in the local packages under Packages/.
 let package = Package(
     name: "Toolsy",
-    platforms: [.macOS(.v26)],
+    platforms: [.macOS(.v15)],
     dependencies: [
         .package(path: "Packages/ToolsyShared"),
         .package(path: "Packages/ToolsyEngine"),

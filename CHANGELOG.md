@@ -28,6 +28,11 @@ work on its tile, and you choose how big each tile is.
 - The styles of the list are now Grid and List. The Cards of 1.1.1 become the grid; their order,
   hidden mods and looks are kept. `ModPreferences.json` keeps the sizes in `tileSizes`.
 
+### Compatibility
+
+- Toolsy runs on macOS 15 Sequoia too. There the panel is drawn on the system's regular material:
+  Liquid Glass needs macOS 26.
+
 ### Fixes
 
 - On macOS 27 the battery detail shows the full charge again: the system moved the battery's

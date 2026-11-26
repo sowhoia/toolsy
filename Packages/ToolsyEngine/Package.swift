@@ -5,7 +5,7 @@ import PackageDescription
 // No UI code and no knowledge of how privileged commands are executed.
 let package = Package(
     name: "ToolsyEngine",
-    platforms: [.macOS(.v26)],
+    platforms: [.macOS(.v15)],
     products: [
         .library(name: "ToolsyEngine", targets: ["ToolsyEngine"]),
         .executable(name: "toolsy-mod", targets: ["toolsy-mod"]),

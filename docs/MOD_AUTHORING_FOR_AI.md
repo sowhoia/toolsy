@@ -1,9 +1,9 @@
 # Toolsy mod authoring specification for AI models
 
-You are writing a mod for Toolsy, a menu bar app for macOS 26. This document is all you need: it
-explains what a mod is, the procedure from a request to a delivered mod, the complete format, how
-to write the mod's scripts, five complete mods to copy from, the mistakes to avoid, and the
-checklist to tick before you answer.
+You are writing a mod for Toolsy, a menu bar app for macOS 15 and later. This document is all you
+need: it explains what a mod is, the procedure from a request to a delivered mod, the complete
+format, how to write the mod's scripts, five complete mods to copy from, the mistakes to avoid, and
+the checklist to tick before you answer.
 
 How to read it. **MUST** and **MUST NOT** mark rules that Toolsy's validator or runtime enforces, or
 whose breach would harm the user; every one of them was checked against Toolsy's code. **SHOULD**
@@ -1068,13 +1068,13 @@ Write scripts in POSIX `sh` (`#!/bin/sh`; on macOS it is bash 3.2 in POSIX mode:
 Another language is fine when the work needs it (heavy parsing, a system API):
 
 - A compiled program (Swift, C) shipped in the mod: build it as a universal binary
-  (`arm64` and `x86_64`, since macOS 26 also runs on Intel Macs), ship the binary with its
+  (`arm64` and `x86_64`, since Toolsy also runs on Intel Macs), ship the binary with its
   executable bit, and ship its sources and a `build.sh` next to it so the user can rebuild it.
 - `/usr/bin/osascript -l JavaScript` ships with macOS.
 - MUST NOT use `/usr/bin/python3`: on a Mac without the developer tools it is a stub that opens a
   dialog offering to install them, so the command hangs until its timeout. `/usr/bin/perl` and
-  `/usr/bin/ruby` ship with macOS 26 but SHOULD NOT be used for new mods: Apple has deprecated
-  these runtimes. Node, Homebrew packages and GNU tools are not on a user's Mac.
+  `/usr/bin/ruby` ship with macOS 15 and later but SHOULD NOT be used for new mods: Apple has
+  deprecated these runtimes. Node, Homebrew packages and GNU tools are not on a user's Mac.
 
 ### A complete script
 
@@ -1295,7 +1295,7 @@ quit in the middle. So:
 
 ### Tools, files and the user
 
-- Programs: only what macOS 26 ships in `/bin`, `/usr/bin`, `/usr/sbin`, `/sbin`, for example
+- Programs: only what macOS 15 ships in `/bin`, `/usr/bin`, `/usr/sbin`, `/sbin`, for example
   `awk`, `sed`, `grep`, `date`, `stat`, `df`, `du`, `find`, `sort`, `head`, `tail`, `tr`, `cut`, `wc`,
   `od`, `iconv`, `jq`, `plutil`, `defaults`, `sysctl`, `vm_stat`, `pmset`, `ioreg`, `scutil`,
   `ifconfig`, `ipconfig`, `networksetup`, `route`, `netstat`, `ps`, `lsof`, `pgrep`, `caffeinate`,

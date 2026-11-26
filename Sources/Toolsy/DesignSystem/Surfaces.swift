@@ -46,7 +46,14 @@ private struct PanelGlass: ViewModifier {
         // drawn vibrant, which turns every colour of the panel pastel in Dark Mode (a green switch
         // goes mint) and dull in Light Mode. Behind it, the panel shows the system colours as they are.
         content
-            .background { shape.fill(.clear).glassEffect(.regular, in: shape) }
+            .background {
+                if #available(macOS 26, *) {
+                    shape.fill(.clear).glassEffect(.regular, in: shape)
+                } else {
+                    // Liquid Glass is new in macOS 26; before it, a menu's material is the nearest look.
+                    shape.fill(.regularMaterial)
+                }
+            }
             .overlay {
                 if contrast == .increased {
                     shape.strokeBorder(Color.primary.opacity(0.5), lineWidth: 1)

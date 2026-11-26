@@ -36,7 +36,7 @@ private func removeFolder(_ folder: URL) {
 
 /// An app like Toolsy's, signed ad hoc: an executable (`/usr/bin/true`, or one slice of it), its Info.plist and a
 /// resource that tells the versions apart.
-private func makeApp(at app: URL, identifier: String = "app.toolsy.test", version: String, minimumSystem: String = "26.0",
+private func makeApp(at app: URL, identifier: String = "app.toolsy.test", version: String, minimumSystem: String = "15.0",
                      architecture: String? = nil) async throws {
     let contents = app.appending(path: "Contents", directoryHint: .isDirectory)
     let files = FileManager.default
@@ -311,7 +311,7 @@ private final class InstallFixture {
     /// Publishes a release of `version`: the archive of an app (in `appVersion`, `version` unless given) and its signature
     /// by `signer` (the release key unless given) as `signedVersion` (`version` unless given). `tamper` changes the
     /// archive after it was signed.
-    func publish(_ version: String, appVersion: String? = nil, identifier: String = "app.toolsy.test", minimumSystem: String = "26.0",
+    func publish(_ version: String, appVersion: String? = nil, identifier: String = "app.toolsy.test", minimumSystem: String = "15.0",
                  signer: Curve25519.Signing.PrivateKey? = nil, signedVersion: String? = nil,
                  tamper: ((inout Data) -> Void)? = nil) async throws -> LatestRelease {
         let build = folder.appending(path: "build-\(UUID().uuidString)/Toolsy.app", directoryHint: .isDirectory)

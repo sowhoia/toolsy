@@ -1,15 +1,15 @@
 # Toolsy
 
-A menu bar app for macOS 26. Its panel opens on a dashboard of the Mac — CPU, memory, battery,
-network, storage, GPU and disk activity — that you arrange yourself, and below it a grid of
+A menu bar app for macOS 15 and later. Its panel opens on a dashboard of the Mac — CPU, memory,
+battery, network, storage, GPU and disk activity — that you arrange yourself, and below it a grid of
 **mods**: small features you install from a file and switch on and off, such as keeping the Mac
 awake or a focus timer. Mods can show switches, sliders, pickers, text fields, buttons, gauges,
 charts and lists, put their own tiles on the dashboard, offer buttons, toggles and pickers right on
-their tile and in the menu bar icon's menu, send notifications, and do their work with
-administrator privileges without asking for the password every time.
+their tile and in the menu bar icon's menu, send notifications, and do their work with administrator
+privileges without asking for the password every time.
 
-Toolsy is native (Swift, AppKit, SwiftUI, Liquid Glass), has no third-party dependencies and
-idles at zero CPU: nothing runs while the panel is closed except what a mod or an alert you
+Toolsy is native (Swift, AppKit, SwiftUI, Liquid Glass on macOS 26), has no third-party dependencies
+and idles at zero CPU: nothing runs while the panel is closed except what a mod or an alert you
 switched on needs, and a check for updates about once a day (which you can switch off).
 
 ## Install
@@ -20,7 +20,7 @@ beside it lists the checksum of every file of the release. If macOS refuses to o
 time because it cannot check it for malicious software, open **System Settings → Privacy &
 Security** and click **Open Anyway**. From then on Toolsy updates itself (see [Updates](#updates)).
 
-**From source.** Requires macOS 26 and Xcode 26 (or its command line tools).
+**From source.** Requires macOS 15 or later and Xcode 26 (or its command line tools).
 
 ```sh
 scripts/install.sh       # builds, installs /Applications/Toolsy.app, restarts it

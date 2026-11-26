@@ -5,7 +5,7 @@ import PackageDescription
 // client the app uses. Kept in one small package so the privileged code is easy to audit.
 let package = Package(
     name: "ToolsyPrivileged",
-    platforms: [.macOS(.v26)],
+    platforms: [.macOS(.v15)],
     products: [
         .library(name: "ToolsyHelperClient", targets: ["ToolsyHelperClient"]),
         .executable(name: "ToolsyHelper", targets: ["ToolsyHelper"]),

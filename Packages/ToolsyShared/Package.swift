@@ -6,7 +6,7 @@ import PackageDescription
 // helper can link it without pulling in anything else.
 let package = Package(
     name: "ToolsyShared",
-    platforms: [.macOS(.v26)],
+    platforms: [.macOS(.v15)],
     products: [.library(name: "ToolsyShared", targets: ["ToolsyShared"])],
     targets: [
         .target(name: "ToolsyShared"),

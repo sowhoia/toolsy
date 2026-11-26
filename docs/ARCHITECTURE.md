@@ -9,7 +9,8 @@ models that write mods in [MOD_AUTHORING_FOR_AI.md](MOD_AUTHORING_FOR_AI.md).
 
 - **Swift, AppKit shell, SwiftUI content, no third-party dependencies.** Liquid Glass exists
   only as a native material (`glassEffect`, `NSGlassEffectView`), and a menu bar app that must
-  idle at zero CPU should not carry a web runtime. Requires macOS 26.
+  idle at zero CPU should not carry a web runtime. Requires macOS 15; before macOS 26 the
+  panel is drawn on the system's regular material instead of Liquid Glass.
 - **Mods are data plus processes, not plug-in code.** A mod is a JSON manifest that Toolsy
   renders natively, and programs Toolsy starts on demand. Nothing of a mod is loaded into the
   app, so a mod cannot crash or slow it, mods can be written in any language, and a mod that
