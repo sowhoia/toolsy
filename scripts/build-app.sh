@@ -25,25 +25,32 @@ done
 identity=${TOOLSY_SIGN_IDENTITY:--}
 build="$root/build"
 app="$build/Toolsy.app"
-# macOS 26 runs on Intel Macs too.
+# Toolsy supports both Apple silicon and Intel Macs.
 if [ "$configuration" = release ]; then
     architectures=(arm64 x86_64)
 else
     architectures=("$(uname -m)")
 fi
 
+# Swift Build uses one product path for all architectures. Keep each slice before the next build
+# replaces it; SwiftPM's older build system also works with these separate copies.
+build_slices=$(mktemp -d "${TMPDIR:-/tmp}/toolsy-build.XXXXXX")
+trap 'rm -rf "$build_slices"' EXIT
+
 # Builds PRODUCT of the package in directory PACKAGE for every architecture of this build and writes
 # it to OUTPUT, as one universal file when there are several. Call it as a plain command, never
 # inside $(…): bash 3.2 ignores `set -e` there, so a failed build would go on with the old binary.
 build_product() {
-    local package=$1 product=$2 product_configuration=$3 output=$4 architecture bin_path
+    local package=$1 product=$2 product_configuration=$3 output=$4 architecture bin_path slice
     local slices=()
     for architecture in "${architectures[@]}"; do
         # The beta toolchain prints a "remark:" line per prebuilt module; drop them, keep everything else.
         (cd "$package" && swift build -c "$product_configuration" --arch "$architecture" --product "$product" 2>&1) |
             { grep -v 'remark:' || true; } >&2
         bin_path=$(cd "$package" && swift build -c "$product_configuration" --arch "$architecture" --show-bin-path)
-        slices+=("$bin_path/$product")
+        slice="$build_slices/$product-$architecture"
+        cp "$bin_path/$product" "$slice"
+        slices+=("$slice")
     done
     if [ "${#slices[@]}" -eq 1 ]; then
         cp "${slices[0]}" "$output"
