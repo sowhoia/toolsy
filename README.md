@@ -113,7 +113,6 @@ Mods in this repository:
 | [`Mods/timer`](Mods/timer) | A focus timer: work and break phases with a notification when each ends. |
 | [`Mods/network-info`](Mods/network-info) | Addresses, router, DNS and Wi-Fi details of the current connection, read locally. |
 | [`Mods/showcase`](Mods/showcase) | A harmless demo of every part of the mod format. |
-| [`Mods/vpn-protector`](Mods/vpn-protector) | System kill switch: PF rules that let traffic out only through the VPN tunnel. Needs administrator access. |
 
 Each mod's README says what it runs and what it never does. `scripts/build-mods.sh` packs them all.
 
@@ -255,12 +254,12 @@ once with `toolsy-mod keygen`, kept out of the repository, whose public half is
 `ToolsyUpdatePublicKey` in `Resources/Info.plist` (`swift scripts/sign-update.swift --public-key
 <key>` prints it). Keep a backup of it: installed copies refuse an update signed with any other key
 and only link to its page. To move to a new key, publish one release signed with the old key whose
-Info.plist names the new one. CI runs the four test suites, the tests of `vpn-protector`,
+Info.plist names the new one. CI runs the four test suites,
 ShellCheck, `scripts/build-mods.sh`, each mod's `test.sh` and a universal build on macOS 26. The mods'
 `build.sh` pack the same bytes from the same sources. `swift scripts/make-icon.swift` regenerates the
 app icon. Each mod in `Mods/` has a
-`test.sh` that runs its commands as Toolsy does. The engine's tests require every mod there (but
-`vpn-protector`, written in Russian) to translate all of its text into Russian, with an entry even
+`test.sh` that runs its commands as Toolsy does. The engine's tests require every mod there to
+translate all of its text into Russian, with an entry even
 for text that reads the same (`"macOS": "macOS"`). The mod format, the `toolsy-mod` command line and
 the files on disk are contracts: existing mods and saved state must keep working.
 

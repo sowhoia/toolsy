@@ -33,13 +33,11 @@ swift test                                  # the app
 ```
 
 The app is in English and Russian: every string a change adds to the app gets a Russian entry in
-`Resources/ru.lproj/Localizable.strings`, and every text of a mod in `Mods/` (but `vpn-protector`) a
-Russian translation in its `localizations`.
+`Resources/ru.lproj/Localizable.strings`, and every text of a mod in `Mods/` a Russian translation
+in its `localizations`.
 
 ## Safety
 
-- Do not run `Mods/vpn-protector`'s commands or its binary unless the person you work for asks: it
-  rewrites the firewall of the Mac it runs on and can cut it off the network.
 - Try the app as a debug build on scratch data (`--data-root`, `--simulate-helper`, see
   `Sources/Toolsy/App/LaunchOptions.swift`). A release build always uses the real data and runs the
   installed mods.

@@ -52,20 +52,13 @@ jobs:
         working-directory: Packages/ToolsyPrivileged
         run: swift test
 
-      # These tests only parse settings; nothing in them runs the program or touches the firewall.
-      - name: Test vpn-protector's settings
-        working-directory: Mods/vpn-protector
-        run: swift test
-
       - name: Pack and validate every mod
         run: scripts/build-mods.sh
 
-      # Each test.sh runs its mod's commands the way Toolsy does. vpn-protector changes the firewall,
-      # so its commands never run here.
+      # Each test.sh runs its mod's commands the way Toolsy does.
       - name: Run the mods' commands
         run: |
           for test in Mods/*/test.sh; do
-            case $test in Mods/vpn-protector/*) continue ;; esac
             echo "::group::$test"
             "$test"
             echo "::endgroup::"

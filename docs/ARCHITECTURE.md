@@ -32,7 +32,7 @@ Packages/
   ToolsyPrivileged/      the root helper daemon, its XPC interface, and the client + installer
                          the app uses.
 Mods/                    mods maintained in this repository (keep-awake, timer, network-info,
-                         showcase, vpn-protector), each with a test.sh and a build.sh
+                         showcase), each with a test.sh and a build.sh
 scripts/                 building the .app, packing mods
 docs/                    MOD_FORMAT.md, MOD_AUTHORING_FOR_AI.md, ARCHITECTURE.md
 ```

@@ -127,7 +127,7 @@ struct ValidationJSON: Decodable, Equatable {
         let showcase = try ModManifest.load(from: Data(contentsOf: repository.appending(path: "Mods/showcase/mod.json")))
         #expect(try await toolsyMod(["validate", "Mods/showcase"], in: repository) == (0, "OK showcase \(showcase.version)\n", ""))
         // A lone manifest has no files, so the program its command names is missing; that message is part of the contract.
-        #expect(try await toolsyMod(["validate", "Mods/vpn-protector/mod.json"], in: repository)
-            == (1, "", "commands.check: exec file \"bin/vpn-protector\" is not part of the mod\n"))
+        #expect(try await toolsyMod(["validate", "Mods/network-info/mod.json"], in: repository)
+            == (1, "", "commands.read: exec file \"scripts/read.sh\" is not part of the mod\n"))
     }
 }

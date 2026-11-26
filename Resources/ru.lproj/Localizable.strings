@@ -131,7 +131,7 @@
 "Apply the new settings?" = "Применить новые настройки?";
 "The network connection restarts for a moment." = "Сетевое подключение ненадолго перезапустится.";
 "Apply" = "Применить";
-"Allow “VPN Protector” to run as administrator?" = "Разрешить «VPN Protector» работать от имени администратора?";
+"Allow “Fan Control” to run as administrator?" = "Разрешить «Fan Control» работать от имени администратора?";
 "These commands will run as root without asking again:" = "Эти команды будут выполняться от root без повторного запроса:";
 "Allow" = "Разрешить";
 "%@ of %@" = "%@ из %@";

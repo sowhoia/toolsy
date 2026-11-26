@@ -14,7 +14,7 @@
 #   Toolsy-X.Y.Z.zip          the app
 #   Toolsy-X.Y.Z.zip.sig      the update key's signature of the zip, without which Toolsy only links to
 #                             the release instead of installing it
-#   <mod>.toolsymod           the example mods (not vpn-protector)
+#   <mod>.toolsymod           the example mods
 #   SHA256SUMS                the checksums of the files above
 #   release-notes.md          the version's section of CHANGELOG.md, the text of the GitHub release
 #   Toolsy-X.Y.Z-dSYMs.zip    the debug symbols of the app, its helper and toolsy-mod, to symbolicate
@@ -184,13 +184,9 @@ for binary in "${binaries[@]}"; do
 done
 archive "$symbols" "$out/Toolsy-$version-dSYMs.zip"
 
-# vpn-protector was not attached to 1.0.0 either.
 packed=$("$root/scripts/build-mods.sh")
 while IFS= read -r mod; do
-    case $(basename "$mod") in
-        vpn-protector.toolsymod) ;;
-        *) cp "$mod" "$out/" ;;
-    esac
+    cp "$mod" "$out/"
 done <<< "$packed"
 
 # The symbols stay out: they are for the one who reads crash reports, and they hold this Mac's paths.

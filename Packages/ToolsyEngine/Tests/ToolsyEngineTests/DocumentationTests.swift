@@ -50,8 +50,8 @@ struct Documentation {
     }
 }
 
-/// The documentation is part of the contract: every complete manifest it shows must be valid, every shell
-/// example must parse, and so must the mods maintained in this repository.
+/// The documentation is part of the contract: every complete manifest it shows must be valid, and every
+/// shell example must parse.
 @Suite struct DocumentedManifestTests {
     static let repository = URL(filePath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -79,15 +79,5 @@ struct Documentation {
             ))
             #expect(result.succeeded, "\(String(decoding: result.stderr, as: UTF8.self))\n\(script.body)")
         }
-    }
-
-    @Test(arguments: ["vpn-protector"])
-    func repositoryModsStayValidAndUnchanged(_ id: String) throws {
-        let data = try Data(contentsOf: Self.repository.appending(path: "Mods/\(id)/mod.json"))
-        let manifest = try ModManifest.load(from: data)
-        try manifest.validateTemplatesAndExpressions()
-        #expect(manifest.id == id)
-        #expect(manifest.widgets.isEmpty && manifest.localizations.isEmpty && manifest.lifecycle.events.isEmpty)
-        #expect(manifest.localized(for: ["ru-RU", "en"]) == manifest)
     }
 }

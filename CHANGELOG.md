@@ -145,7 +145,7 @@ full disk, runs on Intel Macs, and shows who signed a mod before it is installed
 
 ### Build and release
 
-- The app, its helper, `toolsy-mod` and `vpn-protector` are universal binaries, for Intel Macs on
+- The app, its helper and `toolsy-mod` are universal binaries, for Intel Macs on
   macOS 26 too; the bundle is 11.0 MB, where 1.0.0, for Apple silicon alone, was 5.4 MB.
 - `scripts/release.sh` builds, checks, notarizes and packs a release with `SHA256SUMS`, signs the
   app's archive for Toolsy's updater, and keeps the debug symbols for crash reports.
@@ -202,8 +202,7 @@ The first public release: a menu bar app for macOS 26 with a dashboard of the Ma
   changed afterwards loses that access until it is installed again.
 - Included mods: Keep Awake (keeps the Mac awake for a while or until switched off), Focus Timer
   (work and break phases with notifications), Network Info (addresses, router, DNS and Wi-Fi,
-  read locally), Showcase (every part of the format), and VPN Protector (a firewall kill switch for
-  a VPN, needs administrator access).
+  read locally) and Showcase (every part of the format).
 
 ### For mod authors
 

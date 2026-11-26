@@ -14,9 +14,6 @@ import Testing
         return names.filter { FileManager.default.fileExists(atPath: folder($0).appending(path: ModManifest.fileName).path(percentEncoded: false)) }.sorted()
     }()
 
-    /// Mods whose manifest is written in Russian, without translations.
-    private static let writtenInRussian: Set = ["vpn-protector"]
-
     private static func folder(_ name: String) -> URL {
         modsFolder.appending(path: name, directoryHint: .isDirectory)
     }
@@ -26,22 +23,13 @@ import Testing
     }
 
     @Test func everyModIsTested() {
-        #expect(Set(["keep-awake", "network-info", "showcase", "timer", "vpn-protector"]).isSubset(of: Self.mods), "\(Self.mods)")
+        #expect(Set(["keep-awake", "network-info", "showcase", "timer"]).isSubset(of: Self.mods), "\(Self.mods)")
     }
 
-    /// A mod of scripts is checked as a folder exactly as installing checks a package. A mod built from Swift
-    /// sources (it has a Package.swift) has its program only after its build.sh, so here only its manifest is
-    /// checked; scripts/build-mods.sh validates the package it builds.
+    /// Each mod is checked as a folder exactly as installing checks a package.
     @Test(arguments: mods)
     func passesTheChecksOfInstalling(_ name: String) async throws {
-        let compiled = FileManager.default.fileExists(atPath: Self.folder(name).appending(path: "Package.swift").path(percentEncoded: false))
-        let manifest: ModManifest
-        if compiled {
-            manifest = try Self.manifest(of: name)
-            try manifest.validateTemplatesAndExpressions()
-        } else {
-            manifest = try await ModPackage.validate(Self.folder(name))
-        }
+        let manifest = try await ModPackage.validate(Self.folder(name))
         #expect(manifest.id == name, "the folder is named after the mod")
     }
 
@@ -50,7 +38,7 @@ import Testing
     @Test(arguments: mods)
     func translatesAllOfItsText(_ name: String) throws {
         let manifest = try Self.manifest(of: name)
-        #expect(manifest.localizations["ru"] != nil || Self.writtenInRussian.contains(name), "\(name) has no Russian translation")
+        #expect(manifest.localizations["ru"] != nil, "\(name) has no Russian translation")
 
         var texts: Set = [manifest.name]
         if let summary = manifest.summary { texts.insert(summary) }

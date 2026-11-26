@@ -765,6 +765,5 @@ fi
 ```
 
 `Mods/` in the Toolsy repository holds complete mods: `keep-awake`, `timer` and `network-info` are
-small mods to copy, `showcase` exercises every part of the format, and `vpn-protector` is a
-privileged mod with a compiled helper program. [MOD_AUTHORING_FOR_AI.md](MOD_AUTHORING_FOR_AI.md)
+small mods to copy, and `showcase` exercises every part of the format. [MOD_AUTHORING_FOR_AI.md](MOD_AUTHORING_FOR_AI.md)
 is the version of this document written for AI models that write mods.

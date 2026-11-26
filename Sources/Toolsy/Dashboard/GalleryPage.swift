@@ -251,9 +251,9 @@ struct GalleryPage: View {
                 }
                 GlassButton(String(localized: "Destructive…"), kind: .destructive, fillsWidth: true) {
                     panel.confirm(ConfirmationRequest(
-                        title: String(localized: "Allow “VPN Protector” to run as administrator?"),
+                        title: String(localized: "Allow “Fan Control” to run as administrator?"),
                         message: String(localized: "These commands will run as root without asking again:"),
-                        details: ["bin/protector apply", "bin/protector repair", "bin/protector remove"],
+                        details: ["bin/fans set", "bin/fans auto"],
                         confirmTitle: String(localized: "Allow"),
                         isDestructive: true,
                         onConfirm: {}
