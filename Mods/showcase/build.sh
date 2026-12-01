@@ -16,7 +16,7 @@ cp -R scripts "$stage/scripts"
 find "$stage" -name .DS_Store -delete
 # Modes and times are part of the archive: 755 for folders and programs, 644 for the rest, one date.
 chmod -R u=rwX,go=rX "$stage"
-find "$stage" -exec touch -h -t 198001010000 {} +
+TZ=UTC0 find "$stage" -exec touch -h -t 198001010000 {} +
 
 # Every program the manifest starts must be in the staged mod.
 /usr/bin/jq -r '.commands[] | .exec // empty' mod.json | sort -u | while IFS= read -r file; do
@@ -27,5 +27,5 @@ find "$stage" -exec touch -h -t 198001010000 {} +
 done
 
 # Files in a fixed order, without folder entries or extra attributes (owner, more times).
-(cd "$stage" && find . -type f | sed 's|^\./||' | LC_ALL=C sort | zip -q -X -D "../$(basename "$archive")" -@)
+(cd "$stage" && find . -type f | sed 's|^\./||' | LC_ALL=C sort | TZ=UTC0 zip -q -X -D "../$(basename "$archive")" -@)
 echo "$archive"

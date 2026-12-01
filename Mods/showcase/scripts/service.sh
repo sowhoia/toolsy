@@ -19,14 +19,18 @@ case $second in
 true | false) ;;
 *) fail "$(say "Second wave: expected true or false, got" "Вторая волна: ожидается true или false, получено") «${second}»" ;;
 esac
-cpus=$(sysctl -n hw.ncpu)
-memory=$(sysctl -n hw.memsize)
+{
+    read -r cpus
+    read -r memory
+} <<EOF
+$(sysctl -n hw.ncpu hw.memsize)
+EOF
 
 # The loop only collects readings; one long-lived awk keeps the state between seconds and prints
 # a patch at every tick. That keeps it to three short processes per second.
 while :; do
     sysctl -n vm.loadavg kern.memorystatus_level
-    netstat -ib
+    netstat -ibn
     echo tick
     sleep 1
 done | LC_ALL=C awk "$JSON_AWK"'
@@ -59,7 +63,11 @@ done | LC_ALL=C awk "$JSON_AWK"'
         printf ", \"load1\": %.2f, \"load5\": %.2f, \"load15\": %.2f", load1, load5, load15
         printf ", \"loadPercent\": %.1f, \"loadLevel\": \"%s\"", loadPercent, level
         printf ", \"memoryUsed\": %d, \"availableBytes\": %.0f", 100 - free, memory * free / 100
-        if (t > 0) printf ", \"rxRate\": %.0f, \"txRate\": %.0f", rx - previousRx, tx - previousTx
+        if (t > 0) {
+            dRx = rx - previousRx; if (dRx < 0) dRx = 0
+            dTx = tx - previousTx; if (dTx < 0) dTx = 0
+            printf ", \"rxRate\": %.0f, \"txRate\": %.0f", dRx, dTx
+        }
         printf ", \"status\": %s, \"level\": \"%s\"}\n", json(sprintf("%s %.2f · %s %d%%", loadWord, load1, memoryWord, 100 - free)), level
         fflush()
         previousRx = rx; previousTx = tx; rx = 0; tx = 0

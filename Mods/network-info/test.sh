@@ -83,9 +83,10 @@ stubs=$data/stubs
 mkdir -p "$stubs"
 cat >"$stubs/scutil" <<'STUB'
 #!/bin/sh
-read -r verb key
-file="$FIXTURES/$(printf '%s' "$key" | tr '/:' '__')"
-if [ "$verb" = show ] && [ -f "$file" ]; then cat "$file"; else echo "  No such key"; fi
+while read -r verb key; do
+    file="$FIXTURES/$(printf '%s' "$key" | tr '/:' '__')"
+    if [ "$verb" = show ] && [ -f "$file" ]; then cat "$file"; else echo "  No such key"; fi
+done
 STUB
 cat >"$stubs/ifconfig" <<'STUB'
 #!/bin/sh

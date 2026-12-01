@@ -13,9 +13,9 @@ display on its card and in the menu of Toolsy's menu bar icon.
 | Command | Runs | When |
 | --- | --- | --- |
 | `hold` (service) | `/usr/bin/caffeinate -i -t SECONDS`, or `-di` with **Keep the display on**, without `-t` for **Indefinitely** | while the mod is on |
-| `start`, `stop` | `date`, `jq` | the main switch, the tile's buttons |
-| `retime` | `date`, `jq` | a new duration chosen while on: it counts from that moment |
-| `status` | `date`, `jq` | every 15 s while the panel is open, and after the Mac wakes |
+| `start`, `stop` | `date` (when starting a timed hold) | the main switch, the tile's buttons |
+| `retime` | `date` (when switching to a timed hold while on) | a new duration chosen while on: it counts from that moment |
+| `status` | `date` (only during a timed hold) | every 15 s while the panel is open, and after the Mac wakes |
 
 `caffeinate` holds the same power assertion the system uses when an app asks the Mac to stay awake;
 it ends when the process ends. The end of the hold is the setting `until`, so a hold survives

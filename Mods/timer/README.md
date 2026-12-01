@@ -17,8 +17,8 @@ end minus now.
 | Command | Runs | When |
 | --- | --- | --- |
 | `wait` (service) | `sleep` until the phase ends, then reports the next phase and notifies | while the timer runs |
-| `start`, `pause`, `reset` | `date`, `jq` | the buttons and the main switch |
-| `show` | `date`, `jq` | every second while the panel is open, and after the Mac wakes |
+| `start`, `pause`, `reset` | `date` (when starting or while running) | the buttons and the main switch |
+| `show` | `date` (only while running) | every second while the panel is open, and after the Mac wakes |
 
 Every command first settles phases that ended in the meantime, in order, as if it had been watching:
 a break starts exactly when its work phase ended. That is what makes sleep harmless. `sleep` may

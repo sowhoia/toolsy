@@ -7,118 +7,185 @@
 # given, so a network service the user named `Desk "LAN"` cannot break the patch.
 set -eu
 
-# say ENGLISH RUSSIAN: prints the text in the user's language, which Toolsy passes as TOOLSY_LOCALE.
-say() {
-    locale=${TOOLSY_LOCALE-}
-    case ${locale%%-*} in
-    ru) printf '%s' "$2" ;;
-    *) printf '%s' "$1" ;;
-    esac
-}
+is_ru=0
+case ${TOOLSY_LOCALE-} in
+ru | ru-*) is_ru=1 ;;
+esac
 
 fail() {
     printf '%s\n' "$*" >&2
     exit 1
 }
 
-# show KEY: the dictionary the System Configuration store holds under KEY; nothing when it has none.
-show() {
-    printf 'show %s\n' "$1" | scutil | grep -v '^ *No such key$' || true
+wifi_pid=''
+wifi_file=''
+cleanup() {
+    trap - EXIT HUP INT TERM
+    [ -z "$wifi_pid" ] || kill "$wifi_pid" 2>/dev/null || true
+    [ -z "$wifi_file" ] || rm -f "$wifi_file"
 }
+trap cleanup EXIT
+trap 'cleanup; exit 129' HUP
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
 
-# field NAME: the value of NAME in the dictionary on standard input.
-field() {
-    awk -v name="$1" '$1 == name && $2 == ":" { sub(/^[^:]*: /, ""); print; exit }'
-}
+nl='
+'
+global4='' global6='' dns='' setup='' ipv4cfg='' addresses='' problem=''
+iface4='' svc4='' iface6='' svc6='' interface='' service='' hardware=''
 
-# items NAME: the elements of the array NAME in the dictionary on standard input, one per line.
-items() {
-    awk -v name="$1" '
-        $1 == name && $3 == "<array>" { inside = 1; next }
-        inside && /^ *}/ { exit }
-        inside { sub(/^[^:]*: /, ""); print }'
-}
+# Batch 1: read Global IPv4, IPv6 and DNS in one scutil invocation.
+batch1=$(printf 'show State:/Network/Global/IPv4\nshow State:/Network/Global/IPv6\nshow State:/Network/Global/DNS\n' | scutil || true)
+idx=0
+in_dict=0
+while IFS= read -r line; do
+    if [ "$in_dict" -eq 0 ]; then
+        [ -n "$line" ] || continue
+        idx=$((idx + 1))
+        case $line in
+        '<dictionary> {'*) in_dict=1 ;;
+        esac
+        continue
+    fi
+    if [ "$line" = '}' ]; then
+        in_dict=0
+        continue
+    fi
+    case $idx in
+    1)
+        global4="${global4}${line}${nl}"
+        trimmed=${line#"${line%%[! ]*}"}
+        case $trimmed in
+        'PrimaryInterface : '*) [ -n "$iface4" ] || iface4=${trimmed#'PrimaryInterface : '} ;;
+        'PrimaryService : '*) [ -n "$svc4" ] || svc4=${trimmed#'PrimaryService : '} ;;
+        esac
+        ;;
+    2)
+        global6="${global6}${line}${nl}"
+        trimmed=${line#"${line%%[! ]*}"}
+        case $trimmed in
+        'PrimaryInterface : '*) [ -n "$iface6" ] || iface6=${trimmed#'PrimaryInterface : '} ;;
+        'PrimaryService : '*) [ -n "$svc6" ] || svc6=${trimmed#'PrimaryService : '} ;;
+        esac
+        ;;
+    3)
+        dns="${dns}${line}${nl}"
+        ;;
+    esac
+done <<EOF
+$batch1
+EOF
 
-interface='' service='' kind='' hardware='' method='' router='' router6='' servers='' domains=''
-ipv4='' mask='' ipv6='' linklocal='' mac='' mtu='' report=null problem=''
-
-global4=$(show State:/Network/Global/IPv4)
-global6=$(show State:/Network/Global/IPv6)
-interface=$(printf '%s\n' "$global4" | field PrimaryInterface)
-service=$(printf '%s\n' "$global4" | field PrimaryService)
-if [ -z "$interface" ]; then
+if [ -n "$iface4" ]; then
+    interface=$iface4
+    service=$svc4
+else
     # An IPv6-only network has no IPv4 primary.
-    interface=$(printf '%s\n' "$global6" | field PrimaryInterface)
-    service=$(printf '%s\n' "$global6" | field PrimaryService)
+    interface=$iface6
+    service=$svc6
 fi
 
 if [ -n "$interface" ]; then
     # Both go into further queries; anything else is not what the store holds.
-    case $interface in *[!a-z0-9]*) fail "$(say "Unexpected interface name" "Неожиданное имя интерфейса") «${interface}»" ;; esac
-    case $service in *[!A-Za-z0-9-]*) fail "$(say "Unexpected network service" "Неожиданная сетевая служба") «${service}»" ;; esac
+    case $interface in
+    *[!a-z0-9]*)
+        if [ "$is_ru" -eq 1 ]; then
+            fail "Неожиданное имя интерфейса «${interface}»"
+        else
+            fail "Unexpected interface name «${interface}»"
+        fi
+        ;;
+    esac
+    case $service in
+    *[!A-Za-z0-9-]*)
+        if [ "$is_ru" -eq 1 ]; then
+            fail "Неожиданная сетевая служба «${service}»"
+        else
+            fail "Unexpected network service «${service}»"
+        fi
+        ;;
+    esac
 
-    router=$(printf '%s\n' "$global4" | field Router)
-    router6=$(printf '%s\n' "$global6" | field Router)
-    dns=$(show State:/Network/Global/DNS)
-    servers=$(printf '%s\n' "$dns" | items ServerAddresses)
-    domains=$(printf '%s\n' "$dns" | items SearchDomains)
-
-    # The service as System Settings names it ("Wi-Fi", "USB 10/100/1000 LAN") and its hardware.
+    # Batch 2: the service as System Settings names it, its hardware and IPv4 configuration method.
     # A VPN that is the primary service may have no interface entry.
     if [ -n "$service" ]; then
-        setup=$(show "Setup:/Network/Service/$service/Interface")
-        hardware=$(printf '%s\n' "$setup" | field Hardware)
-        kind=$(printf '%s\n' "$setup" | field UserDefinedName)
-        method=$(show "Setup:/Network/Service/$service/IPv4" | field ConfigMethod)
+        batch2=$(printf 'show Setup:/Network/Service/%s/Interface\nshow Setup:/Network/Service/%s/IPv4\n' "$service" "$service" | scutil || true)
+        idx=0
+        in_dict=0
+        while IFS= read -r line; do
+            if [ "$in_dict" -eq 0 ]; then
+                [ -n "$line" ] || continue
+                idx=$((idx + 1))
+                case $line in
+                '<dictionary> {'*) in_dict=1 ;;
+                esac
+                continue
+            fi
+            if [ "$line" = '}' ]; then
+                in_dict=0
+                continue
+            fi
+            case $idx in
+            1)
+                setup="${setup}${line}${nl}"
+                trimmed=${line#"${line%%[! ]*}"}
+                case $trimmed in
+                'Hardware : '*) [ -n "$hardware" ] || hardware=${trimmed#'Hardware : '} ;;
+                esac
+                ;;
+            2)
+                ipv4cfg="${ipv4cfg}${line}${nl}"
+                ;;
+            esac
+        done <<EOF
+$batch2
+EOF
     fi
-    if [ -z "$kind" ]; then
-        case $interface in
-        utun* | ipsec* | ppp*) kind=VPN ;;
-        *) kind=$interface ;;
-        esac
-    fi
-    case $method in
-    Manual) method=$(say "Manually" "Вручную") ;;
-    INFORM) method=$(say "DHCP with a manual address" "DHCP с ручным адресом") ;;
-    LinkLocal) method=$(say "Link-local only" "Только локальный адрес") ;;
-    esac
-
-    addresses=$(ifconfig "$interface") || fail "$(say "Cannot read the interface" "Не удалось прочитать интерфейс") $interface"
-    ipv4=$(printf '%s\n' "$addresses" | awk '$1 == "inet" { print $2; exit }')
-    # "netmask 0xffffff00" → 255.255.255.0
-    mask=$(printf '%s\n' "$addresses" | awk '$1 == "inet" { for (i = 3; i < NF; i++) if ($i == "netmask") print $(i + 1); exit }')
-    case $mask in
-    0x[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f])
-        bits=$((mask))
-        mask=$((bits >> 24 & 255)).$((bits >> 16 & 255)).$((bits >> 8 & 255)).$((bits & 255))
-        ;;
-    *) mask= ;;
-    esac
-    # One line per global IPv6 address with its kind. Deprecated addresses are no longer used for
-    # new connections and are left out.
-    ipv6=$(printf '%s\n' "$addresses" | awk '
-        $1 != "inet6" || $2 ~ /^fe80:/ || / deprecated/ { next }
-        { print $2, (/ temporary/ ? "temporary" : (/ autoconf/ ? "stable" : "assigned")) }')
-    linklocal=$(printf '%s\n' "$addresses" | awk '$1 == "inet6" && $2 ~ /^fe80:/ { sub(/%.*/, "", $2); print $2; exit }')
-    mac=$(printf '%s\n' "$addresses" | awk '$1 == "ether" { print $2; exit }')
-    mtu=$(printf '%s\n' "$addresses" | awk 'NR == 1 { for (i = 2; i < NF; i++) if ($i == "mtu") print $(i + 1); exit }')
 
     # Without the location permission macOS redacts the Wi-Fi network's name and the access point's
-    # address; the rest of the report is readable.
+    # address; the rest of the report is readable. Start it before ifconfig so the two overlap.
     if [ "$hardware" = AirPort ]; then
-        report=$(system_profiler -detailLevel basic SPAirPortDataType -json 2>/dev/null) || {
-            report=null
-            problem=$(say "Wi-Fi details could not be read: system_profiler failed." "Не удалось прочитать данные Wi-Fi: system_profiler завершился с ошибкой.")
-        }
+        wifi_file=$(mktemp)
+        system_profiler -detailLevel basic SPAirPortDataType -json >"$wifi_file" 2>/dev/null &
+        wifi_pid=$!
     fi
+
+    if ! addresses=$(ifconfig "$interface"); then
+        if [ "$is_ru" -eq 1 ]; then
+            fail "Не удалось прочитать интерфейс $interface"
+        else
+            fail "Cannot read the interface $interface"
+        fi
+    fi
+
+    if [ -n "$wifi_pid" ]; then
+        if wait "$wifi_pid"; then
+            wifi_pid=''
+        else
+            wifi_pid=''
+            rm -f "$wifi_file"
+            wifi_file=''
+            if [ "$is_ru" -eq 1 ]; then
+                problem="Не удалось прочитать данные Wi-Fi: system_profiler завершился с ошибкой."
+            else
+                problem="Wi-Fi details could not be read: system_profiler failed."
+            fi
+        fi
+    fi
+else
+    global4='' global6='' dns=''
 fi
 
-printf '%s' "$report" | /usr/bin/jq -c -f "${0%/*}/patch.jq" \
-    --arg interface "$interface" --arg kind "$kind" --arg ipv4 "$ipv4" --arg mask "$mask" \
-    --arg router "$router" --arg router6 "$router6" --arg ipv6 "$ipv6" --arg linkLocal "$linklocal" \
-    --arg servers "$servers" --arg domains "$domains" --arg method "$method" --arg mac "$mac" \
-    --arg mtu "$mtu" --arg wifiProblem "$problem" \
-    --arg offline "$(say "Not connected" "Нет подключения")" --arg offlineShort "$(say "Offline" "Нет сети")" \
-    --arg none "$(say "None" "Нет")" \
-    --arg temporary "$(say "Temporary" "Временный")" --arg stable "$(say "Stable" "Постоянный")" \
-    --arg assigned "$(say "Assigned" "Назначенный")"
+if [ -n "$wifi_file" ] && [ -s "$wifi_file" ]; then
+    /usr/bin/jq -c -f "${0%/*}/patch.jq" \
+        --arg interface "$interface" --arg global4 "$global4" --arg global6 "$global6" \
+        --arg dns "$dns" --arg setup "$setup" --arg ipv4cfg "$ipv4cfg" \
+        --arg addresses "$addresses" --arg wifiProblem "$problem" \
+        --arg locale "${TOOLSY_LOCALE-}" <"$wifi_file"
+else
+    printf 'null' | /usr/bin/jq -c -f "${0%/*}/patch.jq" \
+        --arg interface "$interface" --arg global4 "$global4" --arg global6 "$global6" \
+        --arg dns "$dns" --arg setup "$setup" --arg ipv4cfg "$ipv4cfg" \
+        --arg addresses "$addresses" --arg wifiProblem "$problem" \
+        --arg locale "${TOOLSY_LOCALE-}"
+fi
