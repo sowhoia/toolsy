@@ -119,8 +119,9 @@ TOOLSY_SIGN_IDENTITY=$identity "$root/scripts/build-app.sh" > /dev/null
 codesign --verify --deep --strict --verbose=2 "$app"
 for binary in "${binaries[@]}"; do
     name=${binary#"$app/"}
-    lipo "$binary" -verify_arch arm64 x86_64 || fail "$name is not universal: $(lipo -archs "$binary")"
     for architecture in arm64 x86_64; do
+        # One architecture per call: the lipo of Xcode 27 refuses several after -verify_arch.
+        lipo "$binary" -verify_arch "$architecture" || fail "$name is not universal: $(lipo -archs "$binary")"
         details=$(codesign --display --verbose=2 --arch "$architecture" "$binary" 2>&1) ||
             fail "$name ($architecture) is not signed: $details"
         flags=$(printf '%s\n' "$details" | sed -n 's/^CodeDirectory .* flags=\(0x[0-9a-f]*([^)]*)\).*/\1/p')
