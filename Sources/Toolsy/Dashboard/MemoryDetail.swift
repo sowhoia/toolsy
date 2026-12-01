@@ -79,48 +79,46 @@ struct OptimizationMessage: Equatable {
 }
 
 /// The Memory detail: how the memory is used, the one-button optimisation, and the apps that hold the most.
+/// Each subview observes only its own data source so 1 Hz memory samples never re-evaluate the optimizer
+/// status or the process list.
 struct MemoryDetail: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            MemoryMetricsHeader()
+            MemoryOptimizerControls()
+            MemoryFactsGrid()
+            ProcessList(title: String(localized: "Using the most memory"), measure: .memory, count: 5)
+        }
+        .debugAnchor("detail:memory")
+    }
+}
+
+/// The ring gauge, headline usage, pressure badge and optimize action. Reads 1 Hz `monitor.memory`
+/// while isolating `MemoryOptimizer` observation in `MemoryOptimizeButton`.
+private struct MemoryMetricsHeader: View {
     @Environment(SystemMonitor.self) private var monitor
-    @Environment(MemoryOptimizer.self) private var optimizer
 
     var body: some View {
-        if let memory = monitor.memory {
-            let used = Double(memory.used) / Double(max(memory.total, 1))
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .center, spacing: 14) {
-                    // In whole percents, as its text reads: following every few megabytes would animate the
-                    // ring and its digits every second, a cost on every frame for a change nobody can see.
-                    RingGauge(value: (used * 100).rounded(), text: Format.percent(used), tint: memoryTint(memory.pressure), size: 56)
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text(String(localized: "\(Format.memory(memory.used)) of \(Format.memory(memory.total))"))
-                                .font(.system(size: 13, weight: .semibold).monospacedDigit())
-                                .lineLimit(1)
-                            Spacer(minLength: 6)
-                            StatusLabel(pressureText(memory.pressure), level: pressureLevel(memory.pressure))
-                        }
-                        GlassButton(String(localized: "Free Up Memory"), icon: "sparkles", kind: .prominent,
-                                    isBusy: optimizer.isBusy, fillsWidth: true, action: optimizer.optimize)
-                            .debugAnchor("memory-optimize")
+        let memory = monitor.memory
+        let used = memory.map { Double($0.used) / Double(max($0.total, 1)) } ?? 0
+        HStack(alignment: .center, spacing: 14) {
+            // In whole percents, as its text reads: following every few megabytes would update the
+            // ring every second for a change nobody can see.
+            RingGauge(value: (used * 100).rounded(), text: memory != nil ? Format.percent(used) : "—",
+                      tint: memoryTint(memory?.pressure), size: 56, updatesOften: true)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text(memory.map { String(localized: "\(Format.memory($0.used)) of \(Format.memory($0.total))") } ?? "—")
+                        .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                        .lineLimit(1)
+                        .tickingValue()
+                    Spacer(minLength: 6)
+                    if let pressure = memory?.pressure {
+                        StatusLabel(pressureText(pressure), level: pressureLevel(pressure))
                     }
                 }
-                OptimizationStatus(message: OptimizationMessage(optimizer.phase, total: memory.total),
-                                   onDismiss: optimizer.dismissResult)
-                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
-                    GridRow {
-                        DetailFact(label: String(localized: "Apps"), value: Format.memory(memory.app))
-                        DetailFact(label: String(localized: "Wired"), value: Format.memory(memory.wired))
-                        DetailFact(label: String(localized: "Compressed"), value: Format.memory(memory.compressed))
-                    }
-                    GridRow {
-                        DetailFact(label: String(localized: "Cached files"), value: Format.memory(memory.cachedFiles))
-                        DetailFact(label: String(localized: "Free"), value: Format.memory(memory.free))
-                        DetailFact(label: String(localized: "Swap"), value: Format.memory(memory.swapUsed))
-                    }
-                }
-                ProcessList(title: String(localized: "Using the most memory"), measure: .memory, count: 5)
+                MemoryOptimizeButton()
             }
-            .debugAnchor("detail:memory")
         }
     }
 
@@ -137,6 +135,48 @@ struct MemoryDetail: View {
         case .normal: .ok
         case .warning: .warn
         case .critical: .error
+        }
+    }
+}
+
+/// The "Free Up Memory" button, observing only `MemoryOptimizer` so 1 Hz memory ticks skip it.
+private struct MemoryOptimizeButton: View {
+    @Environment(MemoryOptimizer.self) private var optimizer
+
+    var body: some View {
+        GlassButton(String(localized: "Free Up Memory"), icon: "sparkles", kind: .prominent,
+                    isBusy: optimizer.isBusy, fillsWidth: true, action: optimizer.optimize)
+            .debugAnchor("memory-optimize")
+    }
+}
+
+/// The optimisation status banner, observing only `MemoryOptimizer` against the constant installed RAM.
+private struct MemoryOptimizerControls: View {
+    @Environment(MemoryOptimizer.self) private var optimizer
+
+    var body: some View {
+        OptimizationStatus(message: OptimizationMessage(optimizer.phase, total: ProcessInfo.processInfo.physicalMemory),
+                           onDismiss: optimizer.dismissResult)
+    }
+}
+
+/// The six memory breakdown figures, observing only 1 Hz `monitor.memory`.
+private struct MemoryFactsGrid: View {
+    @Environment(SystemMonitor.self) private var monitor
+
+    var body: some View {
+        let memory = monitor.memory
+        Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
+            GridRow {
+                DetailFact(label: String(localized: "Apps"), value: memory.map { Format.memory($0.app) } ?? "—")
+                DetailFact(label: String(localized: "Wired"), value: memory.map { Format.memory($0.wired) } ?? "—")
+                DetailFact(label: String(localized: "Compressed"), value: memory.map { Format.memory($0.compressed) } ?? "—")
+            }
+            GridRow {
+                DetailFact(label: String(localized: "Cached files"), value: memory.map { Format.memory($0.cachedFiles) } ?? "—")
+                DetailFact(label: String(localized: "Free"), value: memory.map { Format.memory($0.free) } ?? "—")
+                DetailFact(label: String(localized: "Swap"), value: memory.map { Format.memory($0.swapUsed) } ?? "—")
+            }
         }
     }
 }

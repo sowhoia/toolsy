@@ -99,7 +99,9 @@ struct RunReport: Encodable {
             ok = result.timedOut || result.exitCode == 0
             output = nil
             // Blank lines change nothing and are not counted.
-            let printed = result.stdout.split(separator: UInt8(ascii: "\n")).map { Data($0) }.filter { CommandOutput($0) != .empty }
+            let printed = result.stdout.split(separator: UInt8(ascii: "\n"))
+                .filter { !$0.allSatisfy { $0 == 0x20 || $0 == 0x0A || $0 == 0x0D || $0 == 0x09 } }
+                .map { Data($0) }
             lines = printed.enumerated().map { index, line in
                 Self.read(line, of: command, manifest: manifest, modName: modName, isService: true, applied: true) { note in
                     notes.append("line \(index + 1): \(note)")
@@ -286,17 +288,21 @@ extension RunReport.Output {
 }
 
 extension Encodable {
+    func encodeJSON(pretty: Bool) throws -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = pretty
+            ? [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+            : [.sortedKeys, .withoutEscapingSlashes]
+        return String(decoding: try encoder.encode(self), as: UTF8.self)
+    }
+
     /// One line of JSON with sorted keys.
     var compactJSON: String {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         // Values here came from JSON or are plain strings, so they always encode.
-        return (try? encoder.encode(self)).map { String(decoding: $0, as: UTF8.self) } ?? ""
+        (try? encodeJSON(pretty: false)) ?? ""
     }
 
     var prettyJSON: String {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        return (try? encoder.encode(self)).map { String(decoding: $0, as: UTF8.self) } ?? ""
+        (try? encodeJSON(pretty: true)) ?? ""
     }
 }

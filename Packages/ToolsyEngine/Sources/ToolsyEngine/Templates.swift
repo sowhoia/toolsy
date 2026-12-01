@@ -1,4 +1,6 @@
+import Darwin
 import Foundation
+import Synchronization
 import ToolsyShared
 
 /// A syntax error in a template or expression. The engine prefixes it with the manifest path it was found at.
@@ -32,47 +34,110 @@ public struct ModTemplate: Sendable, Equatable {
     let parts: [Part]
 
     public init(_ source: String) throws(SyntaxError) {
+        let utf8 = source.utf8
+        var cursor = utf8.startIndex
+        let end = utf8.endIndex
+        guard let firstOpen = Self.findPair(0x7B, in: utf8, from: cursor, to: end) else {
+            if Self.findPair(0x7D, in: utf8, from: cursor, to: end) != nil {
+                throw SyntaxError("\"}}\" has no matching \"{{\"")
+            }
+            self.parts = source.isEmpty ? [] : [.text(source)]
+            return
+        }
         var parts: [Part] = []
-        var rest = source[...]
-        while let open = rest.range(of: "{{") {
-            try parts.append(Self.literal(rest[..<open.lowerBound]))
-            let inside = rest[open.upperBound...]
-            guard let close = inside.range(of: "}}"), !inside[..<close.lowerBound].contains("{{") else {
+        var open: String.Index? = firstOpen
+        while let openIndex = open {
+            if Self.findPair(0x7D, in: utf8, from: cursor, to: openIndex) != nil {
+                throw SyntaxError("\"}}\" has no matching \"{{\"")
+            }
+            if cursor < openIndex {
+                parts.append(.text(String(source[cursor..<openIndex])))
+            }
+            let bodyStart = utf8.index(openIndex, offsetBy: 2)
+            guard let closeIndex = Self.findPair(0x7D, in: utf8, from: bodyStart, to: end),
+                  Self.findPair(0x7B, in: utf8, from: bodyStart, to: closeIndex) == nil else {
                 throw SyntaxError("\"{{\" is not closed")
             }
-            try parts.append(Self.placeholder(inside[..<close.lowerBound]))
-            rest = inside[close.upperBound...]
+            try parts.append(Self.placeholder(source[bodyStart..<closeIndex]))
+            cursor = utf8.index(closeIndex, offsetBy: 2)
+            open = Self.findPair(0x7B, in: utf8, from: cursor, to: end)
         }
-        try parts.append(Self.literal(rest))
+        if Self.findPair(0x7D, in: utf8, from: cursor, to: end) != nil {
+            throw SyntaxError("\"}}\" has no matching \"{{\"")
+        }
+        if cursor < end {
+            parts.append(.text(String(source[cursor..<end])))
+        }
         self.parts = parts
     }
 
     public func render(_ state: ModState) -> String {
-        render(state, in: .current)
+        render(state, in: nil)
     }
 
-    func render(_ state: ModState, in context: FormatContext) -> String {
-        parts.map { part in
-            switch part {
-            case .text(let text): text
-            case .placeholder(let path, let filters): Filter.apply(filters, to: path.value(in: state), in: context)
+    func render(_ state: ModState, in context: FormatContext?) -> String {
+        switch parts.count {
+        case 0:
+            return ""
+        case 1:
+            switch parts[0] {
+            case .text(let text): return text
+            case .placeholder(let path, let filters): return Filter.apply(filters, to: path.value(in: state), in: context)
             }
-        }.joined()
+        default:
+            var result = ""
+            for part in parts {
+                switch part {
+                case .text(let text):
+                    result += text
+                case .placeholder(let path, let filters):
+                    result += Filter.apply(filters, to: path.value(in: state), in: context)
+                }
+            }
+            return result
+        }
     }
 
-    private static func literal(_ text: Substring) throws(SyntaxError) -> Part {
-        guard !text.contains("}}") else {
-            throw SyntaxError("\"}}\" has no matching \"{{\"")
+    private static func findPair(_ byte: UInt8, in utf8: String.UTF8View, from start: String.Index, to end: String.Index) -> String.Index? {
+        var index = start
+        while index < end {
+            if utf8[index] == byte {
+                let next = utf8.index(after: index)
+                if next < end && utf8[next] == byte {
+                    return index
+                }
+                index = next
+            } else {
+                utf8.formIndex(after: &index)
+            }
         }
-        return .text(String(text))
+        return nil
     }
 
     private static func placeholder(_ body: Substring) throws(SyntaxError) -> Part {
-        let segments = body.split(separator: "|", omittingEmptySubsequences: false)
-        guard let path = StatePath(segments[0].trimmingCharacters(in: .whitespaces)) else {
-            throw SyntaxError("\"{{\(body)}}\" does not start with a valid state key or path")
+        let utf8 = body.utf8
+        if let pipe = utf8.firstIndex(of: 0x7C) {
+            let pathText = Filter.trimmed(body[..<pipe])
+            guard let path = StatePath(pathText) else {
+                throw SyntaxError("\"{{\(body)}}\" does not start with a valid state key or path")
+            }
+            var filters: [Filter] = []
+            var start = utf8.index(after: pipe)
+            while true {
+                let nextPipe = utf8[start...].firstIndex(of: 0x7C)
+                let end = nextPipe ?? utf8.endIndex
+                try filters.append(Filter(body[start..<end]))
+                guard let nextPipe else { break }
+                start = utf8.index(after: nextPipe)
+            }
+            return .placeholder(path, filters: filters)
+        } else {
+            let pathText = Filter.trimmed(body)
+            guard let path = StatePath(pathText) else {
+                throw SyntaxError("\"{{\(body)}}\" does not start with a valid state key or path")
+            }
+            return .placeholder(path, filters: [])
         }
-        return .placeholder(path, filters: try Filter.chain(segments.dropFirst()))
     }
 }
 
@@ -96,15 +161,60 @@ public struct ModValueFormat: Sendable, Equatable {
     }
 
     public func string(for value: Double) -> String {
-        string(for: value, in: .current)
+        string(for: value, in: nil)
     }
 
-    func string(for value: Double, in context: FormatContext) -> String {
+    func string(for value: Double, in context: FormatContext?) -> String {
         ModTemplate.Filter.apply(filters, to: .number(value), in: context)
     }
 }
 
+/// Bounded thread-safe cache of `RelativeDateTimeFormatter` keyed by locale identifier.
+private final class RelativeFormatterCache: Sendable {
+    private struct Entry: @unchecked Sendable {
+        let identifier: String
+        let formatter: RelativeDateTimeFormatter
+    }
+
+    private static let maxEntries = 4
+    private let entries = Mutex<[Entry]>([])
+
+    func string(for date: Date, relativeTo now: Date, locale: Locale) -> String {
+        let identifier = locale.identifier
+        return entries.withLock { list in
+            if let existing = list.first(where: { $0.identifier == identifier }) {
+                return existing.formatter.localizedString(for: date, relativeTo: now)
+            }
+            let formatter = RelativeDateTimeFormatter()
+            formatter.locale = locale
+            // "5 min. ago", "now", "yesterday"; the abbreviated style reads "-5 мин" in Russian.
+            formatter.unitsStyle = .short
+            formatter.dateTimeStyle = .named
+            if list.count >= Self.maxEntries {
+                list.removeFirst()
+            }
+            list.append(Entry(identifier: identifier, formatter: formatter))
+            return formatter.localizedString(for: date, relativeTo: now)
+        }
+    }
+}
+
 extension ModTemplate.Filter {
+    private static let byteUnits = ["B", "KB", "MB", "GB", "TB", "PB", "EB"]
+    private static let bitUnits = ["bit/s", "kbit/s", "Mbit/s", "Gbit/s"]
+    private static let relativeFormatterCache = RelativeFormatterCache()
+
+    static func trimmed(_ slice: Substring) -> Substring {
+        var result = slice
+        while let first = result.first, first.isWhitespace {
+            result = result.dropFirst()
+        }
+        while let last = result.last, last.isWhitespace {
+            result = result.dropLast()
+        }
+        return result
+    }
+
     static func chain(_ segments: some Sequence<Substring>) throws(SyntaxError) -> [Self] {
         var filters: [Self] = []
         for segment in segments {
@@ -114,22 +224,26 @@ extension ModTemplate.Filter {
     }
 
     /// Applies `filters` left to right and renders the result as text; a missing value renders nothing.
-    static func apply(_ filters: [Self], to value: JSONValue?, in context: FormatContext) -> String {
-        filters.reduce(value) { value, filter in filter.apply(to: value, in: context) }?.text ?? ""
+    static func apply(_ filters: [Self], to value: JSONValue?, in context: FormatContext?) -> String {
+        var current = value
+        for filter in filters {
+            current = filter.apply(to: current, in: context)
+        }
+        return current?.text ?? ""
     }
 
     init(_ segment: Substring) throws(SyntaxError) {
-        let colon = segment.firstIndex(of: ":")
-        let name = segment[..<(colon ?? segment.endIndex)].trimmingCharacters(in: .whitespaces)
+        let colon = segment.utf8.firstIndex(of: 0x3A)
+        let name = Self.trimmed(segment[..<(colon ?? segment.endIndex)])
         // Texts (`default:`, `join:`, `either:`) are kept exactly as written, spaces included.
-        let argument = colon.map { segment[segment.index(after: $0)...] }
+        let argument = colon.map { segment[segment.utf8.index(after: $0)...] }
         func integer(in range: ClosedRange<Int>) -> Int? {
-            argument.flatMap { Int($0.trimmingCharacters(in: .whitespaces)) }.flatMap { range.contains($0) ? $0 : nil }
+            argument.flatMap { Int(Self.trimmed($0)) }.flatMap { range.contains($0) ? $0 : nil }
         }
         func number() -> Double? {
-            guard let text = argument?.trimmingCharacters(in: .whitespaces), text.wholeMatch(of: /-?[0-9]+(?:\.[0-9]+)?/) != nil else {
-                return nil
-            }
+            guard let argument else { return nil }
+            let text = Self.trimmed(argument)
+            guard Self.isDecimalNumber(text) else { return nil }
             return Double(text)
         }
         switch name {
@@ -161,29 +275,63 @@ extension ModTemplate.Filter {
             }
             self = .divide(divisor)
         case "either":
-            guard let argument, let separator = argument.firstIndex(of: ":") else {
+            guard let argument, let separator = argument.utf8.firstIndex(of: 0x3A) else {
                 throw SyntaxError("either needs two texts separated by \":\", as in either:on:off")
             }
-            self = .either(String(argument[..<separator]), String(argument[argument.index(after: separator)...]))
-        default:
-            let plain: [String: Self] = [
-                "bytes": .bytes, "rate": .rate, "bitrate": .bitrate, "percent": .percent, "duration": .duration,
-                "round": .round, "number": .number, "time": .time, "date": .date, "ago": .ago,
-                "upper": .upper, "lower": .lower, "count": .count,
-            ]
-            guard let filter = plain[name] else {
-                throw SyntaxError("unknown filter \"\(name)\"")
-            }
+            self = .either(String(argument[..<separator]), String(argument[argument.utf8.index(after: separator)...]))
+        case "bytes", "rate", "bitrate", "percent", "duration", "round", "number", "time", "date", "ago", "upper", "lower", "count":
             guard argument == nil else {
                 throw SyntaxError("the filter \"\(name)\" takes no argument")
             }
-            self = filter
+            switch name {
+            case "bytes": self = .bytes
+            case "rate": self = .rate
+            case "bitrate": self = .bitrate
+            case "percent": self = .percent
+            case "duration": self = .duration
+            case "round": self = .round
+            case "number": self = .number
+            case "time": self = .time
+            case "date": self = .date
+            case "ago": self = .ago
+            case "upper": self = .upper
+            case "lower": self = .lower
+            default: self = .count
+            }
+        default:
+            throw SyntaxError("unknown filter \"\(name)\"")
         }
+    }
+
+    private static func isDecimalNumber(_ text: Substring) -> Bool {
+        let utf8 = text.utf8
+        var index = utf8.startIndex
+        let end = utf8.endIndex
+        guard index < end else { return false }
+        if utf8[index] == 0x2D { // '-'
+            utf8.formIndex(after: &index)
+            guard index < end else { return false }
+        }
+        var digits = 0
+        while index < end, utf8[index] >= 0x30, utf8[index] <= 0x39 {
+            digits += 1
+            utf8.formIndex(after: &index)
+        }
+        guard digits > 0 else { return false }
+        if index == end { return true }
+        guard utf8[index] == 0x2E else { return false } // '.'
+        utf8.formIndex(after: &index)
+        var fracDigits = 0
+        while index < end, utf8[index] >= 0x30, utf8[index] <= 0x39 {
+            fracDigits += 1
+            utf8.formIndex(after: &index)
+        }
+        return fracDigits > 0 && index == end
     }
 
     /// Each filter acts on the kind of value it is made for and passes anything else through unchanged,
     /// so filters chain with `default`. Numeric filters in particular leave non-numbers alone.
-    func apply(to value: JSONValue?, in context: FormatContext) -> JSONValue? {
+    func apply(to value: JSONValue?, in context: FormatContext?) -> JSONValue? {
         switch (self, value) {
         case (.fallback(let text), _):
             return (value?.text ?? "").isEmpty ? .string(text) : value
@@ -195,7 +343,11 @@ extension ModTemplate.Filter {
             return .string(text.lowercased())
         case (.truncate(let length), .string(let text)?):
             guard text.count > length else { return value }
-            return .string(String(text.prefix(length - 1)).replacing(/\s+$/, with: "") + "…")
+            var prefix = text.prefix(length - 1)
+            while prefix.last?.isWhitespace == true {
+                prefix = prefix.dropLast()
+            }
+            return .string(String(prefix) + "…")
         case (.count, .string(let text)?):
             return .number(Double(text.count))
         case (.count, .array(let array)?):
@@ -212,27 +364,48 @@ extension ModTemplate.Filter {
     }
 
     /// The numeric filters; nil for the others, which leave a number unchanged.
-    private func apply(to number: Double, in context: FormatContext) -> JSONValue? {
+    private func apply(to number: Double, in context: FormatContext?) -> JSONValue? {
         switch self {
-        case .bytes: .string(Self.bytes(number))
-        case .rate: .string(Self.bytes(number) + "/s")
-        case .bitrate: .string(Self.scaled(number * 8, units: ["bit/s", "kbit/s", "Mbit/s", "Gbit/s"]))
-        case .percent: .string(String(format: "%.0f%%", number))
-        case .duration: .string(Self.duration(number))
-        case .round: .number(number.rounded())
-        case .fixed(let decimals): .string(String(format: "%.\(decimals)f", number))
-        case .number: .string(number.formatted(.number.precision(.fractionLength(0...2)).locale(context.locale)))
+        case .bytes: return .string(Self.bytes(number))
+        case .rate: return .string(Self.bytes(number) + "/s")
+        case .bitrate: return .string(Self.scaled(number * 8, units: Self.bitUnits))
+        case .percent: return .string(Self.formatFixed(number, decimals: 0) + "%")
+        case .duration: return .string(Self.duration(number))
+        case .round: return .number(number.rounded())
+        case .fixed(let decimals): return .string(Self.formatFixed(number, decimals: decimals))
+        case .number:
+            let context = context ?? .current
+            return .string(number.formatted(.number.precision(.fractionLength(0...2)).locale(context.locale)))
         case .time:
-            .string(Date(timeIntervalSince1970: number).formatted(
+            let context = context ?? .current
+            return .string(Date(timeIntervalSince1970: number).formatted(
                 Date.FormatStyle(date: .omitted, time: .shortened, locale: context.locale, timeZone: context.timeZone)))
         case .date:
-            .string(Date(timeIntervalSince1970: number).formatted(
+            let context = context ?? .current
+            return .string(Date(timeIntervalSince1970: number).formatted(
                 Date.FormatStyle(date: .numeric, time: .omitted, locale: context.locale, timeZone: context.timeZone)))
-        case .ago: .string(Self.ago(number, in: context))
-        case .multiply(let factor): Self.finite(number * factor)
-        case .divide(let divisor): Self.finite(number / divisor)
-        case .add(let term): Self.finite(number + term)
-        case .upper, .lower, .truncate, .count, .join, .fallback, .either: nil
+        case .ago:
+            return .string(Self.ago(number, in: context ?? .current))
+        case .multiply(let factor): return Self.finite(number * factor)
+        case .divide(let divisor): return Self.finite(number / divisor)
+        case .add(let term): return Self.finite(number + term)
+        case .upper, .lower, .truncate, .count, .join, .fallback, .either: return nil
+        }
+    }
+
+    /// Formats `value` with `decimals` fractional digits in the C/POSIX locale without NSString bridging.
+    private static func formatFixed(_ value: Double, decimals: Int) -> String {
+        withUnsafeTemporaryAllocation(of: CChar.self, capacity: 64) { buffer in
+            guard let base = buffer.baseAddress else {
+                return String(format: "%.\(decimals)f", value)
+            }
+            let count = withVaList([Int32(decimals), value]) { args in
+                vsnprintf(base, buffer.count, "%.*f", args)
+            }
+            if count >= 0 && Int(count) < buffer.count {
+                return String(decoding: UnsafeRawBufferPointer(start: base, count: Int(count)), as: UTF8.self)
+            }
+            return String(format: "%.\(decimals)f", value)
         }
     }
 
@@ -242,17 +415,12 @@ extension ModTemplate.Filter {
     }
 
     static func ago(_ seconds: Double, in context: FormatContext) -> String {
-        let formatter = RelativeDateTimeFormatter()
-        formatter.locale = context.locale
-        // "5 min. ago", "now", "yesterday"; the abbreviated style reads "-5 мин" in Russian.
-        formatter.unitsStyle = .short
-        formatter.dateTimeStyle = .named
-        return formatter.localizedString(for: Date(timeIntervalSince1970: seconds), relativeTo: context.now)
+        relativeFormatterCache.string(for: Date(timeIntervalSince1970: seconds), relativeTo: context.now, locale: context.locale)
     }
 
     /// Decimal units, as Finder shows them: `512 B`, `1.5 GB`, `12 MB`.
     static func bytes(_ count: Double) -> String {
-        scaled(count, units: ["B", "KB", "MB", "GB", "TB", "PB", "EB"])
+        scaled(count, units: byteUnits)
     }
 
     /// `count` in steps of 1000 through `units`, with at most one decimal.
@@ -265,10 +433,20 @@ extension ModTemplate.Filter {
             unit += 1
         }
         if unit == 0 {
-            return String(format: "%.0f \(units[0])", count)
+            if count >= 0 {
+                return "\(Int(count.rounded(.toNearestOrEven))) \(units[0])"
+            }
+            return "\(formatFixed(count, decimals: 0)) \(units[0])"
         }
-        let tenths = (scaled * 10).rounded() / 10
-        let digits = tenths == tenths.rounded() ? String(format: "%.0f", tenths) : String(format: "%.1f", tenths)
+        let tenthsInt = (scaled * 10).rounded()
+        if abs(tenthsInt) < 9_007_199_254_740_992 {
+            let n = Int64(tenthsInt)
+            let whole = n / 10
+            let frac = abs(n % 10)
+            return frac == 0 ? "\(whole) \(units[unit])" : "\(whole).\(frac) \(units[unit])"
+        }
+        let tenths = tenthsInt / 10
+        let digits = tenths == tenths.rounded() ? formatFixed(tenths, decimals: 0) : formatFixed(tenths, decimals: 1)
         return "\(digits) \(units[unit])"
     }
 
@@ -276,6 +454,20 @@ extension ModTemplate.Filter {
     static func duration(_ seconds: Double) -> String {
         let sign = seconds < 0 ? "-" : ""
         let total = abs(seconds).rounded(.down)
+        if total < 9_007_199_254_740_992 {
+            let secsTotal = Int64(total)
+            let days = secsTotal / 86_400
+            let hours = (secsTotal % 86_400) / 3_600
+            let minutes = (secsTotal % 3_600) / 60
+            let secs = secsTotal % 60
+            @inline(__always) func padded(_ value: Int64) -> String {
+                value < 10 ? "0\(value)" : "\(value)"
+            }
+            if days > 0 { return "\(sign)\(days)d \(hours)h" }
+            if hours > 0 { return "\(sign)\(hours)h \(padded(minutes))m" }
+            if minutes > 0 { return "\(sign)\(minutes)m \(padded(secs))s" }
+            return "\(sign)\(secs)s"
+        }
         let days = (total / 86_400).rounded(.down)
         let hours = (total.truncatingRemainder(dividingBy: 86_400) / 3_600).rounded(.down)
         let minutes = (total.truncatingRemainder(dividingBy: 3_600) / 60).rounded(.down)

@@ -68,7 +68,7 @@ extension ModManifest {
         key.wholeMatch(of: /[A-Za-z_][A-Za-z0-9_]{0,63}/) != nil
     }
 
-    static func isValidCommandName(_ name: String) -> Bool {
+    public static func isValidCommandName(_ name: String) -> Bool {
         name.wholeMatch(of: /[A-Za-z_][A-Za-z0-9_-]{0,63}/) != nil
     }
 
@@ -349,13 +349,16 @@ extension ModManifest {
             guard table.count <= Self.maxTranslations else {
                 throw ManifestError("localizations.\(code): at most \(Self.maxTranslations) entries")
             }
-            // A translation can break what the source satisfied, such as the length of the name.
-            var translated = localized(for: [code])
-            translated.localizations = [:]
-            do {
-                try translated.validate()
-            } catch let error as ManifestError {
-                throw ManifestError("localizations.\(code): \(error.message)")
+            // A translation can break what the source satisfied: name length/emptiness or an empty widget value.
+            let translatedName = table[name] ?? name
+            guard !translatedName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, translatedName.count <= 80 else {
+                throw ManifestError("localizations.\(code): name must be 1–80 characters")
+            }
+            for (index, widget) in widgets.enumerated() {
+                let translatedValue = table[widget.value] ?? widget.value
+                guard !translatedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    throw ManifestError("localizations.\(code): widgets[\(index)].value: must not be empty")
+                }
             }
         }
     }

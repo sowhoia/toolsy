@@ -16,6 +16,10 @@ final class CopyFeedback {
         self.announce = announce
     }
 
+    deinit {
+        resetTask?.cancel()
+    }
+
     func copy(_ text: String) {
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)

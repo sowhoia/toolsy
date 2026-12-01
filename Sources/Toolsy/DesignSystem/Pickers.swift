@@ -73,10 +73,15 @@ struct SegmentedPicker<Value: Hashable>: View {
         .contentShape(.capsule)
         .gesture(gesture, isEnabled: isEnabled)
         .onContinuousHover { phase in
-            switch phase {
-            case .active(let point): hovered = index(at: point.x)
-            case .ended: hovered = nil
+            guard isEnabled else {
+                if hovered != nil { hovered = nil }
+                return
             }
+            let next: Int? = switch phase {
+            case .active(let point): index(at: point.x)
+            case .ended: nil
+            }
+            if next != hovered { hovered = next }
         }
         .opacity(isEnabled ? 1 : 0.45)
         .animation(Motion.resolve(Motion.travel, reduceMotion: reduceMotion), value: selection)
@@ -305,10 +310,7 @@ struct PickerRow<Value: Hashable>: View {
             VStack(alignment: .leading, spacing: 6) {
                 if let label { ControlLabel(label, icon: icon) }
                 if options.isEmpty {
-                    NoOptions(label: label)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: Metrics.controlHeight)
-                        .background { Capsule().fill(Color.primary.opacity(0.08)) }
+                    NoOptions(label: label, fillsWidth: true)
                 } else {
                     SegmentedPicker(selection: $selection, options: options, label: label ?? "")
                 }
@@ -319,9 +321,6 @@ struct PickerRow<Value: Hashable>: View {
                 Spacer(minLength: 8)
                 if options.isEmpty {
                     NoOptions(label: label)
-                        .padding(.horizontal, 12)
-                        .frame(height: Metrics.controlHeight)
-                        .background { Capsule().fill(Color.primary.opacity(0.08)) }
                 } else {
                     MenuPicker(selection: $selection, options: options, label: label ?? "")
                 }
@@ -335,78 +334,18 @@ struct PickerRow<Value: Hashable>: View {
 /// empty or not there yet): plainly nothing to choose, and nothing to press.
 private struct NoOptions: View {
     let label: String?
+    var fillsWidth = false
 
     var body: some View {
         Text("No options")
             .font(.system(size: 12))
             .foregroundStyle(.secondary)
+            .padding(.horizontal, fillsWidth ? 0 : 12)
+            .frame(maxWidth: fillsWidth ? .infinity : nil)
+            .frame(height: Metrics.controlHeight)
+            .background { Capsule().fill(Color.primary.opacity(0.08)) }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(label ?? "")
             .accessibilityValue(String(localized: "No options"))
-    }
-}
-
-/// A single-line text field that reports its text when committed with Return or by leaving
-/// the field: the `input` control of a mod.
-struct TextFieldRow: View {
-    private let label: String?
-    private let icon: String?
-    private let placeholder: String
-    private let value: String
-    private let onCommit: (String) -> Void
-
-    init(_ label: String? = nil, icon: String? = nil, placeholder: String = "", value: String,
-         onCommit: @escaping (String) -> Void) {
-        self.label = label
-        self.icon = icon
-        self.placeholder = placeholder
-        self.value = value
-        self.onCommit = onCommit
-    }
-
-    @State private var draft: String?
-    @FocusState private var isFocused: Bool
-    @State private var isHovered = false
-    @Environment(\.isEnabled) private var isEnabled
-
-    var body: some View {
-        HStack(spacing: 10) {
-            if let label {
-                ControlLabel(label, icon: icon)
-                    .layoutPriority(1)
-            }
-            TextField(placeholder, text: Binding(get: { draft ?? value }, set: { draft = $0 }))
-                .textFieldStyle(.plain)
-                .font(.system(size: 13))
-                .focused($isFocused)
-                .onSubmit(commit)
-                .padding(.horizontal, 10)
-                .frame(height: Metrics.controlHeight)
-                .background {
-                    // A field is a well in the glass, where buttons are raised pieces of it.
-                    RoundedRectangle(cornerRadius: Metrics.innerRadius, style: .continuous)
-                        .fill(Color.primary.opacity(isFocused ? 0.05 : isHovered ? 0.08 : 0.06)
-                            .shadow(.inner(color: .black.opacity(0.14), radius: 1.2, y: 0.8)))
-                }
-                .overlay {
-                    RoundedRectangle(cornerRadius: Metrics.innerRadius, style: .continuous)
-                        .strokeBorder(Color.accentColor.opacity(isFocused ? 0.9 : 0), lineWidth: 1.5)
-                }
-                .onHover { isHovered = $0 }
-                .opacity(isEnabled ? 1 : 0.45)
-                .accessibilityLabel(label ?? placeholder)
-        }
-        .animation(Motion.fade, value: isFocused)
-        .onChange(of: isFocused) { _, focused in
-            if !focused { commit() }
-        }
-        // Closing the panel or leaving the page while typing keeps what was typed.
-        .onDisappear(perform: commit)
-    }
-
-    private func commit() {
-        guard let draft else { return }
-        self.draft = nil
-        if draft != value { onCommit(draft) }
     }
 }

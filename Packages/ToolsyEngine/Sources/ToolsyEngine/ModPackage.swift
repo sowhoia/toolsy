@@ -106,6 +106,7 @@ public enum ModPackage {
         let staging = try temporaryDirectory(appropriateFor: modsDirectory)
         do {
             let (manifest, payload, signature) = try await read(package, scratch: staging)
+            remove(staging.appending(path: "unpacked", directoryHint: .isDirectory))
             try write(payload, to: PreparedInstall.modDirectory(in: staging))
             return (manifest, payload, signature, staging)
         } catch {
@@ -119,10 +120,15 @@ public enum ModPackage {
     static func write(_ payload: ModPayload, to directory: URL) throws {
         let files = FileManager.default
         try files.createDirectory(at: directory, withIntermediateDirectories: true)
+        var createdDirectories: Set<String> = [directory.path(percentEncoded: false)]
         for (path, data) in payload.files {
             let file = directory.appending(path: path)
             let location = file.path(percentEncoded: false)
-            try files.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let parent = file.deletingLastPathComponent()
+            let parentPath = parent.path(percentEncoded: false)
+            if createdDirectories.insert(parentPath).inserted {
+                try files.createDirectory(at: parent, withIntermediateDirectories: true)
+            }
             try data.write(to: file)
             try files.setAttributes([.posixPermissions: payload.executables.contains(path) ? 0o755 : 0o644], ofItemAtPath: location)
             // The user chose to install this code; with the flag macOS refuses to run downloaded programs.
@@ -221,22 +227,25 @@ public enum ModPackage {
     /// written. The declaration can be false, so `unpack` also watches what is really written.
     private static func checkDeclaredSize(of archive: URL) async throws {
         let name = archive.lastPathComponent
-        guard FileManager.default.isReadableFile(atPath: archive.path(percentEncoded: false)) else {
+        let path = archive.path(percentEncoded: false)
+        guard FileManager.default.isReadableFile(atPath: path) else {
             throw EngineError("\(name) cannot be read")
         }
-        let result = try await ProcessRunner.run(ProcessRunner.Request(
-            executable: URL(filePath: "/usr/bin/zipinfo"), arguments: ["-t", archive.path(percentEncoded: false)]
+        async let totalsRun = ProcessRunner.run(ProcessRunner.Request(
+            executable: URL(filePath: "/usr/bin/zipinfo"), arguments: ["-t", path]
         ))
+        // zipinfo counts every entry. The limit is on files, as `ModPayload` counts them, so folder entries and
+        // the resource forks Finder's Compress adds under `__MACOSX/` are not counted against it.
+        async let namesRun = ProcessRunner.run(ProcessRunner.Request(
+            executable: URL(filePath: "/usr/bin/zipinfo"), arguments: ["-1", path]
+        ))
+        let (result, names) = try await (totalsRun, namesRun)
         // "3 files, 377708 bytes uncompressed, 105668 bytes compressed:  72.0%"
-        guard let totals = String(decoding: result.stdout, as: UTF8.self).firstMatch(of: /(\d+) files?, (\d+) bytes uncompressed/),
+        guard result.succeeded, names.succeeded,
+              let totals = String(decoding: result.stdout, as: UTF8.self).firstMatch(of: /(\d+) files?, (\d+) bytes uncompressed/),
               let byteCount = Int(totals.2) else {
             throw EngineError("\(name) is not a zip archive")
         }
-        // zipinfo counts every entry. The limit is on files, as `ModPayload` counts them, so folder entries and
-        // the resource forks Finder's Compress adds under `__MACOSX/` are not counted against it.
-        let names = try await ProcessRunner.run(ProcessRunner.Request(
-            executable: URL(filePath: "/usr/bin/zipinfo"), arguments: ["-1", archive.path(percentEncoded: false)]
-        ))
         let fileCount = String(decoding: names.stdout, as: UTF8.self).split(separator: "\n")
             .filter { !$0.hasSuffix("/") && !$0.hasPrefix("__MACOSX/") }.count
         guard fileCount <= ModPayload.maxFileCount, byteCount <= ModPayload.maxTotalBytes else {

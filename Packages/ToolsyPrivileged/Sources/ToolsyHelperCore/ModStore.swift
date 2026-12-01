@@ -76,6 +76,16 @@ struct ModStore: Sendable {
         FileChecks.type(of: snapshotDirectory(id)) == S_IFDIR
     }
 
+    /// Device and inode of the snapshot directory, or nil when no snapshot directory exists.
+    func snapshotIdentity(of modID: String) -> (dev: dev_t, ino: ino_t)? {
+        var info = stat()
+        guard lstat(snapshotDirectory(modID).path(percentEncoded: false), &info) == 0,
+              info.st_mode & S_IFMT == S_IFDIR else {
+            return nil
+        }
+        return (info.st_dev, info.st_ino)
+    }
+
     /// Mod id → payload digest of every approved snapshot.
     func approvedDigests() throws -> [String: String] {
         let names: [String]
@@ -94,24 +104,41 @@ struct ModStore: Sendable {
         return digests
     }
 
-    /// Writes `payload` as the snapshot of `id`, replacing an earlier one atomically.
-    func store(_ payload: ModPayload, as id: String) throws {
+    /// Writes `payload` as the snapshot of `id`, replacing an earlier one atomically, and returns its digest.
+    @discardableResult
+    func store(_ payload: ModPayload, as id: String) throws -> String {
         let staging = stagingDirectory(id)
         // Left behind if the helper died while approving or revoking this mod.
         try FileChecks.removeIfPresent(staging)
+        var committed = false
+        defer {
+            if !committed {
+                try? FileChecks.removeIfPresent(staging)
+            }
+        }
         try FileChecks.makeDirectory(staging, mode: 0o755, allowExisting: false)
+        var createdDirs: Set<String> = []
         for path in payload.files.keys.sorted() {
-            var directory = staging
-            for component in path.split(separator: "/").dropLast() {
-                directory.append(path: String(component), directoryHint: .isDirectory)
-                // Accepting an existing directory also covers two spellings of one folder on a
-                // case-insensitive volume; files themselves never collide (ModPayload checks that).
-                try FileChecks.makeDirectory(directory, mode: 0o755, allowExisting: true)
+            let components = path.split(separator: "/").dropLast()
+            if !components.isEmpty {
+                var directory = staging
+                var relativeDir = ""
+                for component in components {
+                    if !relativeDir.isEmpty { relativeDir.append("/") }
+                    relativeDir.append(contentsOf: component)
+                    directory.append(path: String(component), directoryHint: .isDirectory)
+                    if createdDirs.insert(relativeDir).inserted {
+                        // Accepting an existing directory also covers two spellings of one folder on a
+                        // case-insensitive volume; files themselves never collide (ModPayload checks that).
+                        try FileChecks.makeDirectory(directory, mode: 0o755, allowExisting: true)
+                    }
+                }
             }
             let mode: mode_t = payload.executables.contains(path) ? 0o755 : 0o644
             try FileChecks.writeNewFile(staging.appending(path: path), contents: payload.files[path] ?? Data(), mode: mode)
         }
-        try writeDigest(payload.digest, to: staging)
+        let digest = payload.digest
+        try writeDigest(digest, to: staging)
         // Files were fsynced one by one; one full flush makes all of them durable before they become visible.
         try FileChecks.flushToDisk(staging)
 
@@ -121,11 +148,13 @@ struct ModStore: Sendable {
         guard renamex_np(staging.path(percentEncoded: false), target.path(percentEncoded: false), UInt32(flags)) == 0 else {
             throw HelperError.posix("move the new snapshot into place at", target)
         }
+        committed = true
         try FileChecks.flushToDisk(mods)
         if hadSnapshot {
             // After the swap the staging directory holds the previous snapshot.
             try FileChecks.removeIfPresent(staging)
         }
+        return digest
     }
 
     /// Deletes the snapshot of `id` and, unless `keepingData`, its data folder. Missing ones are not an error.
@@ -228,12 +257,48 @@ enum FileChecks {
 
     /// The contents of a file only `ownerUID` could have written, or nil when they are not UTF-8.
     static func protectedText(of url: URL, ownerUID: uid_t) throws -> String? {
-        try requireProtected(url, ownerUID: ownerUID, type: S_IFREG)
-        do {
-            return String(data: try Data(contentsOf: url), encoding: .utf8)
-        } catch {
-            throw HelperError.failed("cannot read \(url.path(percentEncoded: false)): \(error.localizedDescription)")
+        let path = url.path(percentEncoded: false)
+        let descriptor = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard descriptor >= 0 else {
+            throw HelperError.posix("inspect", url)
         }
+        defer { close(descriptor) }
+        var info = stat()
+        guard fstat(descriptor, &info) == 0 else {
+            throw HelperError.posix("inspect", url)
+        }
+        guard info.st_mode & S_IFMT == S_IFREG else {
+            throw HelperError.failed("\(path) is not a regular file")
+        }
+        guard info.st_uid == ownerUID else {
+            throw HelperError.failed("\(path) is owned by uid \(info.st_uid), expected \(ownerUID)")
+        }
+        guard info.st_mode & (S_IWGRP | S_IWOTH) == 0 else {
+            throw HelperError.failed("\(path) is writable by group or others")
+        }
+        let maxBytes = 4096
+        guard info.st_size >= 0, info.st_size <= maxBytes else {
+            throw HelperError.failed("\(path) is larger than \(maxBytes) bytes")
+        }
+        var buffer = [UInt8](repeating: 0, count: maxBytes + 1)
+        let capacity = buffer.count
+        var total = 0
+        while total < capacity {
+            let count = buffer.withUnsafeMutableBytes { raw in
+                read(descriptor, raw.baseAddress! + total, raw.count - total)
+            }
+            if count > 0 {
+                total += count
+            } else if count == 0 {
+                break
+            } else if errno != EINTR {
+                throw HelperError.posix("read", url)
+            }
+        }
+        guard total <= maxBytes else {
+            throw HelperError.failed("\(path) is larger than \(maxBytes) bytes")
+        }
+        return String(bytes: buffer[..<total], encoding: .utf8)
     }
 
     /// Creates a directory with exactly `mode`, whatever the umask. With `allowExisting`, an existing

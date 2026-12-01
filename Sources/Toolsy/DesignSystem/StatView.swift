@@ -2,7 +2,7 @@ import SwiftUI
 
 /// A compact fact, a caption over its value: a mod's `stat`. Made to sit in equal columns of a row and
 /// readable on a row of its own.
-struct StatView: View {
+struct StatView: View, Equatable {
     private let label: String
     private let value: String
     private let icon: String?

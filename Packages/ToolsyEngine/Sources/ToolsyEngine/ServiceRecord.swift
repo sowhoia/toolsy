@@ -7,7 +7,7 @@ import ToolsyShared
 /// If Toolsy dies without stopping its services (a crash, a kill), a service that never writes
 /// would run on unnoticed and a second copy would start beside it at the next launch. The record
 /// lets that launch find the survivor and stop it.
-struct ServiceRecord: Codable, Equatable {
+struct ServiceRecord: Codable, Equatable, Sendable {
     var pid: Int32
     /// When that process started. A recycled pid has another start time and belongs to somebody else.
     var startSeconds: Int
@@ -51,15 +51,20 @@ struct ServiceRecord: Codable, Equatable {
     static func stopSurvivors(in directories: ToolsyDirectories, grace: Duration) async {
         let folder = directory(in: directories)
         let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false))) ?? []
-        for name in names {
-            let file = folder.appending(path: name)
-            // A record that cannot be read identifies no process; like one of a process that is gone, it is only dropped.
-            if let data = try? Data(contentsOf: file), let record = try? JSONDecoder().decode(ServiceRecord.self, from: data),
-               record.isRunning {
-                logger.notice("stopping a service left running by an earlier launch: \(name, privacy: .public), pid \(record.pid)")
-                await terminateProcessGroup(ledBy: record.pid, grace: grace)
+        guard !names.isEmpty else { return }
+        await withTaskGroup(of: Void.self) { group in
+            for name in names {
+                let file = folder.appending(path: name)
+                group.addTask {
+                    // A record that cannot be read identifies no process; like one of a process that is gone, it is only dropped.
+                    if let data = try? Data(contentsOf: file), let record = try? JSONDecoder().decode(ServiceRecord.self, from: data),
+                       record.isRunning {
+                        logger.notice("stopping a service left running by an earlier launch: \(name, privacy: .public), pid \(record.pid)")
+                        await terminateProcessGroup(ledBy: record.pid, grace: grace)
+                    }
+                    ModPackage.remove(file)
+                }
             }
-            ModPackage.remove(file)
         }
     }
 

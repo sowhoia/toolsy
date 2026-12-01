@@ -55,4 +55,13 @@ struct SystemMonitorTests {
         #expect(monitor.downloadHistory.values.isEmpty && monitor.uploadHistory.values.isEmpty)
         #expect(monitor.cpuHistory.values.count == 2, "the metrics that stayed keep their charts")
     }
+
+    @Test func uptimeIsQuantizedToWholeMinutes() {
+        let monitor = SystemMonitor()
+        monitor.start()
+        defer { monitor.stop() }
+        if let uptime = monitor.uptime {
+            #expect(uptime.truncatingRemainder(dividingBy: 60) == 0)
+        }
+    }
 }

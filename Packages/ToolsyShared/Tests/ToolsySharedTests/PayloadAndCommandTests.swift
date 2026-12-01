@@ -78,6 +78,50 @@ final class TemporaryDirectory {
         #expect(fromDisk.digest == inMemory.digest)
     }
 
+    @Test func streamingDirectoryDigestMatchesLoadedPayload() throws {
+        let directory = try TemporaryDirectory()
+        try directory.write(String(decoding: manifestData, as: UTF8.self), to: "mod.json")
+        try directory.write("#!/bin/sh\necho hi\n", to: "bin/run.sh", executable: true)
+        try directory.write("nested text", to: "a/b/c/deep.txt")
+        // Larger than one 64 KB read chunk to verify streaming across multiple reads.
+        try directory.write(String(repeating: "0123456789abcdef", count: 10_000), to: "assets/blob.bin")
+        try directory.write("junk", to: ".DS_Store")
+        try directory.write("junk", to: "a/b/.DS_Store")
+        try directory.write("ignored", to: "skipme/file.txt")
+
+        let skipping: (String) -> Bool = { $0 == "skipme" }
+        let loaded = try ModPayload(directory: directory.url, skipping: skipping)
+        let streamed = try ModPayload.digest(ofDirectory: directory.url, skipping: skipping)
+        #expect(streamed == loaded.digest)
+        #expect(streamed.count == 64)
+
+        // Flipping an executable bit changes the streaming digest to match the reloaded payload.
+        let scriptPath = directory.url.appending(path: "bin/run.sh").path(percentEncoded: false)
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: scriptPath)
+        let afterChmodLoaded = try ModPayload(directory: directory.url, skipping: skipping)
+        let afterChmodStreamed = try ModPayload.digest(ofDirectory: directory.url, skipping: skipping)
+        #expect(afterChmodStreamed == afterChmodLoaded.digest)
+        #expect(afterChmodStreamed != streamed)
+    }
+
+    @Test func streamingDirectoryDigestRefusesSymlinksAndMissingManifest() throws {
+        let missing = try TemporaryDirectory()
+        try missing.write("x", to: "other.txt")
+        #expect(throws: ModPayloadError("mod.json is missing")) {
+            try ModPayload.digest(ofDirectory: missing.url)
+        }
+
+        let symlinked = try TemporaryDirectory()
+        try symlinked.write(String(decoding: manifestData, as: UTF8.self), to: "mod.json")
+        try FileManager.default.createSymbolicLink(
+            at: symlinked.url.appending(path: "link"),
+            withDestinationURL: URL(filePath: "/etc/passwd")
+        )
+        #expect(throws: ModPayloadError.self) {
+            try ModPayload.digest(ofDirectory: symlinked.url)
+        }
+    }
+
     @Test func refusesUnsafeOrAmbiguousPaths() {
         for path in ["../x", "/abs", "a//b", "a/./b", "a/../b", "", "a\\b", "a\u{0}b", "new\nline"] {
             #expect(!ModPayload.isSafeRelativePath(path), "\(path.debugDescription) must be unsafe")

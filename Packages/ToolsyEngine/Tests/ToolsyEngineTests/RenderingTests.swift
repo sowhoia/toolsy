@@ -45,7 +45,81 @@ import ToolsyShared
                 #expect(mod.render("{{broken") == "{{broken", "text that does not parse stays as it is")
                 #expect(!mod.evaluate("n >"), "an expression that does not parse is false")
             }
+            #expect(mod.valueFormat("div:1000|fixed:1")?.string(for: 1234) == "1.2")
+            #expect(mod.valueFormat("div:1000|fixed:1")?.string(for: 2500) == "2.5")
+            #expect(mod.valueFormat("unknown") == nil)
         }
+    }
+
+    @Test func staticLiteralsDoNotObserveState() async throws {
+        try await withHarness { harness in
+            let mod = try await harness.install(emitter)
+            #expect(await !changes({ _ = mod.render("Static Label") }) {
+                mod.setValue(42, for: "ms")
+            })
+            #expect(await changes({ _ = mod.render("{{ms}}") }) {
+                mod.setValue(43, for: "ms")
+            })
+        }
+    }
+
+    @Test func hiddenWidgetsObserveOnlyWhenConditionFlips() async throws {
+        try await withHarness { harness in
+            let mod = try await harness.install(manifest(#"""
+                "widgets": [{"id": "w", "title": "W", "value": "{{ms}}", "when": "ms > 10"}]
+                """#))
+            #expect(mod.hiddenWidgets == ["w"])
+            #expect(await !changes({ _ = mod.hiddenWidgets }) {
+                mod.setValue(5, for: "ms")
+            })
+            #expect(await changes({ _ = mod.hiddenWidgets }) {
+                mod.setValue(15, for: "ms")
+            })
+            #expect(mod.hiddenWidgets.isEmpty)
+        }
+    }
+
+    @Test func liveSliderDebouncesSaveAndFlushesOnClose() async throws {
+        try await withHarness(scale: 1) { harness in
+            let mod = try await harness.install(manifest(#"""
+                "settings": {"volume": 0},
+                "ui": [{"type": "slider", "label": "L", "bind": "volume", "min": 0, "max": 100, "live": true}]
+                """#))
+            for v in 1...10 {
+                mod.setValue(.number(Double(v)), for: "volume")
+            }
+            // Immediately reload/relaunch before the 0.3s debounce fires: close() must flush the latest value.
+            await harness.relaunch()
+            #expect(try harness.mod().state["volume"] == 10)
+        }
+    }
+
+    @Test func ringBufferPreservesOldestToNewestOrder() {
+        var ring = DoubleRingBuffer(capacity: 3)
+        #expect(ring.elements().isEmpty)
+        ring.append(1)
+        ring.append(2)
+        #expect(ring.elements() == [1, 2])
+        ring.append(3)
+        #expect(ring.elements() == [1, 2, 3])
+        ring.append(4)
+        #expect(ring.elements() == [2, 3, 4])
+        ring.append(5)
+        ring.append(6)
+        #expect(ring.elements() == [4, 5, 6])
+        ring.append(7)
+        #expect(ring.elements() == [5, 6, 7])
+    }
+
+    @Test func largeStandardErrorTailAlignsUTF8() {
+        // > 32 KB with multi-byte UTF-8 characters spanning the 32 KB cut boundary.
+        let prefix = String(repeating: "б", count: 20_000) // 40 000 bytes
+        let suffix = "tail-end\n"
+        let data = Data((prefix + suffix).utf8)
+        let run = CommandRun(id: 1, command: "c", event: .command, started: Date(), duration: .zero, outcome: .succeeded, standardError: data)
+        #expect(run.standardError.count == CommandRun.errorCharacters)
+        #expect(run.standardError.hasSuffix(suffix))
+        #expect(!run.standardError.contains("\u{FFFD}"))
     }
 
     /// `TOOLSY_BENCHMARK=1 swift test --filter renderingAPageOfFortyControls` prints how long 1 000

@@ -2,8 +2,152 @@ import Foundation
 import Observation
 
 /// A reading of the Mac the dashboard can show. Each is the subject of one built-in widget.
-enum SystemMetric: String, CaseIterable, Sendable {
+nonisolated enum SystemMetric: String, CaseIterable, Sendable {
     case cpu, memory, battery, network, storage, gpu, disk
+}
+
+/// Values collected off the main actor during a single baseline or tick pass.
+nonisolated struct SystemSnapshot: Sendable {
+    var cpu: CPULoad?
+    var networkRates: (download: Double, upload: Double)?
+    var gpu: GPUReading?
+    var disk: DiskActivity?
+    /// `.some(reading)` when sampled (even if nil); `nil` when not sampled on this pass.
+    var memory: MemoryReading??
+    var battery: BatteryReading??
+    var interface: NetworkInterface??
+    var storage: StorageReading?
+}
+
+/// Owns all low-level system samplers and runs every sysctl, Mach, IOKit and configd call off the main actor.
+actor SystemSamplerEngine {
+    private let cpuSampler = CPUSampler()
+    private let networkSampler = NetworkSampler()
+    private let diskSampler = DiskActivitySampler()
+    private let batteryReader: BatteryReader?
+    private let gpuReader: GPUReader?
+    private var baselined: Set<SystemMetric> = []
+    private var generation: UInt64 = 0
+
+    init(batteryReader: sending BatteryReader?, gpuReader: sending GPUReader?) {
+        self.batteryReader = batteryReader
+        self.gpuReader = gpuReader
+    }
+
+    /// Resets and baselines rate metrics in `metrics`, and immediately reads non-rate metrics.
+    func begin(metrics: Set<SystemMetric>, generation: UInt64, resetAll: Bool) -> SystemSnapshot {
+        if generation < self.generation {
+            return SystemSnapshot()
+        }
+        self.generation = generation
+        if resetAll {
+            cpuSampler.reset()
+            networkSampler.reset()
+            diskSampler.reset()
+            baselined.removeAll()
+        }
+        var snapshot = SystemSnapshot()
+        for metric in metrics {
+            switch metric {
+            case .cpu:
+                cpuSampler.reset()
+                _ = cpuSampler.sample()
+                baselined.insert(.cpu)
+            case .network:
+                networkSampler.reset()
+                _ = networkSampler.sample()
+                baselined.insert(.network)
+                snapshot.interface = .some(networkSampler.primaryInterface())
+            case .disk:
+                diskSampler.reset()
+                _ = diskSampler.sample()
+                baselined.insert(.disk)
+            case .gpu:
+                snapshot.gpu = gpuReader?.read()
+            case .memory:
+                snapshot.memory = .some(MemoryReading.read())
+            case .battery:
+                snapshot.battery = .some(batteryReader?.read())
+            case .storage:
+                snapshot.storage = Self.readStorage()
+            }
+        }
+        return snapshot
+    }
+
+    /// Samples all currently shown metrics off the main actor according to their cadence.
+    func tick(shown: Set<SystemMetric>, wantsInterface: Bool, tick: Int, generation: UInt64) -> SystemSnapshot {
+        guard generation == self.generation else { return SystemSnapshot() }
+        // Prune any metric no longer shown so re-adding it takes a fresh baseline.
+        baselined.formIntersection(shown)
+
+        var snapshot = SystemSnapshot()
+        if shown.contains(.cpu) {
+            if baselined.contains(.cpu) {
+                snapshot.cpu = cpuSampler.sample()
+            } else {
+                cpuSampler.reset()
+                _ = cpuSampler.sample()
+                baselined.insert(.cpu)
+            }
+        }
+        if shown.contains(.network) {
+            if baselined.contains(.network) {
+                snapshot.networkRates = networkSampler.sample()
+            } else {
+                networkSampler.reset()
+                _ = networkSampler.sample()
+                baselined.insert(.network)
+            }
+            if wantsInterface, tick.isMultiple(of: 10) {
+                snapshot.interface = .some(networkSampler.primaryInterface())
+            }
+        }
+        if shown.contains(.gpu) {
+            snapshot.gpu = gpuReader?.read()
+        }
+        if shown.contains(.disk) {
+            if baselined.contains(.disk) {
+                snapshot.disk = diskSampler.sample()
+            } else {
+                diskSampler.reset()
+                _ = diskSampler.sample()
+                baselined.insert(.disk)
+            }
+        }
+        if shown.contains(.memory) {
+            snapshot.memory = .some(MemoryReading.read())
+        }
+        if shown.contains(.battery), tick.isMultiple(of: 5) {
+            snapshot.battery = .some(batteryReader?.read())
+        }
+        if shown.contains(.storage), tick.isMultiple(of: 30) {
+            snapshot.storage = Self.readStorage()
+        }
+        return snapshot
+    }
+
+    func stop(generation: UInt64) {
+        guard generation >= self.generation else { return }
+        self.generation = generation
+        cpuSampler.reset()
+        networkSampler.reset()
+        diskSampler.reset()
+        baselined.removeAll()
+    }
+
+    func readPrimaryInterface() -> NetworkInterface? {
+        networkSampler.primaryInterface()
+    }
+
+    private static func readStorage() -> StorageReading? {
+        do {
+            return try StorageReading.readStartupVolume()
+        } catch {
+            FileHandle.standardError.write(Data("Toolsy: reading the startup volume failed: \(error)\n".utf8))
+            return nil
+        }
+    }
 }
 
 /// Samples the Mac about once a second while the panel is visible and not at all otherwise, and
@@ -40,20 +184,25 @@ final class SystemMonitor {
     private(set) var diskReadHistory = SampleHistory(capacity: 60)
     private(set) var diskWriteHistory = SampleHistory(capacity: 60)
 
-    @ObservationIgnored private let cpuSampler = CPUSampler()
-    @ObservationIgnored private let networkSampler = NetworkSampler()
-    @ObservationIgnored private let diskSampler = DiskActivitySampler()
-    @ObservationIgnored private let batteryReader: BatteryReader?
-    @ObservationIgnored private let gpuReader: GPUReader?
-    @ObservationIgnored private var timer: Timer?
-    @ObservationIgnored private var ticks = 0
-    @ObservationIgnored private var storageTask: Task<Void, Never>?
+    @ObservationIgnored private let engine: SystemSamplerEngine
+    @ObservationIgnored private var samplingTask: Task<Void, Never>?
+    @ObservationIgnored private var addedMetricsTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingAddedMetrics: Set<SystemMetric> = []
+    @ObservationIgnored private var interfaceTask: Task<Void, Never>?
+    @ObservationIgnored private var sessionGeneration: UInt64 = 0
 
     /// The primary interface's name and address are read when sampling starts, and kept up to
     /// date only while something shows them (they cost a configd round trip).
     @ObservationIgnored var wantsInterfaceUpdates = false {
         didSet {
-            if wantsInterfaceUpdates, !oldValue, isRunning { interface = networkSampler.primaryInterface() }
+            guard wantsInterfaceUpdates, !oldValue, isRunning else { return }
+            let gen = sessionGeneration
+            interfaceTask?.cancel()
+            interfaceTask = Task { [weak self, engine] in
+                let primary = await engine.readPrimaryInterface()
+                guard let self, !Task.isCancelled, self.sessionGeneration == gen else { return }
+                if self.interface != primary { self.interface = primary }
+            }
         }
     }
 
@@ -62,130 +211,183 @@ final class SystemMonitor {
     @ObservationIgnored var shownMetrics: Set<SystemMetric> = [] {
         didSet {
             guard isRunning else { return }
-            for metric in shownMetrics.subtracting(oldValue) { begin(metric) }
+            let added = shownMetrics.subtracting(oldValue)
+            pendingAddedMetrics.formIntersection(shownMetrics)
+            guard !added.isEmpty else { return }
+            clearHistories(for: added)
+            pendingAddedMetrics.formUnion(added)
+            let toBegin = pendingAddedMetrics
+            let gen = sessionGeneration
+            addedMetricsTask?.cancel()
+            addedMetricsTask = Task { [weak self, engine] in
+                let snapshot = await engine.begin(metrics: toBegin, generation: gen, resetAll: false)
+                guard let self, !Task.isCancelled, self.sessionGeneration == gen else { return }
+                self.pendingAddedMetrics.subtract(toBegin)
+                self.apply(snapshot, recordHistory: false)
+            }
         }
     }
 
-    init(simulateNoBattery: Bool = false) {
-        batteryReader = simulateNoBattery || !BatteryReader.isPresent ? nil : BatteryReader()
-        gpuReader = GPUReader()
+    init(simulateNoBattery: Bool = false, hasBattery: Bool? = nil) {
+        let batteryPresent = simulateNoBattery ? false : (hasBattery ?? BatteryReader.isPresent)
+        let batteryReader = batteryPresent ? BatteryReader() : nil
+        let gpuReader = GPUReader()
         gpuModel = gpuReader?.model
         var available = Set(SystemMetric.allCases)
         if batteryReader == nil { available.remove(.battery) }
         if gpuReader == nil { available.remove(.gpu) }
         if DiskActivitySampler.readCounters().isEmpty { available.remove(.disk) }
         availableMetrics = available
+        engine = SystemSamplerEngine(batteryReader: batteryReader, gpuReader: gpuReader)
     }
 
-    var isRunning: Bool { timer != nil }
+    var isRunning: Bool { samplingTask != nil }
 
     func start() {
-        guard timer == nil else { return }
-        for metric in shownMetrics { begin(metric) }
-        thermalState = ProcessInfo.processInfo.thermalState
+        guard samplingTask == nil else { return }
+        // Clear all chart histories synchronously while keeping the last readings until replaced.
+        clearAllHistories()
+        updateThermalState()
         updateUptime()
-        ticks = 0
-        // The first real sample comes quickly so the stale values do not linger; after that
-        // once a second. The tolerance lets the system coalesce the wake-ups.
-        schedule(after: 0.25)
+        sessionGeneration &+= 1
+        let gen = sessionGeneration
+        let initialMetrics = shownMetrics
+        samplingTask = Task { [weak self, engine] in
+            let initial = await engine.begin(metrics: initialMetrics, generation: gen, resetAll: true)
+            if let self {
+                guard !Task.isCancelled, self.sessionGeneration == gen else { return }
+                self.apply(initial, recordHistory: false)
+            } else {
+                await engine.stop(generation: gen)
+                return
+            }
+
+            // The first real sample comes quickly so the stale values do not linger; after that
+            // once a second. The tolerance lets the system coalesce the wake-ups.
+            let clock = ContinuousClock()
+            do {
+                try await clock.sleep(for: .milliseconds(250), tolerance: .milliseconds(50))
+            } catch {
+                return
+            }
+
+            var tick = 0
+            while !Task.isCancelled {
+                tick += 1
+                guard let params: (shown: Set<SystemMetric>, wantsInterface: Bool) = {
+                    guard let self, self.sessionGeneration == gen else { return nil }
+                    return (self.shownMetrics, self.wantsInterfaceUpdates)
+                }() else {
+                    await engine.stop(generation: gen)
+                    return
+                }
+                let snapshot = await engine.tick(shown: params.shown, wantsInterface: params.wantsInterface, tick: tick, generation: gen)
+                if let self {
+                    guard !Task.isCancelled, self.sessionGeneration == gen else { return }
+                    self.apply(snapshot, recordHistory: true)
+                    self.updateThermalState()
+                    self.updateUptime()
+                } else {
+                    await engine.stop(generation: gen)
+                    return
+                }
+                do {
+                    try await clock.sleep(for: .seconds(1), tolerance: .milliseconds(200))
+                } catch {
+                    return
+                }
+            }
+        }
     }
 
     func stop() {
-        timer?.invalidate()
-        timer = nil
-        storageTask?.cancel()
-        storageTask = nil
+        samplingTask?.cancel()
+        samplingTask = nil
+        addedMetricsTask?.cancel()
+        addedMetricsTask = nil
+        pendingAddedMetrics.removeAll()
+        interfaceTask?.cancel()
+        interfaceTask = nil
+        sessionGeneration &+= 1
+        let gen = sessionGeneration
+        Task { [engine] in
+            await engine.stop(generation: gen)
+        }
     }
 
-    private func schedule(after interval: TimeInterval) {
-        let timer = Timer(timeInterval: interval, repeats: false) { [weak self] _ in
-            MainActor.assumeIsolated { self?.tick() }
-        }
-        timer.tolerance = interval * 0.2
-        RunLoop.main.add(timer, forMode: .common)
-        self.timer = timer
+    private func clearAllHistories() {
+        cpuHistory.removeAll()
+        downloadHistory.removeAll()
+        uploadHistory.removeAll()
+        gpuHistory.removeAll()
+        diskReadHistory.removeAll()
+        diskWriteHistory.removeAll()
     }
 
-    private func tick() {
-        guard timer != nil else { return }
-        ticks += 1
-        let shown = shownMetrics
-        if shown.contains(.cpu), let load = cpuSampler.sample() {
-            cpu = load
-            cpuHistory.append(load.total * 100)
+    private func clearHistories(for metrics: Set<SystemMetric>) {
+        for metric in metrics {
+            switch metric {
+            case .cpu:
+                cpuHistory.removeAll()
+            case .network:
+                downloadHistory.removeAll()
+                uploadHistory.removeAll()
+            case .gpu:
+                gpuHistory.removeAll()
+            case .disk:
+                diskReadHistory.removeAll()
+                diskWriteHistory.removeAll()
+            case .memory, .battery, .storage:
+                break
+            }
         }
-        if shown.contains(.network), let rates = networkSampler.sample() {
-            downloadRate = rates.download
-            uploadRate = rates.upload
-            downloadHistory.append(rates.download)
-            uploadHistory.append(rates.upload)
-        }
-        if shown.contains(.gpu), let reading = gpuReader?.read() {
-            gpu = reading
-            gpuHistory.append(reading.utilization * 100)
-        }
-        if shown.contains(.disk), let activity = diskSampler.sample() {
-            disk = activity
-            diskReadHistory.append(activity.readRate)
-            diskWriteHistory.append(activity.writeRate)
-        }
-        if shown.contains(.memory) { memory = MemoryReading.read() }
-        updateUptime()
-        thermalState = ProcessInfo.processInfo.thermalState
-        if shown.contains(.battery), ticks.isMultiple(of: 5) { battery = batteryReader?.read() }
-        if shown.contains(.network), wantsInterfaceUpdates, ticks.isMultiple(of: 10) { interface = networkSampler.primaryInterface() }
-        if shown.contains(.storage), ticks.isMultiple(of: 30) { refreshStorage() }
-        schedule(after: 1)
     }
 
-    /// Starts sampling a metric: a fresh baseline for a rate, the current value of anything else, and
-    /// an empty chart history. Slow values are read here and then only every few seconds.
-    private func begin(_ metric: SystemMetric) {
-        switch metric {
-        case .cpu:
-            cpuSampler.reset()
-            _ = cpuSampler.sample()
-            cpuHistory.removeAll()
-        case .network:
-            networkSampler.reset()
-            _ = networkSampler.sample()
-            downloadHistory.removeAll()
-            uploadHistory.removeAll()
-            interface = networkSampler.primaryInterface()
-        case .disk:
-            diskSampler.reset()
-            _ = diskSampler.sample()
-            diskReadHistory.removeAll()
-            diskWriteHistory.removeAll()
-        case .gpu:
-            gpu = gpuReader?.read()
-            gpuHistory.removeAll()
-        case .memory:
-            memory = MemoryReading.read()
-        case .battery:
-            battery = batteryReader?.read()
-        case .storage:
-            refreshStorage()
+    private func apply(_ snapshot: SystemSnapshot, recordHistory: Bool) {
+        if let load = snapshot.cpu {
+            if cpu != load { cpu = load }
+            if recordHistory { cpuHistory.append(load.total * 100) }
         }
+        if let rates = snapshot.networkRates {
+            if downloadRate != rates.download { downloadRate = rates.download }
+            if uploadRate != rates.upload { uploadRate = rates.upload }
+            if recordHistory {
+                downloadHistory.append(rates.download)
+                uploadHistory.append(rates.upload)
+            }
+        }
+        if let reading = snapshot.gpu {
+            if gpu != reading { gpu = reading }
+            if recordHistory { gpuHistory.append(reading.utilization * 100) }
+        }
+        if let activity = snapshot.disk {
+            if disk != activity { disk = activity }
+            if recordHistory {
+                diskReadHistory.append(activity.readRate)
+                diskWriteHistory.append(activity.writeRate)
+            }
+        }
+        if let reading = snapshot.memory {
+            if memory != reading { memory = reading }
+        }
+        if let reading = snapshot.battery {
+            if battery != reading { battery = reading }
+        }
+        if let primary = snapshot.interface {
+            if interface != primary { interface = primary }
+        }
+        if let reading = snapshot.storage {
+            if storage != reading { storage = reading }
+        }
+    }
+
+    private func updateThermalState() {
+        let state = ProcessInfo.processInfo.thermalState
+        if thermalState != state { thermalState = state }
     }
 
     private func updateUptime() {
-        uptime = device.bootTime.map { Date.now.timeIntervalSince($0) }
-    }
-
-    private func refreshStorage() {
-        guard storageTask == nil else { return }
-        storageTask = Task { [weak self] in
-            let result = await Task.detached(priority: .utility) {
-                Result { try StorageReading.readStartupVolume() }
-            }.value
-            guard let self, !Task.isCancelled else { return }
-            self.storageTask = nil
-            switch result {
-            case .success(let reading): self.storage = reading
-            case .failure(let error):
-                FileHandle.standardError.write(Data("Toolsy: reading the startup volume failed: \(error)\n".utf8))
-            }
-        }
+        let rounded = device.bootTime.map { floor(Date.now.timeIntervalSince($0) / 60) * 60 }
+        if uptime != rounded { uptime = rounded }
     }
 }

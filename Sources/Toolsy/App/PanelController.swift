@@ -22,13 +22,13 @@ final class PanelController: NSObject, NSWindowDelegate {
     /// The app that was active before the open panel made Toolsy active; it gets activation back.
     private var appActiveBeforeModal: NSRunningApplication?
 
-    init(state: PanelState, options: LaunchOptions, mods: ModsModel, loginItem: LoginItem,
+    init(state: PanelState, options: LaunchOptions, hasBattery: Bool? = nil, mods: ModsModel, loginItem: LoginItem,
          dashboard: DashboardStore, processes: ProcessMonitor, memoryOptimizer: MemoryOptimizer, alerts: SystemAlerts,
          updates: UpdateChecker, installer: UpdateInstaller) {
         self.state = state
         self.dashboard = dashboard
         keepOpen = options.keepOpen
-        monitor = SystemMonitor(simulateNoBattery: options.simulateNoBattery)
+        monitor = SystemMonitor(simulateNoBattery: options.simulateNoBattery, hasBattery: hasBattery)
         super.init()
         window.delegate = self
         state.chooseFilesHandler = { [weak self] openPanel in
@@ -37,7 +37,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         state.addVisibilityHandler { [monitor] visible in
             visible ? monitor.start() : monitor.stop()
         }
-        Absence.observe { [weak self] in self?.hide() }
+        Absence.observe { [weak self] in self?.hide(animated: false) }
         // A display that was unplugged or rearranged invalidates where an open panel was placed.
         // The controller lives as long as the app, so the observer is never removed.
         _ = NotificationCenter.default.addObserver(
@@ -88,7 +88,15 @@ final class PanelController: NSObject, NSWindowDelegate {
         #endif
     }
 
-    func hide() {
+    func hide(animated: Bool = true) {
+        if !animated {
+            guard state.isPresented || window.isVisible || state.isVisible else { return }
+            removeDismissalMonitors()
+            if state.dialog != nil { state.dismissDialog(confirmed: false) }
+            state.isPresented = false
+            finishHiding()
+            return
+        }
         guard state.isPresented else { return }
         removeDismissalMonitors()
         if state.dialog != nil { state.dismissDialog(confirmed: false) }
@@ -97,11 +105,16 @@ final class PanelController: NSObject, NSWindowDelegate {
         } completion: { [weak self] in
             // A click may have reopened the panel while it was fading out.
             guard let self, !self.state.isPresented else { return }
-            self.window.orderOut(nil)
-            self.state.show(.root)
-            self.state.setVisible(false)
-            self.handActivationBack()
+            self.finishHiding()
         }
+    }
+
+    private func finishHiding() {
+        guard window.isVisible || state.isVisible else { return }
+        window.orderOut(nil)
+        state.show(.root)
+        state.setVisible(false)
+        handActivationBack()
     }
 
     private var reduceMotion: Bool {
@@ -137,20 +150,21 @@ final class PanelController: NSObject, NSWindowDelegate {
         }
         guard !keepOpen else { return }
         if let monitor = NSEvent.addGlobalMonitorForEvents(
-            matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown],
+            matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .leftMouseUp],
             handler: { [weak self] event in
-                let outside: OutsideDismissal.Event = event.type == .leftMouseDown ? .leftClickOrFocusChange : .otherButtonDown
-                MainActor.assumeIsolated { self?.somethingHappenedOutside(outside) }
+                switch event.type {
+                case .leftMouseUp:
+                    MainActor.assumeIsolated { self?.leftButtonReleased() }
+                case .leftMouseDown:
+                    MainActor.assumeIsolated { self?.somethingHappenedOutside(.leftClickOrFocusChange) }
+                default:
+                    MainActor.assumeIsolated { self?.somethingHappenedOutside(.otherButtonDown) }
+                }
             }
         ) {
             dismissalMonitors.append(monitor)
         }
-        // The release goes to the app that had the press: another one (a drag from Finder), or this one.
-        if let monitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseUp, handler: { [weak self] _ in
-            MainActor.assumeIsolated { self?.leftButtonReleased() }
-        }) {
-            dismissalMonitors.append(monitor)
-        }
+        // The release goes to the app that had the press: another one (handled above), or this one.
         if let monitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseUp, handler: { [weak self] event in
             MainActor.assumeIsolated { self?.leftButtonReleased() }
             return event

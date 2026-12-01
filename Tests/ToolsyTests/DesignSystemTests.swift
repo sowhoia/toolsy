@@ -155,9 +155,9 @@ struct BatteryHealthTests {
     @Test func onMacOS27TheCapacitiesAreReadFromBatteryData() {
         // macOS 27 has them only in the entry's BatteryData; where the entry has them too, the entry's come first.
         let batteryData: [String: Int64] = ["DesignCapacity": 4629, "NominalChargeCapacity": 4262, "AppleRawMaxCapacity": 4135]
-        #expect(BatteryReader.maximumCapacity(entry: { _ in nil }, batteryData: batteryData) == 4262.0 / 4629)
-        #expect(BatteryReader.maximumCapacity(entry: { entry[$0] }, batteryData: batteryData) == 4399.0 / 4629)
-        #expect(BatteryReader.maximumCapacity(entry: { _ in nil }, batteryData: [:]) == nil)
+        #expect(BatteryReader.maximumCapacity({ _ in nil }, fallback: { { batteryData[$0] } }) == 4262.0 / 4629)
+        #expect(BatteryReader.maximumCapacity({ entry[$0] }, fallback: { { batteryData[$0] } }) == 4399.0 / 4629)
+        #expect(BatteryReader.maximumCapacity({ _ in nil }, fallback: { nil }) == nil)
     }
 
     @Test func withoutBothCapacitiesItIsUnknown() {
@@ -173,7 +173,38 @@ struct BatteryHealthTests {
         }
     }
 
-    @Test(.enabled("on a Mac with a battery") { await BatteryReader.isPresent })
+    @Test func fallsBackToBatteryDataWhenTopLevelCapacitiesAreMissing() {
+        var fallbackCalls = 0
+        let nested = entry
+        let ratio = BatteryReader.maximumCapacity(
+            { _ in nil },
+            fallback: {
+                fallbackCalls += 1
+                return { nested[$0] }
+            }
+        )
+        #expect(ratio == 4399.0 / 4629)
+        #expect(fallbackCalls == 1)
+
+        // When top-level properties are present, the BatteryData fallback is not queried.
+        var skippedCalls = 0
+        let direct = BatteryReader.maximumCapacity(
+            { entry[$0] },
+            fallback: {
+                skippedCalls += 1
+                return { nested[$0] }
+            }
+        )
+        #expect(direct == 4399.0 / 4629)
+        #expect(skippedCalls == 0)
+
+        // Raw fallback inside BatteryData when NominalChargeCapacity is absent.
+        var rawOnly = entry
+        rawOnly["NominalChargeCapacity"] = nil
+        #expect(BatteryReader.maximumCapacity({ _ in nil }, fallback: { { rawOnly[$0] } }) == 4272.0 / 4629)
+    }
+
+    @Test(.enabled("on a Mac with a battery") { BatteryReader.isPresent })
     func thisMacReportsItsBatteryHealth() throws {
         let reading = try #require(BatteryReader().read())
         let capacity = try #require(reading.maximumCapacity)

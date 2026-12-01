@@ -50,26 +50,29 @@ struct GlassChip<S: InsettableShape>: View {
     var body: some View {
         let dark = colorScheme == .dark
         ZStack {
-            if let tint {
-                shape.fill(tint)
-                // Tinted glass is lighter where the light enters and deeper where it leaves.
-                shape.fill(LinearGradient(colors: [.white.opacity(0.2), .white.opacity(0), .black.opacity(0.1)],
-                                          startPoint: .top, endPoint: .bottom))
-            } else {
-                shape.fill(Color.white.opacity(dark ? 0.1 : 0.6))
+            ZStack {
+                shape
+                    .fill(tint ?? Color.white.opacity(dark ? 0.1 : 0.6))
+                if tint != nil {
+                    // Tinted glass is lighter where the light enters and deeper where it leaves.
+                    shape.fill(LinearGradient(colors: [.white.opacity(0.2), .white.opacity(0), .black.opacity(0.1)],
+                                              startPoint: .top, endPoint: .bottom))
+                }
+                GlassRim(shape: shape, intensity: tint == nil ? 1 : 0.7)
+                if contrast == .increased {
+                    shape.strokeBorder(Color.primary.opacity(0.5), lineWidth: 1)
+                }
             }
+            // Shadow the static silhouette + rim rather than the hover-driven radial glow so pointer
+            // movement does not trigger 120 Hz Gaussian shadow re-blurs.
+            .compositingGroup()
+            .shadow(color: .black.opacity(dark ? 0.32 : 0.1), radius: isPressed ? 9 : 6, y: isPressed ? 3 : 2)
+            .shadow(color: .black.opacity(dark ? 0.25 : 0.08), radius: 0.5, y: 0.5)
             if isHovered || isPressed {
                 shape.fill(RadialGradient(colors: [.white.opacity(glowStrength), .white.opacity(0)],
                                           center: glow ?? .center, startRadius: 0, endRadius: 56))
             }
-            GlassRim(shape: shape, intensity: tint == nil ? 1 : 0.7)
-            if contrast == .increased {
-                shape.strokeBorder(Color.primary.opacity(0.5), lineWidth: 1)
-            }
         }
-        .compositingGroup()
-        .shadow(color: .black.opacity(dark ? 0.32 : 0.1), radius: isPressed ? 9 : 6, y: isPressed ? 3 : 2)
-        .shadow(color: .black.opacity(dark ? 0.25 : 0.08), radius: 0.5, y: 0.5)
     }
 
     private var glowStrength: Double {

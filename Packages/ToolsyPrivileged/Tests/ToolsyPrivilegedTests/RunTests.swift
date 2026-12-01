@@ -88,6 +88,16 @@ import ToolsyShared
         #expect(await failure("env", input: try ProbeMod.encoded(ProbeMod.input("env", value: "a\u{0}b"))) == "the command input contains NUL characters")
         let huge = Data(count: HelperService.maxInputBytes + 1)
         #expect(await failure("env", input: huge).hasPrefix("the command input is larger than"))
+
+        // Malformed locale from an untrusted client is stripped before stdin and environment agree.
+        let badLocale = Data(#"{"event":"command","command":"echo","state":{},"locale":"ru;rm -rf /"}"#.utf8)
+        let echoedBad = try await service.run(modID: ProbeMod.id, command: "echo", input: badLocale)
+        #expect(try JSONDecoder().decode(CommandInput.self, from: echoedBad.stdout).locale == nil)
+
+        // Well-formed mixed-case locale is normalized to lowercase on stdin too.
+        let mixedLocale = Data(#"{"event":"command","command":"echo","state":{},"locale":"pt-BR"}"#.utf8)
+        let echoedMixed = try await service.run(modID: ProbeMod.id, command: "echo", input: mixedLocale)
+        #expect(try JSONDecoder().decode(CommandInput.self, from: echoedMixed.stdout).locale == "pt-br")
     }
 
     @Test func honoursTheCommandTimeout() async throws {

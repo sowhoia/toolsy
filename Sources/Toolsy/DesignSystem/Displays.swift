@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Text in one of the panel's styles: the `text` control of a mod.
-struct StyledText: View {
+struct StyledText: View, Equatable {
     private let text: String
     private let style: TextStyle
     private let tint: Color?
@@ -82,7 +82,7 @@ struct IconBadge: View {
 
 /// A "label: value" line: the `value` control of a mod. With `copyable` a click copies the
 /// value and the row confirms it briefly.
-struct ValueRow: View {
+struct ValueRow: View, Equatable {
     private let label: String
     private let value: String
     private let icon: String?
@@ -95,6 +95,14 @@ struct ValueRow: View {
         self.icon = icon
         self.tint = tint
         self.copyable = copyable
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.label == rhs.label
+            && lhs.value == rhs.value
+            && lhs.icon == rhs.icon
+            && lhs.tint == rhs.tint
+            && lhs.copyable == rhs.copyable
     }
 
     @State private var copied = CopyFeedback()
@@ -206,26 +214,33 @@ struct ListRow: View {
 /// Highlight for clickable rows inside a section: a soft rounded fill that reaches a little
 /// past the row, the way a menu highlights its items.
 struct RowButtonStyle: ButtonStyle {
-    @State private var isHovered = false
-    @Environment(\.isEnabled) private var isEnabled
-
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .opacity(isEnabled ? 1 : 0.45)
-            .background {
-                RoundedRectangle(cornerRadius: Metrics.innerRadius, style: .continuous)
-                    .fill(Color.primary.opacity(configuration.isPressed ? 0.1 : isHovered && isEnabled ? 0.055 : 0))
-                    .padding(.horizontal, -8)
-                    .padding(.vertical, -4)
-            }
-            .contentShape(.focusEffect, .rect(cornerRadius: Metrics.innerRadius))
-            .animation(Motion.fade, value: isHovered)
-            .onHover { isHovered = $0 }
+        RowButtonBody(configuration: configuration)
+    }
+
+    private struct RowButtonBody: View {
+        let configuration: Configuration
+        @State private var isHovered = false
+        @Environment(\.isEnabled) private var isEnabled
+
+        var body: some View {
+            configuration.label
+                .opacity(isEnabled ? 1 : 0.45)
+                .background {
+                    RoundedRectangle(cornerRadius: Metrics.innerRadius, style: .continuous)
+                        .fill(Color.primary.opacity(configuration.isPressed ? 0.1 : isHovered && isEnabled ? 0.055 : 0))
+                        .padding(.horizontal, -8)
+                        .padding(.vertical, -4)
+                }
+                .contentShape(.focusEffect, .rect(cornerRadius: Metrics.innerRadius))
+                .animation(Motion.fade, value: isHovered)
+                .onHover { isHovered = $0 }
+        }
     }
 }
 
 /// A coloured dot and a short status text (a mod's `status` and `level`).
-struct StatusLabel: View {
+struct StatusLabel: View, Equatable {
     private let text: String
     private let level: StatusLevel
 

@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 import ToolsyShared
 
@@ -80,10 +81,26 @@ public enum ModSigningKey {
         guard descriptor >= 0 else {
             throw EngineError(errno == EEXIST ? "\(url.lastPathComponent) already exists" : "cannot create \(path): \(String(cString: strerror(errno)))")
         }
-        defer { close(descriptor) }
-        let written = data.withUnsafeBytes { write(descriptor, $0.baseAddress, $0.count) }
-        guard written == data.count else {
-            throw EngineError("cannot write \(path): \(String(cString: strerror(errno)))")
+        var writeError: Int32?
+        data.withUnsafeBytes { bytes in
+            guard let base = bytes.baseAddress else { return }
+            var offset = 0
+            while offset < bytes.count {
+                let written = Darwin.write(descriptor, base + offset, bytes.count - offset)
+                if written > 0 {
+                    offset += written
+                } else if written < 0 && errno == EINTR {
+                    continue
+                } else {
+                    writeError = written < 0 ? errno : EIO
+                    break
+                }
+            }
+        }
+        let closeResult = close(descriptor)
+        if let error = writeError ?? (closeResult != 0 ? errno : nil) {
+            _ = unlink(path)
+            throw EngineError("cannot write \(path): \(String(cString: strerror(error)))")
         }
         return ModSignature(publicKey: key.publicKey.rawRepresentation)
     }

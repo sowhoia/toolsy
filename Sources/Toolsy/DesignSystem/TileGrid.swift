@@ -369,18 +369,42 @@ private nonisolated struct GridPlacementKey: LayoutValueKey {
 /// Places tiles in the slots `GridPacking` gave them, all rows as tall as the tallest tile, and pushes
 /// the rows under an accessory down to make room for it.
 private nonisolated struct TileGridLayout: Layout {
-    let spacing: CGFloat
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let width = proposal.width ?? 0  // the page always offers the grid its width
-        return CGSize(width: width, height: arrange(width: width, subviews: subviews).height)
+    /// The frames of the last arrangement, so `placeSubviews` does not measure every tile again after `sizeThatFits`.
+    struct Cache {
+        var width: CGFloat?
+        var frames: [CGRect] = []
+        var height: CGFloat = 0
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        for (subview, frame) in zip(subviews, arrange(width: bounds.width, subviews: subviews).frames) {
+    let spacing: CGFloat
+
+    func makeCache(subviews: Subviews) -> Cache {
+        Cache()
+    }
+
+    func updateCache(_ cache: inout Cache, subviews: Subviews) {
+        cache.width = nil
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
+        let width = proposal.width ?? 0  // the page always offers the grid its width
+        return CGSize(width: width, height: arranged(width: width, subviews: subviews, cache: &cache).height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+        for (subview, frame) in zip(subviews, arranged(width: bounds.width, subviews: subviews, cache: &cache).frames) {
             subview.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
                           proposal: ProposedViewSize(frame.size))
         }
+    }
+
+    private func arranged(width: CGFloat, subviews: Subviews, cache: inout Cache) -> (frames: [CGRect], height: CGFloat) {
+        if cache.width == width, cache.frames.count == subviews.count {
+            return (cache.frames, cache.height)
+        }
+        let result = arrange(width: width, subviews: subviews)
+        cache = Cache(width: width, frames: result.frames, height: result.height)
+        return result
     }
 
     private func arrange(width: CGFloat, subviews: Subviews) -> (frames: [CGRect], height: CGFloat) {

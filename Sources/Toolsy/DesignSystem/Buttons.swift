@@ -30,20 +30,29 @@ struct GlassButton: View {
 
     var body: some View {
         Button(role: kind == .destructive ? .destructive : nil, action: action) {
-            // In a narrow column (three buttons in a row) the label keeps its words and drops the icon.
-            ViewThatFits(in: .horizontal) {
-                label(showsIcon: true)
-                label(showsIcon: false)
-            }
-            .font(.system(size: 13, weight: kind == .prominent ? .semibold : .regular))
-            .frame(maxWidth: fillsWidth ? .infinity : nil)
-            .frame(height: Metrics.controlHeight)
-            .padding(.horizontal, 12)
+            buttonLabel
+                .font(.system(size: 13, weight: kind == .prominent ? .semibold : .regular))
+                .frame(maxWidth: fillsWidth ? .infinity : nil)
+                .frame(height: Metrics.controlHeight)
+                .padding(.horizontal, 12)
         }
         .buttonStyle(LiquidGlassButtonStyle(shape: Capsule(), tint: kind == .prominent ? tint : nil,
                                             foreground: kind == .destructive ? .red : nil, pressedScale: 1.04))
         .disabled(isBusy)
         .accessibilityValue(isBusy ? String(localized: "In progress") : "")
+    }
+
+    @ViewBuilder
+    private var buttonLabel: some View {
+        if icon == nil && !isBusy {
+            label(showsIcon: false)
+        } else {
+            // In a narrow column (three buttons in a row) the label keeps its words and drops the icon.
+            ViewThatFits(in: .horizontal) {
+                label(showsIcon: true)
+                label(showsIcon: false)
+            }
+        }
     }
 
     /// The full label must fit as it is to be chosen; the last fallback shrinks, then truncates.
@@ -121,6 +130,10 @@ private struct LiquidGlassButtonStyle<S: InsettableShape>: ButtonStyle {
                 }
                 .onGeometryChange(for: CGSize.self, of: { $0.size }) { size = $0 }
                 .onContinuousHover { phase in
+                    guard isEnabled else {
+                        if pointer != nil { pointer = nil }
+                        return
+                    }
                     switch phase {
                     case .active(let point): pointer = point
                     case .ended: pointer = nil

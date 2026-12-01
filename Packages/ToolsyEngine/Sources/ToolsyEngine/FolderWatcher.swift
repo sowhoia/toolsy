@@ -1,13 +1,14 @@
 import CoreServices
 import Foundation
 
-/// Reports changes below a directory through FSEvents, on the main queue. Watching ends when the
-/// watcher is released.
+/// Reports changes below a directory through FSEvents, on the main queue. Watching ends when `stop()`
+/// is called or the watcher is released.
+@MainActor
 final class FolderWatcher {
     /// The watched directory with symbolic links resolved, as FSEvents reports paths.
     private let root: String
     private let onChange: @MainActor ([String]) -> Void
-    private var stream: FSEventStreamRef?
+    private nonisolated(unsafe) var stream: FSEventStreamRef?
 
     /// `onChange` receives the changed paths relative to `directory`; "" stands for the directory itself,
     /// and for everything below it when FSEvents could not tell what changed.
@@ -22,12 +23,27 @@ final class FolderWatcher {
             version: 0, info: Unmanaged.passUnretained(self).toOpaque(), retain: nil, release: nil, copyDescription: nil
         )
         let flags = FSEventStreamCreateFlags(kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagFileEvents)
-        guard let stream = FSEventStreamCreate(nil, { _, info, _, paths, _, _ in
+        guard let stream = FSEventStreamCreate(nil, { _, info, numEvents, paths, eventFlags, _ in
             guard let info else { return }
-            // The stream is invalidated in deinit, before the watcher it points to goes away.
+            // The stream is invalidated in stop()/deinit, before the watcher it points to goes away.
             let watcher = Unmanaged<FolderWatcher>.fromOpaque(info).takeUnretainedValue()
             // kFSEventStreamCreateFlagUseCFTypes: the paths are a CFArray of CFString.
-            watcher.deliver(Unmanaged<CFArray>.fromOpaque(paths).takeUnretainedValue() as? [String] ?? [""])
+            let rawPaths = Unmanaged<CFArray>.fromOpaque(paths).takeUnretainedValue() as? [String] ?? [""]
+            let rescanMask = FSEventStreamEventFlags(
+                kFSEventStreamEventFlagMustScanSubDirs
+                | kFSEventStreamEventFlagUserDropped
+                | kFSEventStreamEventFlagKernelDropped
+                | kFSEventStreamEventFlagRootChanged
+            )
+            var needsRescan = false
+            for index in 0..<numEvents where (eventFlags[index] & rescanMask) != 0 {
+                needsRescan = true
+                break
+            }
+            // The stream delivers on the main queue.
+            MainActor.assumeIsolated {
+                watcher.deliver(rawPaths, needsRescan: needsRescan)
+            }
         }, &context, [root] as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow), latency, flags) else {
             throw EngineError("Cannot watch \(root): FSEvents refused the stream.")
         }
@@ -40,6 +56,14 @@ final class FolderWatcher {
         self.stream = stream
     }
 
+    func stop() {
+        guard let stream else { return }
+        self.stream = nil
+        FSEventStreamStop(stream)
+        FSEventStreamInvalidate(stream)
+        FSEventStreamRelease(stream)
+    }
+
     deinit {
         guard let stream else { return }
         FSEventStreamStop(stream)
@@ -47,11 +71,13 @@ final class FolderWatcher {
         FSEventStreamRelease(stream)
     }
 
-    private func deliver(_ paths: [String]) {
+    private func deliver(_ paths: [String], needsRescan: Bool) {
+        guard stream != nil else { return }
         let prefix = root + "/"
-        let relative = paths.map { $0.hasPrefix(prefix) ? String($0.dropFirst(prefix.count)) : "" }
-        let onChange = onChange
-        // The stream delivers on the main queue.
-        MainActor.assumeIsolated { onChange(relative) }
+        var relative = paths.map { $0.hasPrefix(prefix) ? String($0.dropFirst(prefix.count)) : "" }
+        if needsRescan {
+            relative.append("")
+        }
+        onChange(relative)
     }
 }

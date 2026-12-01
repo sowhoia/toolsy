@@ -77,4 +77,37 @@ struct Arguments {
             throw UsageError(message: "\(option): not JSON (\(reason)); write text in quotes, as in \(option) '\"text\"'", command: command)
         }
     }
+
+    /// Parses and validates `--state`, returning an empty dictionary when omitted.
+    func stateOption(strictHostKeys: Bool = false) throws(UsageError) -> ModState {
+        guard let changes = (try json("--state") ?? [:]).objectValue else {
+            throw UsageError(message: "--state must be a JSON object", command: command)
+        }
+        for key in changes.keys.sorted() {
+            guard ModManifest.isValidKey(key) else {
+                throw UsageError(message: "--state: \"\(key)\" is not a valid state key", command: command)
+            }
+            if strictHostKeys {
+                guard key != ReservedStateKey.notify else {
+                    throw UsageError(message: "--state: notify is never part of the state", command: command)
+                }
+                if key == ReservedStateKey.enabled, let value = changes[key], value.boolValue == nil, value != .null {
+                    throw UsageError(message: "--state: enabled must be true or false", command: command)
+                }
+            }
+        }
+        return changes
+    }
+}
+
+extension ModManifest {
+    /// The settings with their defaults and the switch off, as a mod starts, with `--state` merged over it.
+    func startingState(applying changes: ModState) -> ModState {
+        var state = settings
+        state[ReservedStateKey.enabled] = false
+        for (key, value) in changes {
+            state[key] = value == .null ? JSONValue?.none : value
+        }
+        return state
+    }
 }

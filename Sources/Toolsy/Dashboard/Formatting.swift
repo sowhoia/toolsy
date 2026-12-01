@@ -2,8 +2,20 @@ import Foundation
 
 /// Locale-aware formatting of the dashboard's numbers.
 enum Format {
+    private static let percent0: FloatingPointFormatStyle<Double>.Percent = .percent.precision(.fractionLength(0))
+    private static let bitUnits: [UnitInformationStorage] = [.bits, .kilobits, .megabits, .gigabits]
+    private static let bitRate0: Measurement<UnitInformationStorage>.FormatStyle = .measurement(
+        width: .abbreviated, usage: .asProvided, numberFormatStyle: .number.precision(.fractionLength(0))
+    )
+    private static let bitRate1: Measurement<UnitInformationStorage>.FormatStyle = .measurement(
+        width: .abbreviated, usage: .asProvided, numberFormatStyle: .number.precision(.fractionLength(1))
+    )
+    private static let wattsStyle: Measurement<UnitPower>.FormatStyle = .measurement(
+        width: .abbreviated, numberFormatStyle: .number.precision(.fractionLength(1))
+    )
+
     static func percent(_ fraction: Double) -> String {
-        fraction.formatted(.percent.precision(.fractionLength(0)))
+        fraction.formatted(percent0)
     }
 
     /// Memory sizes in binary units, as Activity Monitor shows them.
@@ -44,11 +56,9 @@ enum Format {
     /// Network speeds as providers state them: decimal bits per second.
     static func bitRate(_ bytesPerSecond: Double) -> String {
         let bits = max(bytesPerSecond, 0) * 8
-        let units: [UnitInformationStorage] = [.bits, .kilobits, .megabits, .gigabits]
-        let exponent = min(Int(log10(max(bits, 1)) / 3), units.count - 1)
-        let amount = Measurement(value: bits / pow(1000, Double(exponent)), unit: units[exponent])
-            .formatted(.measurement(width: .abbreviated, usage: .asProvided,
-                                    numberFormatStyle: .number.precision(.fractionLength(exponent == 0 ? 0 : 1))))
+        let exponent = min(Int(log10(max(bits, 1)) / 3), bitUnits.count - 1)
+        let amount = Measurement(value: bits / pow(1000, Double(exponent)), unit: bitUnits[exponent])
+            .formatted(exponent == 0 ? bitRate0 : bitRate1)
         return String(localized: "\(amount)/s")
     }
 
@@ -65,7 +75,6 @@ enum Format {
     }
 
     static func watts(_ watts: Double) -> String {
-        Measurement(value: abs(watts), unit: UnitPower.watts)
-            .formatted(.measurement(width: .abbreviated, numberFormatStyle: .number.precision(.fractionLength(1))))
+        Measurement(value: abs(watts), unit: UnitPower.watts).formatted(wattsStyle)
     }
 }

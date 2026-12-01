@@ -2,9 +2,15 @@ import Foundation
 import ToolsyShared
 
 /// `State/<id>.json`: the part of a mod's state that survives restarts, `{"enabled": …, "settings": {…}}`.
-struct PersistedState: Codable, Equatable {
+struct PersistedState: Codable, Equatable, Sendable {
     var enabled: Bool
     var settings: ModState
+
+    @MainActor private static let encoder: JSONEncoder = {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .prettyPrinted]
+        return encoder
+    }()
 
     static func file(for id: String, in directories: ToolsyDirectories) -> URL {
         directories.state.appending(path: "\(id).json")
@@ -30,10 +36,28 @@ struct PersistedState: Codable, Equatable {
     }
 
     /// Writes atomically, so a crash never leaves a half-written file behind.
+    @MainActor
     func save(for id: String, in directories: ToolsyDirectories) throws {
-        try FileManager.default.createDirectory(at: directories.state, withIntermediateDirectories: true)
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .prettyPrinted]
-        try encoder.encode(self).write(to: Self.file(for: id, in: directories), options: .atomic)
+        let data = try Self.encoder.encode(self)
+        let destination = Self.file(for: id, in: directories)
+        do {
+            try data.write(to: destination, options: .atomic)
+        } catch where Self.isMissingDirectoryError(error) {
+            try FileManager.default.createDirectory(at: directories.state, withIntermediateDirectories: true)
+            try data.write(to: destination, options: .atomic)
+        }
+    }
+
+    private static func isMissingDirectoryError(_ error: any Error) -> Bool {
+        if let cocoa = error as? CocoaError, cocoa.code == .fileNoSuchFile {
+            return true
+        }
+        if let posix = error as? POSIXError, posix.code == .ENOENT {
+            return true
+        }
+        if let underlying = (error as NSError).userInfo[NSUnderlyingErrorKey] as? NSError {
+            return underlying.domain == NSPOSIXErrorDomain && underlying.code == Int(ENOENT)
+        }
+        return false
     }
 }

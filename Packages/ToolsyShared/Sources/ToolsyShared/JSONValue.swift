@@ -18,16 +18,16 @@ extension JSONValue: Codable {
         let container = try decoder.singleValueContainer()
         if container.decodeNil() {
             self = .null
-        } else if let value = try? container.decode(Bool.self) {
-            self = .bool(value)
-        } else if let value = try? container.decode(Double.self) {
-            self = .number(value)
         } else if let value = try? container.decode(String.self) {
             self = .string(value)
-        } else if let value = try? container.decode([JSONValue].self) {
-            self = .array(value)
+        } else if let value = try? container.decode(Double.self) {
+            self = .number(value)
+        } else if let value = try? container.decode(Bool.self) {
+            self = .bool(value)
+        } else if let value = try? container.decode([String: JSONValue].self) {
+            self = .object(value)
         } else {
-            self = .object(try container.decode([String: JSONValue].self))
+            self = .array(try container.decode([JSONValue].self))
         }
     }
 
@@ -54,6 +54,9 @@ extension JSONValue {
     /// Decodes JSON that came from outside the app, refusing input nested deeper than `maxNesting` before the
     /// recursive decoder sees it. The refusal is a `DecodingError.dataCorrupted`, like any other bad input.
     public static func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
+        if T.self == JSONValue.self {
+            return try JSONParser.parse(data, maxNesting: maxNesting) as! T
+        }
         guard nesting(of: data) <= maxNesting else {
             throw DecodingError.dataCorrupted(DecodingError.Context(
                 codingPath: [], debugDescription: "the JSON is nested more than \(maxNesting) levels deep"
@@ -65,35 +68,40 @@ extension JSONValue {
     /// How deeply arrays and objects nest in `data`, counting brackets outside strings and stopping once past
     /// `maxNesting`. It says nothing about whether the rest is valid JSON; the decoder decides that.
     static func nesting(of data: Data) -> Int {
-        var depth = 0
-        var deepest = 0
-        var inString = false
-        var escaped = false
-        for byte in data {
-            if inString {
-                if escaped {
-                    escaped = false
-                } else if byte == UInt8(ascii: "\\") {
-                    escaped = true
-                } else if byte == UInt8(ascii: "\"") {
-                    inString = false
+        data.withUnsafeBytes { raw in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            var depth = 0
+            var deepest = 0
+            var inString = false
+            var escaped = false
+            for byte in bytes {
+                if inString {
+                    if escaped {
+                        escaped = false
+                    } else if byte == UInt8(ascii: "\\") {
+                        escaped = true
+                    } else if byte == UInt8(ascii: "\"") {
+                        inString = false
+                    }
+                    continue
                 }
-                continue
+                switch byte {
+                case UInt8(ascii: "\""):
+                    inString = true
+                case UInt8(ascii: "["), UInt8(ascii: "{"):
+                    depth += 1
+                    if depth > deepest {
+                        deepest = depth
+                        if deepest > maxNesting { return deepest }
+                    }
+                case UInt8(ascii: "]"), UInt8(ascii: "}"):
+                    if depth > 0 { depth -= 1 }
+                default:
+                    break
+                }
             }
-            switch byte {
-            case UInt8(ascii: "\""):
-                inString = true
-            case UInt8(ascii: "["), UInt8(ascii: "{"):
-                depth += 1
-                deepest = max(deepest, depth)
-                if deepest > maxNesting { return deepest }
-            case UInt8(ascii: "]"), UInt8(ascii: "}"):
-                depth -= 1
-            default:
-                break
-            }
+            return deepest
         }
-        return deepest
     }
 
     public var boolValue: Bool? {
@@ -173,5 +181,347 @@ extension JSONValue: ExpressibleByNilLiteral, ExpressibleByBooleanLiteral, Expre
     public init(arrayLiteral elements: JSONValue...) { self = .array(elements) }
     public init(dictionaryLiteral elements: (String, JSONValue)...) {
         self = .object(Dictionary(elements, uniquingKeysWith: { _, last in last }))
+    }
+}
+
+/// Single-pass RFC 8259 UTF-8 parser for `JSONValue` enforcing `maxNesting` inline.
+private struct JSONParser {
+    private let bytes: UnsafeBufferPointer<UInt8>
+    private let maxNesting: Int
+    private var index = 0
+    private var depth = 0
+
+    static func parse(_ data: Data, maxNesting: Int) throws -> JSONValue {
+        try data.withUnsafeBytes { raw in
+            var parser = JSONParser(bytes: raw.bindMemory(to: UInt8.self), maxNesting: maxNesting)
+            return try parser.parseDocument()
+        }
+    }
+
+    private mutating func parseDocument() throws -> JSONValue {
+        skipWhitespace()
+        let value = try parseValue()
+        skipWhitespace()
+        guard index == bytes.count else {
+            throw corrupted("The given data was not valid JSON.")
+        }
+        return value
+    }
+
+    private mutating func skipWhitespace() {
+        while index < bytes.count {
+            switch bytes[index] {
+            case 0x20, 0x09, 0x0A, 0x0D:
+                index += 1
+            default:
+                return
+            }
+        }
+    }
+
+    private mutating func parseValue() throws -> JSONValue {
+        guard index < bytes.count else {
+            throw corrupted("The given data was not valid JSON.")
+        }
+        switch bytes[index] {
+        case 0x22: // "
+            return .string(try parseString())
+        case 0x7B: // {
+            return try parseObject()
+        case 0x5B: // [
+            return try parseArray()
+        case 0x74: // t
+            try expectLiteral(0x74, 0x72, 0x75, 0x65) // true
+            return .bool(true)
+        case 0x66: // f
+            try expectLiteral(0x66, 0x61, 0x6C, 0x73, 0x65) // false
+            return .bool(false)
+        case 0x6E: // n
+            try expectLiteral(0x6E, 0x75, 0x6C, 0x6C) // null
+            return .null
+        case 0x2D, 0x30...0x39: // - or 0-9
+            return .number(try parseNumber())
+        default:
+            throw corrupted("The given data was not valid JSON.")
+        }
+    }
+
+    private mutating func expectLiteral(_ b0: UInt8, _ b1: UInt8, _ b2: UInt8, _ b3: UInt8) throws {
+        guard index + 4 <= bytes.count,
+              bytes[index] == b0, bytes[index + 1] == b1,
+              bytes[index + 2] == b2, bytes[index + 3] == b3 else {
+            throw corrupted("The given data was not valid JSON.")
+        }
+        index += 4
+    }
+
+    private mutating func expectLiteral(_ b0: UInt8, _ b1: UInt8, _ b2: UInt8, _ b3: UInt8, _ b4: UInt8) throws {
+        guard index + 5 <= bytes.count,
+              bytes[index] == b0, bytes[index + 1] == b1,
+              bytes[index + 2] == b2, bytes[index + 3] == b3,
+              bytes[index + 4] == b4 else {
+            throw corrupted("The given data was not valid JSON.")
+        }
+        index += 5
+    }
+
+    private mutating func parseArray() throws -> JSONValue {
+        index += 1 // [
+        depth += 1
+        if depth > maxNesting {
+            throw corrupted("the JSON is nested more than \(maxNesting) levels deep")
+        }
+        defer { depth -= 1 }
+
+        skipWhitespace()
+        if index < bytes.count, bytes[index] == 0x5D { // ]
+            index += 1
+            return .array([])
+        }
+
+        var elements: [JSONValue] = []
+        while true {
+            elements.append(try parseValue())
+            skipWhitespace()
+            guard index < bytes.count else {
+                throw corrupted("The given data was not valid JSON.")
+            }
+            let next = bytes[index]
+            if next == 0x2C { // ,
+                index += 1
+                skipWhitespace()
+            } else if next == 0x5D { // ]
+                index += 1
+                return .array(elements)
+            } else {
+                throw corrupted("The given data was not valid JSON.")
+            }
+        }
+    }
+
+    private mutating func parseObject() throws -> JSONValue {
+        index += 1 // {
+        depth += 1
+        if depth > maxNesting {
+            throw corrupted("the JSON is nested more than \(maxNesting) levels deep")
+        }
+        defer { depth -= 1 }
+
+        skipWhitespace()
+        if index < bytes.count, bytes[index] == 0x7D { // }
+            index += 1
+            return .object([:])
+        }
+
+        var members: [String: JSONValue] = [:]
+        while true {
+            guard index < bytes.count, bytes[index] == 0x22 else {
+                throw corrupted("The given data was not valid JSON.")
+            }
+            let key = try parseString()
+            skipWhitespace()
+            guard index < bytes.count, bytes[index] == 0x3A else { // :
+                throw corrupted("The given data was not valid JSON.")
+            }
+            index += 1
+            skipWhitespace()
+            members[key] = try parseValue()
+            skipWhitespace()
+            guard index < bytes.count else {
+                throw corrupted("The given data was not valid JSON.")
+            }
+            let next = bytes[index]
+            if next == 0x2C { // ,
+                index += 1
+                skipWhitespace()
+            } else if next == 0x7D { // }
+                index += 1
+                return .object(members)
+            } else {
+                throw corrupted("The given data was not valid JSON.")
+            }
+        }
+    }
+
+    private mutating func parseString() throws -> String {
+        index += 1 // opening "
+        let start = index
+        while index < bytes.count {
+            let byte = bytes[index]
+            if byte == 0x22 { // closing "
+                let slice = bytes[start..<index]
+                index += 1
+                guard let string = String(bytes: slice, encoding: .utf8) else {
+                    throw corrupted("The given data was not valid JSON.")
+                }
+                return string
+            }
+            if byte == 0x5C { // \
+                return try parseEscapedString(from: start)
+            }
+            if byte < 0x20 {
+                throw corrupted("The given data was not valid JSON.")
+            }
+            index += 1
+        }
+        throw corrupted("The given data was not valid JSON.")
+    }
+
+    private mutating func parseEscapedString(from start: Int) throws -> String {
+        var output: [UInt8] = []
+        var chunkStart = start
+        while index < bytes.count {
+            let byte = bytes[index]
+            if byte == 0x22 { // "
+                if chunkStart < index {
+                    output.append(contentsOf: bytes[chunkStart..<index])
+                }
+                index += 1
+                guard let string = String(bytes: output, encoding: .utf8) else {
+                    throw corrupted("The given data was not valid JSON.")
+                }
+                return string
+            }
+            if byte == 0x5C { // \
+                if chunkStart < index {
+                    output.append(contentsOf: bytes[chunkStart..<index])
+                }
+                index += 1
+                guard index < bytes.count else {
+                    throw corrupted("The given data was not valid JSON.")
+                }
+                switch bytes[index] {
+                case 0x22: output.append(0x22); index += 1 // \"
+                case 0x5C: output.append(0x5C); index += 1 // \\
+                case 0x2F: output.append(0x2F); index += 1 // \/
+                case 0x62: output.append(0x08); index += 1 // \b
+                case 0x66: output.append(0x0C); index += 1 // \f
+                case 0x6E: output.append(0x0A); index += 1 // \n
+                case 0x72: output.append(0x0D); index += 1 // \r
+                case 0x74: output.append(0x09); index += 1 // \t
+                case 0x75: // \uXXXX
+                    index += 1
+                    let first = try parseHex4()
+                    if (0xD800...0xDBFF).contains(first) {
+                        guard index + 2 <= bytes.count, bytes[index] == 0x5C, bytes[index + 1] == 0x75 else {
+                            throw corrupted("The given data was not valid JSON.")
+                        }
+                        index += 2
+                        let second = try parseHex4()
+                        guard (0xDC00...0xDFFF).contains(second) else {
+                            throw corrupted("The given data was not valid JSON.")
+                        }
+                        let scalarValue = 0x10000 + ((UInt32(first) - 0xD800) << 10) + (UInt32(second) - 0xDC00)
+                        guard let scalar = UnicodeScalar(scalarValue) else {
+                            throw corrupted("The given data was not valid JSON.")
+                        }
+                        output.append(contentsOf: scalar.utf8)
+                    } else if (0xDC00...0xDFFF).contains(first) {
+                        throw corrupted("The given data was not valid JSON.")
+                    } else {
+                        guard let scalar = UnicodeScalar(first) else {
+                            throw corrupted("The given data was not valid JSON.")
+                        }
+                        output.append(contentsOf: scalar.utf8)
+                    }
+                default:
+                    throw corrupted("The given data was not valid JSON.")
+                }
+                chunkStart = index
+            } else if byte < 0x20 {
+                throw corrupted("The given data was not valid JSON.")
+            } else {
+                index += 1
+            }
+        }
+        throw corrupted("The given data was not valid JSON.")
+    }
+
+    private mutating func parseHex4() throws -> UInt16 {
+        guard index + 4 <= bytes.count else {
+            throw corrupted("The given data was not valid JSON.")
+        }
+        var value: UInt16 = 0
+        for _ in 0..<4 {
+            let byte = bytes[index]
+            index += 1
+            let nibble: UInt16
+            switch byte {
+            case 0x30...0x39: nibble = UInt16(byte - 0x30)
+            case 0x41...0x46: nibble = UInt16(byte - 0x41 + 10)
+            case 0x61...0x66: nibble = UInt16(byte - 0x61 + 10)
+            default: throw corrupted("The given data was not valid JSON.")
+            }
+            value = (value << 4) | nibble
+        }
+        return value
+    }
+
+    private mutating func parseNumber() throws -> Double {
+        let start = index
+        var negative = false
+        if bytes[index] == 0x2D { // -
+            negative = true
+            index += 1
+        }
+        guard index < bytes.count else {
+            throw corrupted("The given data was not valid JSON.")
+        }
+        var isInteger = true
+        var intValue: UInt64 = 0
+        var overflow = false
+        if bytes[index] == 0x30 { // 0
+            index += 1
+            if index < bytes.count, (0x30...0x39).contains(bytes[index]) {
+                throw corrupted("The given data was not valid JSON.")
+            }
+        } else if (0x31...0x39).contains(bytes[index]) {
+            while index < bytes.count, (0x30...0x39).contains(bytes[index]) {
+                let digit = UInt64(bytes[index] - 0x30)
+                if !overflow {
+                    let (mul, mOv) = intValue.multipliedReportingOverflow(by: 10)
+                    let (add, aOv) = mul.addingReportingOverflow(digit)
+                    if mOv || aOv { overflow = true } else { intValue = add }
+                }
+                index += 1
+            }
+        } else {
+            throw corrupted("The given data was not valid JSON.")
+        }
+        if index < bytes.count, bytes[index] == 0x2E { // .
+            isInteger = false
+            index += 1
+            guard index < bytes.count, (0x30...0x39).contains(bytes[index]) else {
+                throw corrupted("The given data was not valid JSON.")
+            }
+            while index < bytes.count, (0x30...0x39).contains(bytes[index]) {
+                index += 1
+            }
+        }
+        if index < bytes.count, bytes[index] == 0x65 || bytes[index] == 0x45 { // e / E
+            isInteger = false
+            index += 1
+            if index < bytes.count, bytes[index] == 0x2B || bytes[index] == 0x2D { // + / -
+                index += 1
+            }
+            guard index < bytes.count, (0x30...0x39).contains(bytes[index]) else {
+                throw corrupted("The given data was not valid JSON.")
+            }
+            while index < bytes.count, (0x30...0x39).contains(bytes[index]) {
+                index += 1
+            }
+        }
+        if isInteger && !overflow && intValue <= 9_007_199_254_740_992 {
+            let value = Double(intValue)
+            return negative ? -value : value
+        }
+        guard let value = Double(String(decoding: bytes[start..<index], as: UTF8.self)), value.isFinite else {
+            throw corrupted("The given data was not valid JSON.")
+        }
+        return value
+    }
+
+    private func corrupted(_ message: String) -> DecodingError {
+        DecodingError.dataCorrupted(DecodingError.Context(codingPath: [], debugDescription: message))
     }
 }

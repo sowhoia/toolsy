@@ -41,6 +41,9 @@ final class MemoryOptimizer {
     }
 
     private(set) var phase: Phase = .idle
+    /// True only while the helper is reclaiming memory and through `settleTime`, so genuine pressure
+    /// alerts are not suppressed while asking the user or installing the helper.
+    @ObservationIgnored private(set) var isReclaiming = false
 
     /// Apps answer the pressure warning within moments; memory is read again after this.
     static let settleTime: Duration = .seconds(1)
@@ -88,6 +91,8 @@ final class MemoryOptimizer {
         }
         guard let before = readMemory() else { return fail(String(localized: "Toolsy couldn’t read the memory usage.")) }
         let report: MemoryReclaimReport
+        isReclaiming = true
+        defer { isReclaiming = false }
         do {
             report = try await helper.reclaimMemory()
         } catch {

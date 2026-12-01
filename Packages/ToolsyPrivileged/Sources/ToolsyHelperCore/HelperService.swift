@@ -10,11 +10,18 @@ final class HelperService: Sendable {
     /// Far more than any command input needs, small enough that a request cannot exhaust memory.
     static let maxInputBytes = 4 * 1024 * 1024
 
+    private struct ApprovedManifest: Sendable {
+        let commands: [String: ModCommand]
+        let dev: dev_t
+        let ino: ino_t
+    }
+
     let store: ModStore
     /// Deleted on uninstall besides the store: the launchd plist and the helper binary.
     let installedFiles: [URL]
     let memoryTools: MemoryTools
     private let locks = ModLocks()
+    private let manifestCache = Mutex<[String: ApprovedManifest]>([:])
     /// True while `reclaimMemory` runs; a second request is refused rather than queued.
     private let isReclaimingMemory = Mutex(false)
     private let logger = Logger(subsystem: HelperConstants.label, category: "operations")
@@ -31,40 +38,34 @@ final class HelperService: Sendable {
 
     func approve(modID: String, files: [String: Data], executables: [String]) async throws {
         let payload = try Self.validatedPayload(modID: modID, files: files, executables: executables)
-        try await unlessBusy(modID) {
-            try store.store(payload, as: modID)
+        let digest = try await unlessBusy(modID) {
+            let digest = try store.store(payload, as: modID)
+            manifestCache.withLock { $0[modID] = nil }
+            return digest
         }
-        logger.notice("approved \(modID, privacy: .public) (\(payload.files.count) files, digest \(payload.digest, privacy: .public))")
+        logger.notice("approved \(modID, privacy: .public) (\(payload.files.count) files, digest \(digest, privacy: .public))")
     }
 
     func revoke(modID: String, keepingData: Bool) async throws {
         try Self.requireValidID(modID)
         try await unlessBusy(modID) {
             try store.remove(modID, keepingData: keepingData)
+            manifestCache.withLock { $0[modID] = nil }
         }
         logger.notice("revoked \(modID, privacy: .public)\(keepingData ? ", data kept" : "", privacy: .public)")
     }
 
     func run(modID: String, command name: String, input inputData: Data) async throws -> CommandResult {
         try Self.requireValidID(modID)
-        guard Self.isValidCommandName(name) else {
+        guard ModManifest.isValidCommandName(name) else {
             throw HelperError.failed("invalid command name")
         }
         let input = try Self.validatedInput(inputData, command: name)
         return try await exclusively(modID) {
-            guard store.hasSnapshot(modID) else { throw HelperError.notApproved }
+            guard let identity = store.snapshotIdentity(of: modID) else { throw HelperError.notApproved }
             let snapshot = store.snapshotDirectory(modID)
-            // The command definition comes from the approved copy, never from the request.
-            let manifest: ModManifest
-            do {
-                manifest = try ModManifest.load(from: Data(contentsOf: snapshot.appending(path: ModManifest.fileName)))
-            } catch {
-                throw HelperError.failed("the approved snapshot of \(modID) cannot be loaded: \(error.localizedDescription)")
-            }
-            guard manifest.id == modID else {
-                throw HelperError.failed("the approved snapshot of \(modID) declares another id")
-            }
-            guard let command = manifest.commands[name] else {
+            let commands = try approvedCommands(for: modID, snapshot: snapshot, identity: identity)
+            guard let command = commands[name] else {
                 throw HelperError.failed("\(modID) has no command \(name)")
             }
             guard command.privileged else {
@@ -97,6 +98,32 @@ final class HelperService: Sendable {
             logger.notice("ran \(modID, privacy: .public)/\(name, privacy: .public): exit \(result.exitCode)\(result.timedOut ? ", timed out" : "", privacy: .public)")
             return result
         }
+    }
+
+    private func approvedCommands(
+        for modID: String,
+        snapshot: URL,
+        identity: (dev: dev_t, ino: ino_t)
+    ) throws -> [String: ModCommand] {
+        if let cached = manifestCache.withLock({ $0[modID] }),
+           cached.dev == identity.dev, cached.ino == identity.ino {
+            return cached.commands
+        }
+        // The command definition comes from the approved copy, never from the request.
+        let manifest: ModManifest
+        do {
+            manifest = try ModManifest.load(from: Data(contentsOf: snapshot.appending(path: ModManifest.fileName)))
+        } catch {
+            throw HelperError.failed("the approved snapshot of \(modID) cannot be loaded: \(error.localizedDescription)")
+        }
+        guard manifest.id == modID else {
+            throw HelperError.failed("the approved snapshot of \(modID) declares another id")
+        }
+        let commands = manifest.commands
+        manifestCache.withLock {
+            $0[modID] = ApprovedManifest(commands: commands, dev: identity.dev, ino: identity.ino)
+        }
+        return commands
     }
 
     /// Runs the fixed steps of `memoryTools` one after the other; a step that fails does not stop the next.
@@ -150,6 +177,7 @@ final class HelperService: Sendable {
 
     /// Deletes the whole store, the plist and the binary. The caller has drained every other operation.
     func uninstall() throws {
+        manifestCache.withLock { $0.removeAll() }
         for url in [store.root] + installedFiles {
             try FileChecks.removeIfPresent(url)
         }
@@ -166,11 +194,6 @@ final class HelperService: Sendable {
         guard ModManifest.isValidID(modID) else {
             throw HelperError.failed("invalid mod id")
         }
-    }
-
-    /// Same rule as `ModManifest`'s command names, which ToolsyShared does not export.
-    static func isValidCommandName(_ name: String) -> Bool {
-        name.wholeMatch(of: /[A-Za-z_][A-Za-z0-9_-]{0,63}/) != nil
     }
 
     /// Everything `approve` requires before anything touches the store.
@@ -211,7 +234,7 @@ final class HelperService: Sendable {
         guard data.count <= maxInputBytes else {
             throw HelperError.failed("the command input is larger than \(maxInputBytes / 1024 / 1024) MB")
         }
-        let input: CommandInput
+        var input: CommandInput
         do {
             input = try JSONValue.decode(CommandInput.self, from: data)
         } catch {
@@ -224,6 +247,7 @@ final class HelperService: Sendable {
         guard input.key.map(ModManifest.isValidKey) ?? true, input.state.keys.allSatisfy(ModManifest.isValidKey) else {
             throw HelperError.failed("the command input contains an invalid state key")
         }
+        input.locale = input.locale.flatMap(CommandInput.languageTag)
         return input
     }
 
@@ -233,55 +257,64 @@ final class HelperService: Sendable {
     /// deleted, and two operations on one mod happen one after the other.
     private func exclusively<T>(_ modID: String, _ body: () async throws -> T) async throws -> T {
         await locks.acquire(modID)
-        return try await releasing(modID, after: body)
+        defer { locks.release(modID) }
+        return try await body()
     }
 
     /// Like `exclusively`, but does not wait for the lock. Commands may hold it for up to an hour; a
     /// change to the snapshot queued behind one would be carried out long after its client gave up
     /// and reported a failure.
     private func unlessBusy<T>(_ modID: String, _ body: () async throws -> T) async throws -> T {
-        guard await locks.acquireIfFree(modID) else { throw HelperError.busy }
-        return try await releasing(modID, after: body)
-    }
-
-    private func releasing<T>(_ modID: String, after body: () async throws -> T) async throws -> T {
-        do {
-            let value = try await body()
-            await locks.release(modID)
-            return value
-        } catch {
-            await locks.release(modID)
-            throw error
-        }
+        guard locks.acquireIfFree(modID) else { throw HelperError.busy }
+        defer { locks.release(modID) }
+        return try await body()
     }
 }
 
 /// One FIFO lock per mod id.
-private actor ModLocks {
+private final class ModLocks: Sendable {
     /// A key is present while its lock is held; the array holds the waiters in arrival order.
-    private var waiters: [String: [CheckedContinuation<Void, Never>]] = [:]
+    private let waiters = Mutex<[String: [CheckedContinuation<Void, Never>]]>([:])
 
     func acquire(_ id: String) async {
         guard !acquireIfFree(id) else { return }
-        await withCheckedContinuation { waiters[id, default: []].append($0) }
+        await withCheckedContinuation { continuation in
+            let acquiredImmediately = waiters.withLock { waiters -> Bool in
+                if waiters[id] == nil {
+                    waiters[id] = []
+                    return true
+                }
+                waiters[id]!.append(continuation)
+                return false
+            }
+            if acquiredImmediately {
+                continuation.resume()
+            }
+        }
     }
 
     func acquireIfFree(_ id: String) -> Bool {
-        guard waiters[id] == nil else { return false }
-        waiters[id] = []
-        return true
+        waiters.withLock { waiters in
+            guard waiters[id] == nil else { return false }
+            waiters[id] = []
+            return true
+        }
     }
 
     func release(_ id: String) {
-        guard var queue = waiters[id] else {
-            preconditionFailure("released the lock of \(id) without holding it")
+        let next = waiters.withLock { waiters -> CheckedContinuation<Void, Never>? in
+            guard var queue = waiters[id] else {
+                preconditionFailure("released the lock of \(id) without holding it")
+            }
+            if queue.isEmpty {
+                waiters[id] = nil
+                return nil
+            } else {
+                let next = queue.removeFirst()
+                waiters[id] = queue
+                return next
+            }
         }
-        if queue.isEmpty {
-            waiters[id] = nil
-        } else {
-            let next = queue.removeFirst()
-            waiters[id] = queue
-            next.resume()
-        }
+        next?.resume()
     }
 }

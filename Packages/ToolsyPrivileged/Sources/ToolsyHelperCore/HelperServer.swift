@@ -41,7 +41,7 @@ final class HelperServer: NSObject, NSXPCListenerDelegate, Sendable {
         // with one user's administrator password and must not hand root to every account that can start the app.
         guard connection.effectiveUserIdentifier == clientUID else { return false }
         let id = activity.openConnection()
-        connection.exportedInterface = HelperInterface.make()
+        connection.exportedInterface = HelperInterface.shared
         connection.exportedObject = HelperConnection(server: self)
         // Only the connection is forgotten: what it started keeps running (see `Activity`).
         let closed: @Sendable () -> Void = { [activity] in activity.closeConnection(id) }
@@ -65,22 +65,20 @@ private final class HelperConnection: NSObject, HelperXPCProtocol, Sendable {
     }
 
     func approvedMods(reply: @escaping @Sendable ([String: String], NSError?) -> Void) {
-        perform("approvedMods", fail: { reply([:], $0) }) { service in
-            reply(try service.approvedMods(), nil)
+        perform("approvedMods", fail: { reply([:], $0) }, succeed: { reply($0, nil) }) { service in
+            try service.approvedMods()
         }
     }
 
     func approve(modID: String, files: [String: Data], executables: [String], reply: @escaping @Sendable (NSError?) -> Void) {
-        perform("approve", fail: reply) { service in
+        perform("approve", fail: reply, succeed: { reply(nil) }) { service in
             try await service.approve(modID: modID, files: files, executables: executables)
-            reply(nil)
         }
     }
 
     func revoke(modID: String, keepingData: Bool, reply: @escaping @Sendable (NSError?) -> Void) {
-        perform("revoke", fail: reply) { service in
+        perform("revoke", fail: reply, succeed: { reply(nil) }) { service in
             try await service.revoke(modID: modID, keepingData: keepingData)
-            reply(nil)
         }
     }
 
@@ -88,16 +86,18 @@ private final class HelperConnection: NSObject, HelperXPCProtocol, Sendable {
         modID: String, command: String, input: Data,
         reply: @escaping @Sendable (Int32, Data, Data, Bool, NSError?) -> Void
     ) {
-        perform("run", fail: { reply(-1, Data(), Data(), false, $0) }) { service in
-            let result = try await service.run(modID: modID, command: command, input: input)
+        perform("run", fail: { reply(-1, Data(), Data(), false, $0) }, succeed: { result in
             reply(result.exitCode, result.stdout, result.stderr, result.timedOut, nil)
+        }) { service in
+            try await service.run(modID: modID, command: command, input: input)
         }
     }
 
     func reclaimMemory(reply: @escaping @Sendable (Bool, Bool, NSError?) -> Void) {
-        perform("reclaimMemory", fail: { reply(false, false, $0) }) { service in
-            let report = try await service.reclaimMemory()
+        perform("reclaimMemory", fail: { reply(false, false, $0) }, succeed: { report in
             reply(report.diskCacheFlushed, report.pressureWarningSent, nil)
+        }) { service in
+            try await service.reclaimMemory()
         }
     }
 
@@ -133,20 +133,26 @@ private final class HelperConnection: NSObject, HelperXPCProtocol, Sendable {
         current.scheduleSendBarrierBlock { server.removeLaunchdJob() }
     }
 
-    private func perform(
+    private func perform<Value: Sendable>(
         _ operation: String,
         fail: @escaping @Sendable (NSError) -> Void,
-        _ work: @escaping @Sendable (HelperService) async throws -> Void
+        succeed: @escaping @Sendable (Value) -> Void,
+        _ work: @escaping @Sendable (HelperService) async throws -> Value
     ) {
         let service = server.service
-        let accepted = server.activity.perform {
+        let accepted = server.activity.perform({ () async -> Result<Value, NSError> in
             do {
-                try await work(service)
+                return .success(try await work(service))
             } catch {
                 service.logRefusal(operation, error)
-                fail(Self.failure(for: error))
+                return .failure(Self.failure(for: error))
             }
-        }
+        }, then: { outcome in
+            switch outcome {
+            case .success(let value): succeed(value)
+            case .failure(let error): fail(error)
+            }
+        })
         if !accepted {
             fail(HelperFailure.rejected.error("the helper is being removed"))
         }

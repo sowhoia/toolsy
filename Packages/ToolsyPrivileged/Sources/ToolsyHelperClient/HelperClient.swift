@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import os
 import Synchronization
@@ -62,23 +63,83 @@ public struct HelperClient: PrivilegedExecuting, SystemMaintaining {
     // MARK: PrivilegedExecuting
 
     public func status() async -> HelperStatus {
-        let files = FileManager.default
-        guard files.fileExists(atPath: configuration.launchdPlist.path(percentEncoded: false)),
-              files.fileExists(atPath: configuration.installedHelper.path(percentEncoded: false)) else {
-            return .notInstalled
-        }
-        do {
-            guard try Data(contentsOf: configuration.installedHelper) == Data(contentsOf: configuration.bundledHelper) else {
+        let launchdPlist = configuration.launchdPlist
+        let installedHelper = configuration.installedHelper
+        let bundledHelper = configuration.bundledHelper
+        let fileStatus = await Task.detached(priority: .utility) { () -> HelperStatus? in
+            let files = FileManager.default
+            guard files.fileExists(atPath: launchdPlist.path(percentEncoded: false)),
+                  files.fileExists(atPath: installedHelper.path(percentEncoded: false)) else {
+                return .notInstalled
+            }
+            do {
+                guard try Self.filesEqual(installedHelper, bundledHelper) else {
+                    return .needsUpdate
+                }
+                return nil
+            } catch {
+                // Installing again either fixes this or fails with the underlying reason.
+                Self.logger.error("cannot compare the installed helper with the bundled one: \(error.localizedDescription, privacy: .public)")
                 return .needsUpdate
             }
-        } catch {
-            // Installing again either fixes this or fails with the underlying reason.
-            Self.logger.error("cannot compare the installed helper with the bundled one: \(error.localizedDescription, privacy: .public)")
-            return .needsUpdate
-        }
+        }.value
+        if let fileStatus { return fileStatus }
         // A helper that rejects this build of the app, speaks another protocol or does not answer at
         // all is repaired the same way: by installing again.
         return (try? await hello()) == HelperConstants.protocolVersion ? .ready : .needsUpdate
+    }
+
+    private static func filesEqual(_ a: URL, _ b: URL) throws -> Bool {
+        let fdA = open(a.path(percentEncoded: false), O_RDONLY | O_CLOEXEC)
+        guard fdA >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        defer { close(fdA) }
+        let fdB = open(b.path(percentEncoded: false), O_RDONLY | O_CLOEXEC)
+        guard fdB >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        defer { close(fdB) }
+
+        var statA = stat()
+        guard fstat(fdA, &statA) == 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        var statB = stat()
+        guard fstat(fdB, &statB) == 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+
+        guard statA.st_mode & S_IFMT == S_IFREG, statB.st_mode & S_IFMT == S_IFREG else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(EISDIR))
+        }
+        if statA.st_dev == statB.st_dev && statA.st_ino == statB.st_ino {
+            return true
+        }
+        if statA.st_size != statB.st_size {
+            return false
+        }
+
+        let chunkSize = 64 * 1024
+        return try withUnsafeTemporaryAllocation(of: UInt8.self, capacity: chunkSize * 2) { buffer in
+            guard let baseA = buffer.baseAddress else { return false }
+            let baseB = baseA + chunkSize
+
+            func readChunk(_ fd: Int32, into dest: UnsafeMutablePointer<UInt8>) throws -> Int {
+                var total = 0
+                while total < chunkSize {
+                    let count = Darwin.read(fd, dest + total, chunkSize - total)
+                    if count > 0 {
+                        total += count
+                    } else if count == 0 {
+                        break
+                    } else if errno != EINTR {
+                        throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                    }
+                }
+                return total
+            }
+
+            while true {
+                let countA = try readChunk(fdA, into: baseA)
+                let countB = try readChunk(fdB, into: baseB)
+                if countA != countB { return false }
+                if countA == 0 { return true }
+                if memcmp(baseA, baseB, countA) != 0 { return false }
+            }
+        }
     }
 
     public func install() async throws {
@@ -198,7 +259,7 @@ public struct HelperClient: PrivilegedExecuting, SystemMaintaining {
         _ send: (any HelperXPCProtocol, @escaping @Sendable (Result<Value, PrivilegedError>) -> Void) -> Void
     ) async throws -> Value {
         let connection = configuration.connect()
-        connection.remoteObjectInterface = HelperInterface.make()
+        connection.remoteObjectInterface = HelperInterface.shared
         let pending = PendingCall<Value>(connection: connection)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
@@ -211,9 +272,7 @@ public struct HelperClient: PrivilegedExecuting, SystemMaintaining {
                     pending.finish(.failure(PrivilegedError.connection("the connection has no helper interface")))
                     return
                 }
-                DispatchQueue.global().asyncAfter(deadline: .now() + timeout.timeInterval) {
-                    pending.finish(.failure(PrivilegedError.connection("the helper did not answer within \(timeout)")))
-                }
+                pending.scheduleTimeout(timeout)
                 send(helper) { pending.finish($0.mapError { $0 }) }
             }
         } onCancel: {
@@ -235,45 +294,76 @@ public struct HelperClient: PrivilegedExecuting, SystemMaintaining {
 }
 
 /// The state of one call, shared by the reply, the error handler, the timer and cancellation.
-/// The first outcome resumes the continuation and invalidates the connection; later ones do nothing.
+/// The first outcome resumes the continuation, cancels the timeout and invalidates the connection;
+/// later ones do nothing.
 private final class PendingCall<Value: Sendable>: Sendable {
-    private struct State {
+    // NSXPCConnection and DispatchWorkItem are not marked Sendable, but all access is serialized by
+    // `state`, and only thread-safe `invalidate()` / `cancel()` are called on them after taking them out.
+    private struct State: @unchecked Sendable {
         var continuation: CheckedContinuation<Value, any Error>?
+        var connection: NSXPCConnection?
+        var timeoutWorkItem: DispatchWorkItem?
         var finished = false
     }
 
-    private let state = Mutex(State())
-    // NSXPCConnection is not marked Sendable, but `invalidate` may be called from any thread; it is
-    // the only thing done with it here.
-    nonisolated(unsafe) private let connection: NSXPCConnection
+    private struct Cleanup: @unchecked Sendable {
+        let continuation: CheckedContinuation<Value, any Error>?
+        let connection: NSXPCConnection?
+        let timeoutWorkItem: DispatchWorkItem?
+    }
+
+    private let state: Mutex<State>
 
     init(connection: NSXPCConnection) {
-        self.connection = connection
+        self.state = Mutex(State(connection: connection))
     }
 
     /// Returns false when the call was already cancelled, in which case the continuation has been resumed.
     func start(_ continuation: CheckedContinuation<Value, any Error>) -> Bool {
-        let alreadyFinished = state.withLock { state in
-            if !state.finished { state.continuation = continuation }
-            return state.finished
+        let cleanup = state.withLock { state -> Cleanup? in
+            if !state.finished {
+                state.continuation = continuation
+                return nil
+            }
+            return Cleanup(
+                continuation: continuation,
+                connection: state.connection.take(),
+                timeoutWorkItem: state.timeoutWorkItem.take()
+            )
         }
-        if alreadyFinished {
-            connection.invalidate()
-            continuation.resume(throwing: CancellationError())
+        guard let cleanup else { return true }
+        cleanup.timeoutWorkItem?.cancel()
+        cleanup.connection?.invalidate()
+        cleanup.continuation?.resume(throwing: CancellationError())
+        return false
+    }
+
+    func scheduleTimeout(_ timeout: Duration) {
+        state.withLock { state in
+            guard !state.finished else { return }
+            let item = DispatchWorkItem { [weak self] in
+                self?.finish(.failure(PrivilegedError.connection("the helper did not answer within \(timeout)")))
+            }
+            state.timeoutWorkItem = item
+            DispatchQueue.global().asyncAfter(deadline: .now() + timeout.timeInterval, execute: item)
         }
-        return !alreadyFinished
     }
 
     func finish(_ result: Result<Value, any Error>) {
-        let continuation = state.withLock { state -> CheckedContinuation<Value, any Error>? in
+        let cleanup = state.withLock { state -> Cleanup? in
             guard !state.finished else { return nil }
             state.finished = true
-            // Nil when cancelled before `start`, which then resumes it.
-            return state.continuation.take()
+            // `continuation` is nil when cancelled before `start`, which then resumes it.
+            return Cleanup(
+                continuation: state.continuation.take(),
+                connection: state.connection.take(),
+                timeoutWorkItem: state.timeoutWorkItem.take()
+            )
         }
-        guard let continuation else { return }
-        connection.invalidate()
-        continuation.resume(with: result)
+        guard let cleanup else { return }
+        cleanup.timeoutWorkItem?.cancel()
+        cleanup.connection?.invalidate()
+        cleanup.continuation?.resume(with: result)
     }
 }
 

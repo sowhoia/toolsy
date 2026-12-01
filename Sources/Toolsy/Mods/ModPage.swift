@@ -114,6 +114,7 @@ private struct PlainModTile: View {
                     .padding(.bottom, 4)
                 if let status = mod.status, !status.isEmpty {
                     StatusLabel(status, level: mod.level.flatMap { StatusLevel(rawValue: $0.rawValue) } ?? .off)
+                        .equatable()
                 }
                 if let summary = mod.manifest.summary, !summary.isEmpty {
                     Text(summary)
@@ -151,11 +152,7 @@ private struct ModWidgetsSection: View {
                     IconBadge(info.symbol, tint: info.tint, size: 24)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(info.name).font(.rowLabel).lineLimit(1)
-                        Text(mod.render(widget.value))
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .contentTransition(.identity)
+                        ModWidgetValueText(mod: mod, template: widget.value)
                     }
                     Spacer(minLength: 8)
                     GlassSwitch(isOn: Binding(get: { dashboard.contains(info.id) },
@@ -200,6 +197,21 @@ private struct PresentationSection: View {
                 .debugAnchor("mod-tile-size")
             }
         }
+    }
+}
+
+/// Leaf readout for a mod widget's live value so frequent state patches do not re-evaluate the
+/// enclosing `SectionGroup`, `IconBadge`, and `GlassSwitch` rows.
+private struct ModWidgetValueText: View {
+    let mod: Mod
+    let template: String
+
+    var body: some View {
+        Text(mod.render(template))
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .contentTransition(.identity)
     }
 }
 

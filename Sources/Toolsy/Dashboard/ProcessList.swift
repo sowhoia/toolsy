@@ -23,12 +23,15 @@ enum ProcessMeasure {
         }
     }
 
+    private static let cpuPercent0: FloatingPointFormatStyle<Double>.Percent = .percent.precision(.fractionLength(0))
+    private static let cpuPercent1: FloatingPointFormatStyle<Double>.Percent = .percent.precision(.fractionLength(1))
+
     /// Memory as Activity Monitor shows it; CPU in its unit too, 100 % being one core, with a decimal
     /// below 10 % so that light use does not all read "0 %".
     func format(_ group: ProcessGroup) -> String {
         switch self {
         case .memory: group.memory.map(Format.memory) ?? "—"
-        case .cpu: (group.cpu / 100).formatted(.percent.precision(.fractionLength(group.cpu < 10 ? 1 : 0)))
+        case .cpu: (group.cpu / 100).formatted(group.cpu < 10 ? Self.cpuPercent1 : Self.cpuPercent0)
         }
     }
 }
@@ -106,6 +109,7 @@ struct ProcessList: View {
     @Environment(PanelState.self) private var panel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var rows: [ProcessRow] = []
+    @State private var hasSamples = false
 
     static let rowHeight: CGFloat = 24
     static let rowSpacing: CGFloat = 4
@@ -117,26 +121,39 @@ struct ProcessList: View {
                 .foregroundStyle(.secondary)
                 .accessibilityAddTraits(.isHeader)
             VStack(spacing: Self.rowSpacing) {
-                if monitor.groups.isEmpty {
+                if !hasSamples {
                     ForEach(0..<count, id: \.self) { PlaceholderRow(index: $0) }
                 } else {
+                    #if DEBUG
                     let quittable = rows.filter(\.offersQuit).map(\.id)
+                    #endif
                     ForEach(rows) { row in
+                        #if DEBUG
+                        let quitAnchor = row.offersQuit ? "process-quit:\(quittable.firstIndex(of: row.id) ?? 0)" : ""
+                        #else
+                        let quitAnchor = ""
+                        #endif
                         ProcessRowView(row: row, reservesQuitSpace: measure == .memory,
-                                       quitAnchor: "process-quit:\(quittable.firstIndex(of: row.id) ?? 0)") { askToQuit(row.group) }
+                                       quitAnchor: quitAnchor) { askToQuit(row.group) }
+                            .equatable()
                             .transition(.opacity)
                     }
                 }
             }
             .frame(height: CGFloat(count) * Self.rowHeight + CGFloat(count - 1) * Self.rowSpacing, alignment: .top)
         }
+        .background { ProcessSampleObserver { update() } }
         .onAppear { monitor.start(for: measure) }
         .onDisappear { monitor.stop(for: measure) }
-        .onChange(of: monitor.groups, initial: true) { update() }
         .debugAnchor("process-list:\(measure)")
     }
 
     private func update() {
+        guard !monitor.groups.isEmpty else {
+            if hasSamples { hasSamples = false }
+            if !rows.isEmpty { rows = [] }
+            return
+        }
         let shown = rows.map(\.id)
         // A row that dropped out of the top can only hold on from just below it.
         let ranked = measure == .memory ? monitor.largest(count + shown.count) : monitor.busiest(count + shown.count)
@@ -144,9 +161,13 @@ struct ProcessList: View {
         let updated = ProcessRow.order(top, previous: shown, by: measure).map { ProcessRow($0, measure: measure) }
         // New values alone change no geometry worth animating; moving rows glide to their places.
         if updated.map(\.id) == rows.map(\.id) {
-            rows = updated
+            if !hasSamples { hasSamples = true }
+            if updated != rows { rows = updated }
         } else {
-            withAnimation(Motion.resolve(Motion.gentle, reduceMotion: reduceMotion)) { rows = updated }
+            withAnimation(Motion.resolve(Motion.gentle, reduceMotion: reduceMotion)) {
+                hasSamples = true
+                rows = updated
+            }
         }
     }
 
@@ -172,7 +193,24 @@ struct ProcessList: View {
     }
 }
 
-private struct ProcessRowView: View {
+/// Observes `monitor.groups` in its own zero-layout view so a new process sample triggers `update()`
+/// without first invalidating `ProcessList.body` with stale rows.
+private struct ProcessSampleObserver: View {
+    @Environment(ProcessMonitor.self) private var monitor
+    let onSample: () -> Void
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .onChange(of: monitor.groups, initial: true) {
+                onSample()
+            }
+    }
+}
+
+private struct ProcessRowView: View, Equatable {
     let row: ProcessRow
     /// Keeps the values of rows without a quit control in line with those that have one.
     let reservesQuitSpace: Bool
@@ -181,6 +219,18 @@ private struct ProcessRowView: View {
     let onQuit: () -> Void
 
     @State private var isQuitHovered = false
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.row.id == rhs.row.id
+            && lhs.row.group.applicationPID == rhs.row.group.applicationPID
+            && lhs.row.group.name == rhs.row.group.name
+            && lhs.row.group.icon === rhs.row.group.icon
+            && lhs.row.processCount == rhs.row.processCount
+            && lhs.row.value == rhs.row.value
+            && lhs.row.offersQuit == rhs.row.offersQuit
+            && lhs.reservesQuitSpace == rhs.reservesQuitSpace
+            && lhs.quitAnchor == rhs.quitAnchor
+    }
 
     var body: some View {
         HStack(spacing: 8) {

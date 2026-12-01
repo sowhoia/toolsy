@@ -47,6 +47,9 @@ public enum HelperConstants {
 }
 
 public enum HelperInterface {
+    /// Cached XPC interface shared across connections; `NSXPCInterface` is immutable once configured.
+    public nonisolated(unsafe) static let shared: NSXPCInterface = make()
+
     /// The same interface on both ends, with the classes allowed inside collections spelled out so a
     /// peer cannot smuggle other classes into the decoder.
     public static func make() -> NSXPCInterface {

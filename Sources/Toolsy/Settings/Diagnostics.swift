@@ -68,7 +68,54 @@ enum Diagnostics {
         lines += ["", "Dashboard: " + (facts.widgets.isEmpty ? "no widgets" : facts.widgets.joined(separator: ", "))]
         let report = lines.joined(separator: "\n") + "\n"
         // Paths in messages would otherwise name the user's account.
-        return home.count > 1 ? report.replacingOccurrences(of: home, with: "~") : report
+        return redactHome(home, in: report)
+    }
+
+    /// Replaces `home` with `~` only on path/token boundaries so `/Users/al` never mangles `/Users/alice`.
+    private static func redactHome(_ home: String, in text: String) -> String {
+        var normalized = home
+        while normalized.count > 1, normalized.hasSuffix("/") {
+            normalized.removeLast()
+        }
+        guard normalized.count > 1 else { return text }
+
+        var result = ""
+        result.reserveCapacity(text.count)
+        var cursor = text.startIndex
+        var searchStart = text.startIndex
+        while let range = text.range(of: normalized, range: searchStart..<text.endIndex) {
+            let atBoundary = isHomeBoundary(in: text, at: range.upperBound)
+            if atBoundary {
+                result.append(contentsOf: text[cursor..<range.lowerBound])
+                result.append("~")
+                cursor = range.upperBound
+            }
+            searchStart = range.upperBound
+        }
+        result.append(contentsOf: text[cursor..<text.endIndex])
+        return result
+    }
+
+    private static func isHomeBoundary(in text: String, at index: String.Index) -> Bool {
+        guard index < text.endIndex else { return true }
+        let character = text[index]
+        if isSimpleHomeBoundary(character) {
+            return true
+        }
+        if character == "." {
+            let next = text.index(after: index)
+            return next == text.endIndex || isSimpleHomeBoundary(text[next])
+        }
+        return false
+    }
+
+    private static func isSimpleHomeBoundary(_ character: Character) -> Bool {
+        switch character {
+        case "/", "\"", "'", ":", ",", ")", "]", "}", ";", "”", "’":
+            return true
+        default:
+            return character.isWhitespace || character.isNewline
+        }
     }
 
     private static func text(for status: HelperStatus) -> String {

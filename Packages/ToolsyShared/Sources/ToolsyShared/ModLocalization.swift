@@ -14,13 +14,13 @@ extension ModManifest {
     /// `pt-br` before `pt`): that language as the user's system names it, and the table holding its text,
     /// or nil when it is the language the manifest itself is written in. Nil when the mod has text in none
     /// of them.
-    func text(for preferredLanguages: [String]) -> (preferred: String, table: String?)? {
+    func text(for preferredLanguages: [String]) -> (preferred: String, match: (code: String, table: [String: String])?)? {
         for preferred in preferredLanguages {
             var subtags = preferred.lowercased().replacing("_", with: "-").split(separator: "-")
             while !subtags.isEmpty {
                 let code = subtags.joined(separator: "-")
                 if code == language { return (preferred, nil) }
-                if localizations[code] != nil { return (preferred, code) }
+                if let table = localizations[code] { return (preferred, (code, table)) }
                 subtags.removeLast()
             }
         }
@@ -30,7 +30,8 @@ extension ModManifest {
     /// The table `localized(for:)` uses. Nil when the user is shown the manifest as written: because a
     /// language they prefer more is the manifest's own, or because the mod has text in none of theirs.
     public func localizationCode(for preferredLanguages: [String]) -> String? {
-        text(for: preferredLanguages)?.table
+        guard !localizations.isEmpty else { return nil }
+        return text(for: preferredLanguages)?.match?.code
     }
 
     /// The language the mod is shown in, which its commands are told as `TOOLSY_LOCALE` so that what
@@ -44,7 +45,11 @@ extension ModManifest {
     /// manifest itself when it chooses none. Identifiers, commands, binds, icons, tints, expressions and
     /// `author` stay as they are. Templates are translated as whole strings, before they are rendered.
     public func localized(for preferredLanguages: [String]) -> ModManifest {
-        guard let code = localizationCode(for: preferredLanguages), let table = localizations[code] else { return self }
+        guard !localizations.isEmpty,
+              let table = text(for: preferredLanguages)?.match?.table,
+              !table.isEmpty else {
+            return self
+        }
         func translate(_ text: String) -> String { table[text] ?? text }
         var copy = self
         copy.name = translate(name)

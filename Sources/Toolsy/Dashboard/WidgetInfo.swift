@@ -38,22 +38,21 @@ struct WidgetInfo: Identifiable {
     var name: String {
         switch content {
         case .metric(let metric): metric.widgetName
-        case .mod(let mod, let widget, let appearance):
-            widget.title.map(mod.render).flatMap { $0.isEmpty ? nil : $0 } ?? appearance.name
+        case .mod(let mod, let widget, let appearance): ModInterface.widgetTitle(widget, of: mod, appearance: appearance)
         }
     }
 
     var symbol: String {
         switch content {
         case .metric(let metric): metric.widgetSymbol
-        case .mod(_, let widget, let appearance): widget.icon ?? appearance.symbol
+        case .mod(let mod, let widget, let appearance): ModInterface.widgetSymbol(widget, of: mod, appearance: appearance)
         }
     }
 
     var tint: Color {
         switch content {
         case .metric(let metric): metric.widgetTint
-        case .mod(let mod, let widget, let appearance): Tint.resolve(widget.tint.map(mod.render)) ?? appearance.tint
+        case .mod(let mod, let widget, let appearance): ModInterface.widgetTint(widget, of: mod, appearance: appearance)
         }
     }
 

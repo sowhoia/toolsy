@@ -174,6 +174,18 @@ struct SystemEventMonitorTests {
         #expect(posted == [.power])
         monitor.stop()
     }
+
+    @Test func restartingDoesNotDuplicateObservationChains() async throws {
+        let monitor = monitor()
+        monitor.start()
+        monitor.stop()
+        monitor.start()
+        listening.events = [.wake]
+        try await waitUntil("the wake source") { monitor.sources[.wake] != nil }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(mac.made.count == 1, "restarting must not leave an extra observation chain running")
+        monitor.stop()
+    }
 }
 
 /// The monitor on a real store: what mods declare decides what is observed, and an event runs their command.

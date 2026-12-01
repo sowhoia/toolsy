@@ -1,4 +1,6 @@
+import Darwin
 import Foundation
+import Synchronization
 
 public struct ProcessRunnerError: LocalizedError, Equatable, Sendable {
     public let message: String
@@ -52,20 +54,28 @@ public enum ProcessRunner {
     }
 }
 
-private final class Execution: @unchecked Sendable {
+private final class Execution: Sendable {
+    private struct State {
+        var output = [Data(), Data()]
+        var streamIsOpen = [true, true]
+        var launched = false
+        var pid: pid_t = 0
+        var finished = false
+        var timedOut = false
+        var cancelled = false
+        var resumed = false
+        var timeoutWork: DispatchWorkItem?
+        var killWork: DispatchWorkItem?
+        var streamsTimeoutWork: DispatchWorkItem?
+        var terminateDeadline: ContinuousClock.Instant?
+    }
+
     private let request: ProcessRunner.Request
     private let process = Process()
     private let outputPipes = [Pipe(), Pipe()]
     private let inputPipe: Pipe?
     private let streamsClosed = DispatchGroup()
-    private let lock = NSLock()
-    // Guarded by `lock`.
-    private var output = [Data(), Data()]
-    private var streamIsOpen = [true, true]
-    private var launched = false
-    private var finished = false
-    private var timedOut = false
-    private var cancelled = false
+    private let state = Mutex(State())
 
     init(request: ProcessRunner.Request) {
         self.request = request
@@ -88,36 +98,39 @@ private final class Execution: @unchecked Sendable {
             }
         }
         process.terminationHandler = { [self] process in
-            lock.withLock { finished = true }
-            // The waits below must not hold up the queue on which Foundation reports every process's exit.
-            DispatchQueue.global().async { [self] in
-                Self.stopLeftovers(ofGroup: process.processIdentifier)
-                // Something the program started outside its group may keep the pipes open; do not wait for that.
-                _ = streamsClosed.wait(timeout: .now() + 0.5)
-                closeStreams()
-                process.terminationHandler = nil
+            let deadline = state.withLock { state -> ContinuousClock.Instant? in
+                state.finished = true
+                state.timeoutWork?.cancel()
+                state.timeoutWork = nil
+                state.killWork?.cancel()
+                state.killWork = nil
+                return state.terminateDeadline
+            }
+            let pid = process.processIdentifier
+            let reason = process.terminationReason
+            let status = process.terminationStatus
+            process.terminationHandler = nil
 
-                let (result, wasCancelled) = lock.withLock {
-                    let signalled = process.terminationReason == .uncaughtSignal
-                    let result = CommandResult(
-                        exitCode: signalled ? 128 + process.terminationStatus : process.terminationStatus,
-                        stdout: output[0],
-                        stderr: output[1],
-                        timedOut: timedOut
-                    )
-                    return (result, cancelled)
+            if pid > 1 && Self.hasMembers(ofGroup: pid) {
+                Self.stopLeftoversAsync(ofGroup: pid, deadline: deadline) { [self] in
+                    awaitStreamsAndResume(terminationReason: reason, terminationStatus: status, continuation: continuation)
                 }
-                if wasCancelled {
-                    continuation.resume(throwing: CancellationError())
-                } else {
-                    continuation.resume(returning: result)
-                }
+            } else {
+                awaitStreamsAndResume(terminationReason: reason, terminationStatus: status, continuation: continuation)
             }
         }
 
         do {
             try process.run()
         } catch {
+            state.withLock { state in
+                state.finished = true
+                state.resumed = true
+                state.timeoutWork?.cancel()
+                state.timeoutWork = nil
+                state.killWork?.cancel()
+                state.killWork = nil
+            }
             closeStreams()
             process.terminationHandler = nil
             continuation.resume(throwing: ProcessRunnerError(
@@ -126,9 +139,17 @@ private final class Execution: @unchecked Sendable {
             return
         }
 
-        let cancelledBeforeLaunch = lock.withLock {
-            launched = true
-            return cancelled
+        let cancelledBeforeLaunch = state.withLock { state -> Bool in
+            state.launched = true
+            state.pid = process.processIdentifier
+            if !state.finished {
+                let work = DispatchWorkItem { [weak self] in
+                    self?.expire()
+                }
+                state.timeoutWork = work
+                DispatchQueue.global().asyncAfter(deadline: .now() + request.timeout, execute: work)
+            }
+            return state.cancelled
         }
         if cancelledBeforeLaunch {
             terminate()
@@ -136,20 +157,17 @@ private final class Execution: @unchecked Sendable {
         if let data = request.stdin {
             writeInput(data)
         }
-        DispatchQueue.global().asyncAfter(deadline: .now() + request.timeout) { [weak self] in
-            self?.expire()
-        }
     }
 
     func cancel() {
-        lock.withLock { cancelled = true }
+        state.withLock { $0.cancelled = true }
         terminate()
     }
 
     private func expire() {
-        let expired = lock.withLock {
-            guard !finished else { return false }
-            timedOut = true
+        let expired = state.withLock { state -> Bool in
+            guard !state.finished else { return false }
+            state.timedOut = true
             return true
         }
         if expired {
@@ -158,51 +176,158 @@ private final class Execution: @unchecked Sendable {
     }
 
     private func terminate() {
-        signalProcessGroup(SIGTERM)
-        DispatchQueue.global().asyncAfter(deadline: .now() + 2) { [weak self] in
-            self?.signalProcessGroup(SIGKILL)
+        let pid = state.withLock { state -> pid_t? in
+            guard state.launched, !state.finished else { return nil }
+            if state.terminateDeadline == nil {
+                state.terminateDeadline = ContinuousClock.now + .seconds(2)
+                let work = DispatchWorkItem { [weak self] in
+                    self?.signalProcessGroup(SIGKILL)
+                }
+                state.killWork = work
+                DispatchQueue.global().asyncAfter(deadline: .now() + 2, execute: work)
+            }
+            return state.pid
         }
+        if let pid, pid > 1 {
+            kill(-pid, SIGTERM)
+        }
+    }
+
+    private static func hasMembers(ofGroup group: pid_t) -> Bool {
+        kill(-group, 0) == 0 || errno == EPERM
     }
 
     /// A program's run ends when it exits, and whatever it left running in its process group goes with it:
     /// otherwise the timeout, which only watches the program, would never reach those processes, and a
     /// root helper's lock would be released while they still worked on the files it guards. TERM first,
-    /// then KILL for what ignores it. Only a mod's service is meant to run on, and it is not run here.
-    static func stopLeftovers(ofGroup group: pid_t) {
-        func hasMembers() -> Bool { kill(-group, 0) == 0 || errno == EPERM }
-        // 0 and 1 would address the caller's own group and every process there is.
-        guard group > 1, hasMembers() else { return }
-        kill(-group, SIGTERM)
-        let deadline = ContinuousClock.now + .seconds(2)
-        while hasMembers(), ContinuousClock.now < deadline {
-            usleep(20_000)
+    /// then KILL for what ignores it, polled asynchronously with exponential backoff. Only a mod's service
+    /// is meant to run on, and it is not run here.
+    private static func stopLeftoversAsync(
+        ofGroup group: pid_t,
+        deadline existingDeadline: ContinuousClock.Instant?,
+        completion: @escaping @Sendable () -> Void
+    ) {
+        let backoff: [TimeInterval] = [0.002, 0.005, 0.010, 0.020, 0.050]
+        let finalDeadline = existingDeadline ?? (ContinuousClock.now + .seconds(2))
+
+        @Sendable func poll(step: Int) {
+            guard hasMembers(ofGroup: group) else {
+                completion()
+                return
+            }
+            let now = ContinuousClock.now
+            if now >= finalDeadline {
+                kill(-group, SIGKILL)
+                completion()
+                return
+            }
+            let remaining = finalDeadline - now
+            let remainingSeconds = TimeInterval(remaining.components.seconds)
+                + TimeInterval(remaining.components.attoseconds) / 1e18
+            let delay = min(backoff[step], max(0.001, remainingSeconds))
+            let nextStep = min(step + 1, backoff.count - 1)
+            DispatchQueue.global().asyncAfter(deadline: .now() + delay) {
+                poll(step: nextStep)
+            }
         }
-        if hasMembers() {
-            kill(-group, SIGKILL)
+
+        // Run off Foundation's process reaper queue.
+        DispatchQueue.global().async {
+            guard hasMembers(ofGroup: group) else {
+                completion()
+                return
+            }
+            kill(-group, SIGTERM)
+            poll(step: 0)
+        }
+    }
+
+    private func awaitStreamsAndResume(
+        terminationReason: Process.TerminationReason,
+        terminationStatus: Int32,
+        continuation: CheckedContinuation<CommandResult, any Error>
+    ) {
+        // Something the program started outside its group may keep the pipes open; do not wait forever for that.
+        state.withLock { state in
+            guard !state.resumed else { return }
+            let item = DispatchWorkItem { [weak self] in
+                self?.finishAndResume(
+                    terminationReason: terminationReason,
+                    terminationStatus: terminationStatus,
+                    continuation: continuation
+                )
+            }
+            state.streamsTimeoutWork = item
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.5, execute: item)
+        }
+        streamsClosed.notify(queue: .global()) { [self] in
+            finishAndResume(
+                terminationReason: terminationReason,
+                terminationStatus: terminationStatus,
+                continuation: continuation
+            )
+        }
+    }
+
+    private func finishAndResume(
+        terminationReason: Process.TerminationReason,
+        terminationStatus: Int32,
+        continuation: CheckedContinuation<CommandResult, any Error>
+    ) {
+        let shouldFinish = state.withLock { state -> Bool in
+            guard !state.resumed else { return false }
+            state.resumed = true
+            state.streamsTimeoutWork?.cancel()
+            state.streamsTimeoutWork = nil
+            return true
+        }
+        guard shouldFinish else { return }
+        closeStreams()
+        let (result, wasCancelled) = state.withLock { state in
+            let signalled = terminationReason == .uncaughtSignal
+            let result = CommandResult(
+                exitCode: signalled ? 128 + terminationStatus : terminationStatus,
+                stdout: state.output[0],
+                stderr: state.output[1],
+                timedOut: state.timedOut
+            )
+            state.output = [Data(), Data()]
+            return (result, state.cancelled)
+        }
+        if wasCancelled {
+            continuation.resume(throwing: CancellationError())
+        } else {
+            continuation.resume(returning: result)
         }
     }
 
     /// Foundation starts every child as the leader of its own process group, so signalling the
     /// group also reaches whatever the program spawned.
     private func signalProcessGroup(_ signal: Int32) {
-        lock.withLock {
-            guard launched, !finished else { return }
-            kill(-process.processIdentifier, signal)
+        let pid = state.withLock { state -> pid_t? in
+            guard state.launched, !state.finished else { return nil }
+            return state.pid
+        }
+        if let pid, pid > 1 {
+            kill(-pid, signal)
         }
     }
 
     private func read(from handle: FileHandle, stream index: Int) {
-        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
-        let count = Darwin.read(handle.fileDescriptor, &buffer, buffer.count)
-        if count > 0 {
-            lock.withLock {
-                let room = request.outputLimit - output[index].count
-                if room > 0 {
-                    output[index].append(contentsOf: buffer[..<min(count, room)])
+        withUnsafeTemporaryAllocation(of: UInt8.self, capacity: 16 * 1024) { buffer in
+            guard let base = buffer.baseAddress else { return }
+            let count = Darwin.read(handle.fileDescriptor, base, buffer.count)
+            if count > 0 {
+                state.withLock { state in
+                    let room = request.outputLimit - state.output[index].count
+                    if room > 0 {
+                        let toCopy = min(count, room)
+                        state.output[index].append(base, count: toCopy)
+                    }
                 }
+            } else if count == 0 || (errno != EINTR && errno != EAGAIN) {
+                closeStream(index)
             }
-        } else if count == 0 || (errno != EINTR && errno != EAGAIN) {
-            closeStream(index)
         }
     }
 
@@ -213,9 +338,9 @@ private final class Execution: @unchecked Sendable {
     }
 
     private func closeStream(_ index: Int) {
-        let wasOpen = lock.withLock {
-            let wasOpen = streamIsOpen[index]
-            streamIsOpen[index] = false
+        let wasOpen = state.withLock { state -> Bool in
+            let wasOpen = state.streamIsOpen[index]
+            state.streamIsOpen[index] = false
             return wasOpen
         }
         guard wasOpen else { return }

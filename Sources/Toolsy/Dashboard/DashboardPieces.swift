@@ -71,12 +71,12 @@ struct Sparkline: View {
     var body: some View {
         let capacity = capacity ?? Self.capacity(size)
         SeriesChart(series: series.map { ChartSeries($0.label, tint: $0.tint, values: $0.values.suffix(capacity)) },
-                    style: style, min: min, max: max, capacity: capacity, height: 16, showsReadout: false)
+                    style: style, min: min, max: max, capacity: capacity, height: 16, showsReadout: false, isDecorative: true)
     }
 }
 
 /// A caption-sized "label value" pair for detail views.
-struct DetailFact: View {
+struct DetailFact: View, Equatable {
     let label: String
     let value: String
 
@@ -93,7 +93,8 @@ struct DetailFact: View {
     }
 }
 
-/// The slim line naming the Mac, its system, uptime and thermal state.
+/// The slim line naming the Mac, its system, uptime and thermal state. Static hardware text is separated
+/// from the dynamic thermal and uptime badges so changes to one never re-evaluate the others.
 struct DeviceLine: View {
     @Environment(SystemMonitor.self) private var monitor
 
@@ -106,21 +107,14 @@ struct DeviceLine: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer(minLength: 8)
-                StatusLabel(thermalText, level: thermalLevel)
-                    .help(String(localized: "Thermal state"))
+                ThermalStatusBadge()
             }
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(verbatim: "\(device.chip) · \(device.system)")
                     .lineLimit(1)
                     .truncationMode(.tail)
                 Spacer(minLength: 8)
-                if let uptime = monitor.uptime {
-                    Label(Format.duration(uptime), systemImage: "clock")
-                        .labelStyle(CompactLabelStyle())
-                        .help(String(localized: "Uptime"))
-                        .accessibilityLabel(String(localized: "Uptime"))
-                        .accessibilityValue(Format.duration(uptime))
-                }
+                UptimeBadge()
             }
             .font(.caption.monospacedDigit())
             .foregroundStyle(.secondary)
@@ -128,6 +122,15 @@ struct DeviceLine: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 2)
         .accessibilityElement(children: .combine)
+    }
+}
+
+private struct ThermalStatusBadge: View {
+    @Environment(SystemMonitor.self) private var monitor
+
+    var body: some View {
+        StatusLabel(thermalText, level: thermalLevel)
+            .help(String(localized: "Thermal state"))
     }
 
     private var thermalText: String {
@@ -146,6 +149,21 @@ struct DeviceLine: View {
         case .serious: .warn
         case .critical: .error
         @unknown default: .off
+        }
+    }
+}
+
+private struct UptimeBadge: View {
+    @Environment(SystemMonitor.self) private var monitor
+
+    var body: some View {
+        if let uptime = monitor.uptime {
+            let text = Format.duration(uptime)
+            Label(text, systemImage: "clock")
+                .labelStyle(CompactLabelStyle())
+                .help(String(localized: "Uptime"))
+                .accessibilityLabel(String(localized: "Uptime"))
+                .accessibilityValue(text)
         }
     }
 }

@@ -12,9 +12,27 @@ func printError(_ message: String) {
 
 /// Pretty-printed with sorted keys, so the output is stable from run to run.
 func printJSON(_ value: some Encodable) throws {
-    let encoder = JSONEncoder()
-    encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-    print(String(decoding: try encoder.encode(value), as: UTF8.self))
+    print(try value.encodeJSON(pretty: true))
+}
+
+/// Determines the default `<id>.toolsymod` output path from `mod.json` without reading or validating the
+/// whole folder twice before `ModPackage.pack`.
+private func defaultArchiveURL(for folder: URL) throws -> URL {
+    var isDirectory: ObjCBool = false
+    guard FileManager.default.fileExists(atPath: folder.path(percentEncoded: false), isDirectory: &isDirectory),
+          isDirectory.boolValue else {
+        throw EngineError("\(folder.lastPathComponent) is not a folder")
+    }
+    let manifestURL = folder.appending(path: ModManifest.fileName)
+    guard let data = try? Data(contentsOf: manifestURL) else {
+        throw ModPayloadError("\(ModManifest.fileName) is missing")
+    }
+    struct ManifestID: Decodable { let id: String }
+    if let decoded = try? JSONValue.decode(ManifestID.self, from: data), ModManifest.isValidID(decoded.id) {
+        return absolute("\(decoded.id).\(ToolsyPaths.modFileExtension)")
+    }
+    let manifest = try ModManifest.load(from: data)
+    return absolute("\(manifest.id).\(ToolsyPaths.modFileExtension)")
 }
 
 /// Runs the command named by the first argument and returns the exit status.
@@ -47,7 +65,7 @@ func perform(_ arguments: [String]) async throws -> Int32 {
         let archive = if let output = arguments.value("-o") {
             absolute(output)
         } else {
-            absolute("\(try await ModPackage.validate(folder).id).toolsymod")
+            try defaultArchiveURL(for: folder)
         }
         let key = try arguments.value("--sign").map { try ModSigningKey.load(from: absolute($0)) }
         let manifest = try await ModPackage.pack(folder, to: archive, signingKey: key)

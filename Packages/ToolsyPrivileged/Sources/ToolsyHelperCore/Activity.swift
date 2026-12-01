@@ -19,6 +19,7 @@ final class Activity: Sendable {
         var closed = false
         /// Bumped on every change, so a pending idle check knows whether anything happened meanwhile.
         var generation = 0
+        var idleWorkItem: DispatchWorkItem?
 
         var isIdle: Bool { connections.isEmpty && operations == 0 && !closed }
     }
@@ -36,6 +37,8 @@ final class Activity: Sendable {
 
     func openConnection() -> ConnectionID {
         state.withLock { state in
+            state.idleWorkItem?.cancel()
+            state.idleWorkItem = nil
             state.generation += 1
             state.nextConnection += 1
             state.connections.insert(state.nextConnection)
@@ -55,16 +58,27 @@ final class Activity: Sendable {
 
     /// Starts `work` as an operation. Returns false, without running it, once the helper is shutting down.
     func perform(_ work: @escaping @Sendable () async -> Void) -> Bool {
+        perform(work, then: { _ in })
+    }
+
+    /// Starts `work` as an operation and invokes `completion` after the operation is no longer counted as running.
+    func perform<Value: Sendable>(
+        _ work: @escaping @Sendable () async -> Value,
+        then completion: @escaping @Sendable (Value) -> Void
+    ) -> Bool {
         let accepted = state.withLock { state in
             guard !state.closed else { return false }
+            state.idleWorkItem?.cancel()
+            state.idleWorkItem = nil
             state.generation += 1
             state.operations += 1
             return true
         }
         if accepted {
             Task {
-                await work()
+                let value = await work()
                 finish()
+                completion(value)
             }
         }
         return accepted
@@ -85,6 +99,8 @@ final class Activity: Sendable {
         state.withLock { state in
             guard !state.closed else { return .alreadyClosed }
             guard state.operations == 0 else { return .busy }
+            state.idleWorkItem?.cancel()
+            state.idleWorkItem = nil
             state.closed = true
             state.generation += 1
             return .closed
@@ -101,11 +117,20 @@ final class Activity: Sendable {
     }
 
     private func scheduleIdleCheck(generation: Int) {
-        DispatchQueue.global().asyncAfter(deadline: .now() + idleInterval) { [self] in
-            // Called under the lock so that no connection can register between the check and the exit.
-            state.withLock { state in
-                if state.generation == generation && state.isIdle { onIdle() }
+        state.withLock { state in
+            guard state.generation == generation && state.isIdle else { return }
+            state.idleWorkItem?.cancel()
+            let item = DispatchWorkItem { [self] in
+                let shouldExit = self.state.withLock { state -> Bool in
+                    guard state.generation == generation && state.isIdle else { return false }
+                    state.idleWorkItem = nil
+                    state.closed = true
+                    return true
+                }
+                if shouldExit { onIdle() }
             }
+            state.idleWorkItem = item
+            DispatchQueue.global().asyncAfter(deadline: .now() + idleInterval, execute: item)
         }
     }
 }

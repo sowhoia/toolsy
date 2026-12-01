@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Why a command runs.
@@ -35,7 +36,7 @@ public struct CommandInput: Codable, Sendable, Equatable {
     }
 
     /// A language as commands are told it: lowercase, and nothing at all unless it is a well-formed code.
-    static func languageTag(_ language: String) -> String? {
+    public static func languageTag(_ language: String) -> String? {
         language.wholeMatch(of: /[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*/) != nil ? language.lowercased() : nil
     }
 }
@@ -101,17 +102,37 @@ public enum CommandEnvironment {
         dataDirectory: URL,
         input: CommandInput,
         privileged: Bool,
-        inheriting inherited: [String: String] = ProcessInfo.processInfo.environment
+        inheriting inherited: [String: String]? = nil
     ) -> [String: String] {
-        var variables: [String: String]
+        var scalars: [(key: String, value: JSONValue)] = []
+        scalars.reserveCapacity(input.state.count)
+        for (key, value) in input.state where value.isScalar {
+            scalars.append((key, value))
+        }
+        scalars.sort { $0.key < $1.key }
+
+        var variables: [String: String] = [:]
+        variables.reserveCapacity(16 + scalars.count)
         if privileged {
             // Built by the helper, so the temporary folder is root's own, which no other user can write to.
-            variables = ["HOME": "/var/root", "USER": "root", "LOGNAME": "root", "PATH": systemPath,
-                         "TMPDIR": NSTemporaryDirectory(), "SHELL": "/bin/sh"]
+            variables["HOME"] = "/var/root"
+            variables["USER"] = "root"
+            variables["LOGNAME"] = "root"
+            variables["PATH"] = systemPath
+            variables["TMPDIR"] = NSTemporaryDirectory()
+            variables["SHELL"] = "/bin/sh"
         } else {
-            variables = ["PATH": userPath]
-            for name in inheritedVariables {
-                variables[name] = inherited[name]
+            variables["PATH"] = userPath
+            if let inherited {
+                for name in inheritedVariables {
+                    variables[name] = inherited[name]
+                }
+            } else {
+                for name in inheritedVariables {
+                    if let value = getenv(name) {
+                        variables[name] = String(cString: value)
+                    }
+                }
             }
         }
         variables["LANG"] = locale
@@ -127,14 +148,14 @@ public enum CommandEnvironment {
         variables["TOOLSY_LOCALE"] = input.locale.flatMap(CommandInput.languageTag)
         // In key order, so which values fit does not change from run to run.
         var exported = 0
-        for (key, value) in input.state.sorted(by: { $0.key < $1.key }) where value.isScalar {
-            let name = "TOOLSY_STATE_\(key)"
+        for (key, value) in scalars {
             let text = value.text
-            // `name=text` and the terminating NUL, as the kernel counts them.
-            let size = name.utf8.count + text.utf8.count + 2
-            guard text.utf8.count <= maxStateVariableBytes, exported + size <= maxStateVariablesBytes else { continue }
+            let textBytes = text.utf8.count
+            // `TOOLSY_STATE_<key>=<text>` and the terminating NUL, as the kernel counts them.
+            let size = 13 + key.utf8.count + textBytes + 2
+            guard textBytes <= maxStateVariableBytes, exported + size <= maxStateVariablesBytes else { continue }
             exported += size
-            variables[name] = text
+            variables["TOOLSY_STATE_\(key)"] = text
         }
         return variables
     }

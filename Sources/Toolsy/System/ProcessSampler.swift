@@ -52,11 +52,32 @@ nonisolated struct ProcessGroupReading: Sendable, Equatable {
     /// 100 = one core busy all the time since the previous sample.
     var cpu: Double
     var pids: [pid_t]
+
+    mutating func add(footprint: UInt64?, cpu: Double, pid: pid_t) {
+        if let footprint {
+            memory = (memory ?? 0) + footprint
+        }
+        self.cpu += cpu
+        pids.append(pid)
+    }
 }
 
 /// Groups processes into what a person thinks of as one app. Pure, so the rules can be tested on
 /// made-up processes.
 nonisolated enum ProcessGrouping {
+    /// Pure-Swift last path component without `NSString` bridging.
+    static func executableName(of path: String) -> String {
+        var trimmed = Substring(path)
+        while trimmed.count > 1, trimmed.last == "/" {
+            trimmed = trimmed.dropLast()
+        }
+        if let slash = trimmed.lastIndex(of: "/") {
+            let name = trimmed[trimmed.index(after: slash)...]
+            return name.isEmpty ? String(trimmed) : String(name)
+        }
+        return String(trimmed)
+    }
+
     /// `/Applications/Foo.app/Contents/Frameworks/Foo Helper.app/Contents/MacOS/Foo Helper` → `/Applications/Foo.app`.
     static func outermostBundle(of path: String) -> String? {
         guard path.hasPrefix("/") else { return nil }
@@ -93,21 +114,20 @@ nonisolated enum ProcessGrouping {
     /// `previous` holds each process's CPU time at `elapsed` mach time units ago; processes missing
     /// from it started since then, so all their CPU time falls into the interval.
     static func groups(_ processes: [ProcessReading], previous: [ProcessKey: UInt64], elapsed: UInt64) -> [ProcessGroupReading] {
-        let byKey = Dictionary(processes.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+        let hasResponsible = processes.contains { $0.identity.responsible != nil }
+        let byKey: [ProcessKey: ProcessReading] = hasResponsible
+            ? Dictionary(processes.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+            : [:]
         var groups: [ProcessGroupReading.Kind: ProcessGroupReading] = [:]
+        groups.reserveCapacity(processes.count)
         for process in processes {
-            let kind = kind(of: process, among: byKey)
+            let kind = hasResponsible ? kind(of: process, among: byKey) : ownKind(of: process)
             let before = previous[process.key] ?? 0
             let used = process.cpuTime > before ? process.cpuTime - before : 0
             // CPU time and the interval are both in mach time units, so the timebase cancels out.
             let cpu = elapsed > 0 ? Double(used) / Double(elapsed) * 100 : 0
-            var group = groups[kind] ?? ProcessGroupReading(kind: kind, memory: nil, cpu: 0, pids: [])
-            if let footprint = process.footprint {
-                group.memory = (group.memory ?? 0) + footprint
-            }
-            group.cpu += cpu
-            group.pids.append(process.key.pid)
-            groups[kind] = group
+            groups[kind, default: ProcessGroupReading(kind: kind, memory: nil, cpu: 0, pids: [])]
+                .add(footprint: process.footprint, cpu: cpu, pid: process.key.pid)
         }
         return Array(groups.values)
     }
@@ -117,10 +137,14 @@ nonisolated enum ProcessGrouping {
     /// one that started before it and was not listed then (it changed user, or listing raced its start) must not
     /// count its whole life, and counts from now on. `previousTime` is in the unit of the processes' start.
     static func baseline(of processes: [ProcessReading], previous: [ProcessKey: UInt64], previousTime: UInt64) -> [ProcessKey: UInt64] {
-        previous.merging(
-            processes.filter { $0.key.start < previousTime && previous[$0.key] == nil }.map { ($0.key, $0.cpuTime) },
-            uniquingKeysWith: { first, _ in first }
-        )
+        guard processes.contains(where: { $0.key.start < previousTime && previous[$0.key] == nil }) else {
+            return previous
+        }
+        var merged = previous
+        for process in processes where process.key.start < previousTime && merged[process.key] == nil {
+            merged[process.key] = process.cpuTime
+        }
+        return merged
     }
 }
 
@@ -135,28 +159,132 @@ nonisolated enum PSOutput {
 
     /// Lines that do not read as one are skipped.
     static func lines(_ text: String) -> [Line] {
-        text.split(separator: "\n").compactMap { line in
-            let fields = line.split(separator: " ")
-            guard fields.count == 2, let pid = pid_t(fields[0]), let time = centiseconds(fields[1]) else { return nil }
-            return Line(pid: pid, centiseconds: time)
+        var text = text
+        return text.withUTF8 { buffer in
+            var result: [Line] = []
+            forEachRow(in: buffer) { pid, timeSlice in
+                guard let time = centiseconds(timeSlice) else { return }
+                result.append(Line(pid: pid, centiseconds: time))
+            }
+            return result
+        }
+    }
+
+    /// Streams each valid two-column `pid time` row directly over raw UTF-8 bytes without allocating substrings.
+    /// The caller can filter on `pid` before parsing `timeSlice` with `centiseconds(_:)`.
+    static func forEachRow(
+        in buffer: UnsafeBufferPointer<UInt8>,
+        _ body: (pid_t, Slice<UnsafeBufferPointer<UInt8>>) -> Void
+    ) {
+        let count = buffer.count
+        var index = 0
+        while index < count {
+            var lineEnd = index
+            while lineEnd < count && buffer[lineEnd] != 0x0A { // '\n'
+                lineEnd += 1
+            }
+            defer { index = lineEnd + 1 }
+
+            var pos = index
+            while pos < lineEnd && buffer[pos] == 0x20 { pos += 1 } // ' '
+            if pos == lineEnd { continue }
+
+            let pidStart = pos
+            while pos < lineEnd && buffer[pos] != 0x20 { pos += 1 }
+            guard let pid = parsePID(buffer[pidStart..<pos]) else { continue }
+
+            while pos < lineEnd && buffer[pos] == 0x20 { pos += 1 }
+            if pos == lineEnd { continue }
+
+            let timeStart = pos
+            while pos < lineEnd && buffer[pos] != 0x20 { pos += 1 }
+            let timeEnd = pos
+
+            while pos < lineEnd && buffer[pos] == 0x20 { pos += 1 }
+            // Reject rows with extra columns.
+            guard pos == lineEnd else { continue }
+
+            body(pid, buffer[timeStart..<timeEnd])
         }
     }
 
     /// `[[days-]hours:]minutes:seconds.hundredths`, minutes going past 59 without hours: "0:15.34", "125:03.07".
     static func centiseconds(_ field: Substring) -> UInt64? {
-        var clock = field
-        var days: UInt64 = 0
-        if let dash = field.firstIndex(of: "-") {
-            guard let count = UInt64(field[..<dash]) else { return nil }
-            days = count
-            clock = field[field.index(after: dash)...]
+        var copy = field
+        return copy.withUTF8 { buffer in
+            centiseconds(buffer[buffer.startIndex..<buffer.endIndex])
         }
-        let units = clock.split(separator: ":", omittingEmptySubsequences: false)
-        let seconds = units.last?.split(separator: ".", omittingEmptySubsequences: false) ?? []
-        guard (2...3).contains(units.count), seconds.count == 2, seconds[1].count == 2,
-              let hours = units.count == 3 ? UInt64(units[0]) : 0, let minutes = UInt64(units[units.count - 2]),
-              let wholeSeconds = UInt64(seconds[0]), let hundredths = UInt64(seconds[1]) else { return nil }
-        return (((days * 24 + hours) * 60 + minutes) * 60 + wholeSeconds) * 100 + hundredths
+    }
+
+    static func centiseconds(_ bytes: Slice<UnsafeBufferPointer<UInt8>>) -> UInt64? {
+        let start = bytes.startIndex
+        let end = bytes.endIndex
+        guard start < end else { return nil }
+
+        var clockStart = start
+        var days: UInt64 = 0
+        if let dash = findByte(0x2D, in: bytes, from: start, to: end) { // '-'
+            guard let count = parseUInt64(bytes[start..<dash]) else { return nil }
+            days = count
+            clockStart = dash + 1
+        }
+
+        guard let firstColon = findByte(0x3A, in: bytes, from: clockStart, to: end) else { return nil } // ':'
+        let hours: UInt64
+        let minutes: UInt64
+        let secStart: Int
+        if let secondColon = findByte(0x3A, in: bytes, from: firstColon + 1, to: end) {
+            // Reject more than two colons.
+            guard findByte(0x3A, in: bytes, from: secondColon + 1, to: end) == nil,
+                  let h = parseUInt64(bytes[clockStart..<firstColon]),
+                  let m = parseUInt64(bytes[(firstColon + 1)..<secondColon]) else { return nil }
+            hours = h
+            minutes = m
+            secStart = secondColon + 1
+        } else {
+            guard let m = parseUInt64(bytes[clockStart..<firstColon]) else { return nil }
+            hours = 0
+            minutes = m
+            secStart = firstColon + 1
+        }
+
+        guard let dot = findByte(0x2E, in: bytes, from: secStart, to: end), // '.'
+              end - (dot + 1) == 2,
+              let wholeSeconds = parseUInt64(bytes[secStart..<dot]),
+              let hundredths = parseUInt64(bytes[(dot + 1)..<end]) else { return nil }
+
+        let totalCentiseconds =
+            (((UInt128(days) * 24 + UInt128(hours)) * 60 + UInt128(minutes)) * 60 + UInt128(wholeSeconds)) * 100
+            + UInt128(hundredths)
+        guard totalCentiseconds <= UInt128(UInt64.max) else { return nil }
+        return UInt64(totalCentiseconds)
+    }
+
+    private static func findByte(_ target: UInt8, in bytes: Slice<UnsafeBufferPointer<UInt8>>, from start: Int, to end: Int) -> Int? {
+        var i = start
+        while i < end {
+            if bytes[i] == target { return i }
+            i += 1
+        }
+        return nil
+    }
+
+    private static func parseUInt64(_ slice: Slice<UnsafeBufferPointer<UInt8>>) -> UInt64? {
+        guard !slice.isEmpty else { return nil }
+        var value: UInt64 = 0
+        for byte in slice {
+            guard byte >= 0x30 && byte <= 0x39 else { return nil }
+            let (shifted, overflow1) = value.multipliedReportingOverflow(by: 10)
+            let (next, overflow2) = shifted.addingReportingOverflow(UInt64(byte - 0x30))
+            if overflow1 || overflow2 { return nil }
+            value = next
+        }
+        return value
+    }
+
+    private static func parsePID(_ slice: Slice<UnsafeBufferPointer<UInt8>>) -> pid_t? {
+        guard let value = parseUInt64(slice), value <= UInt64(pid_t.max) else { return nil }
+        return pid_t(value)
     }
 }
 
@@ -171,6 +299,10 @@ actor ProcessSampler {
     /// When the previous sample listed other users' processes, and their CPU times then.
     private var previousOtherUsers: (time: UInt64, wallTime: UInt64, cpu: [ProcessKey: UInt64])?
     private var isFailureReported = false
+    /// Actor-owned reusable syscall buffers (grow only on overflow / ENOMEM).
+    private var pidBuffer: [pid_t] = []
+    private var kinfoBuffer: [kinfo_proc] = []
+    private var pathBuffer = [CChar](repeating: 0, count: Int(4 * MAXPATHLEN))
 
     private static let logger = Logger(subsystem: ToolsyPaths.bundleIdentifier, category: "processes")
 
@@ -192,14 +324,16 @@ actor ProcessSampler {
             previousTime = now
         }
         guard let previousTime else { return nil }
+        let ownElapsed = now > previousTime ? now - previousTime : 0
         var groups = ProcessGrouping.groups(
             processes, previous: ProcessGrouping.baseline(of: processes, previous: previousCPU, previousTime: previousTime),
-            elapsed: now - previousTime
+            elapsed: ownElapsed
         )
         if let listing, let previousOthers {
+            let otherElapsed = listing.time > previousOthers.time ? listing.time - previousOthers.time : 0
             groups += ProcessGrouping.groups(
                 others, previous: ProcessGrouping.baseline(of: others, previous: previousOthers.cpu, previousTime: previousOthers.wallTime),
-                elapsed: listing.time - previousOthers.time
+                elapsed: otherElapsed
             )
         }
         return groups
@@ -211,16 +345,19 @@ actor ProcessSampler {
 
     /// The user's processes, and the processes of other users from `listing` with what is known of them.
     private func readProcesses(otherUsers listing: [ListedProcess]) -> (own: [ProcessReading], others: [ProcessReading]) {
+        let pidCount = userPIDCount()
         var readings: [ProcessReading] = []
+        readings.reserveCapacity(pidCount)
         var newKeys: Set<ProcessKey> = []
-        for pid in Self.userPIDs() {
-            guard let usage = Self.usage(of: pid) else { continue }  // exited meanwhile
+        for index in 0..<pidCount {
+            let pid = pidBuffer[index]
+            guard pid > 0, let usage = Self.usage(of: pid) else { continue }  // exited meanwhile
             let key = ProcessKey(pid: pid, start: usage.ri_proc_start_abstime)
             let identity: ProcessIdentity
             if let known = identities[key] {
                 identity = known
             } else {
-                guard let executable = Self.executable(of: pid) else { continue }
+                guard let executable = executable(of: pid) else { continue }
                 identity = ProcessIdentity(executable: executable, bundle: ProcessGrouping.outermostBundle(of: executable))
                 newKeys.insert(key)
             }
@@ -229,20 +366,24 @@ actor ProcessSampler {
         }
         // Responsibility is resolved once the start times of this sample are known, so that a reused
         // pid cannot be mistaken for the process that was responsible.
-        let startByPID = Dictionary(readings.map { ($0.key.pid, $0.key.start) }, uniquingKeysWith: { first, _ in first })
+        let startByPID: [pid_t: UInt64] = newKeys.isEmpty
+            ? [:]
+            : Dictionary(readings.map { ($0.key.pid, $0.key.start) }, uniquingKeysWith: { first, _ in first })
         var fresh: [ProcessKey: ProcessIdentity] = [:]
+        fresh.reserveCapacity(readings.count + listing.count)
         for index in readings.indices {
             let key = readings[index].key
-            if newKeys.contains(key), ProcessGrouping.isXPCService(readings[index].identity.executable),
+            if !newKeys.isEmpty, newKeys.contains(key), ProcessGrouping.isXPCService(readings[index].identity.executable),
                let responsiblePID = Self.responsiblePID(for: key.pid), let start = startByPID[responsiblePID] {
                 readings[index].identity.responsible = ProcessKey(pid: responsiblePID, start: start)
             }
             fresh[key] = readings[index].identity
         }
         var others: [ProcessReading] = []
+        others.reserveCapacity(listing.count)
         for process in listing {
             let identity = identities[process.key]
-                ?? ProcessIdentity(executable: Self.executable(of: process.key.pid) ?? process.name, isOfAnotherUser: true)
+                ?? ProcessIdentity(executable: executable(of: process.key.pid) ?? process.name, isOfAnotherUser: true)
             fresh[process.key] = identity
             others.append(ProcessReading(key: process.key, identity: identity, footprint: nil, cpuTime: process.cpuTime))
         }
@@ -286,11 +427,10 @@ actor ProcessSampler {
             if !result.succeeded {
                 failure = result.timedOut ? "ps timed out"
                     : "ps exited with status \(result.exitCode): \(String(decoding: result.stderr, as: UTF8.self))"
-            } else if let table = Self.kernelProcesses() {
+            } else if let count = kernelProcessCount() {
                 isFailureReported = false
-                let output = String(decoding: result.stdout, as: UTF8.self)
                 return OtherUsersListing(time: time, wallTime: Self.microseconds(now),
-                                         processes: Self.otherUsersProcesses(in: output, table: table))
+                                         processes: otherUsersProcesses(in: result.stdout, kernelCount: count))
             } else {
                 failure = "the kernel's table of processes cannot be read"
             }
@@ -306,34 +446,64 @@ actor ProcessSampler {
         return nil
     }
 
-    /// The processes of other users among those `ps` printed. `table` is read after `ps` ran, so it knows every
+    /// The processes of other users among those `ps` printed. `kinfoBuffer` is read after `ps` ran, so it knows every
     /// process `ps` listed that still runs.
-    private static func otherUsersProcesses(in output: String, table: [kinfo_proc]) -> [ListedProcess] {
+    private func otherUsersProcesses(in stdout: Data, kernelCount: Int) -> [ListedProcess] {
         let user = getuid(), app = getpid()
-        let kernel = Dictionary(table.map { ($0.kp_proc.p_pid, $0) }, uniquingKeysWith: { first, _ in first })
-        return PSOutput.lines(output).compactMap { line in
-            guard let info = kernel[line.pid], info.kp_eproc.e_ucred.cr_uid != user else { return nil }
-            let name = withUnsafeBytes(of: info.kp_proc.p_comm) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
-            // `ps` lists itself, as a process of root.
-            guard info.kp_eproc.e_ppid != app || name != "ps" else { return nil }
-            return ListedProcess(key: ProcessKey(pid: line.pid, start: microseconds(info.kp_proc.p_un.__p_starttime)),
-                                 name: name, cpuTime: machTime(centiseconds: line.centiseconds))
+        var kernelIndex: [pid_t: Int] = [:]
+        kernelIndex.reserveCapacity(kernelCount / 2)
+        for index in 0..<kernelCount {
+            let info = kinfoBuffer[index]
+            if info.kp_eproc.e_ucred.cr_uid != user {
+                let pid = info.kp_proc.p_pid
+                if kernelIndex[pid] == nil {
+                    kernelIndex[pid] = index
+                }
+            }
         }
+        var listed: [ListedProcess] = []
+        listed.reserveCapacity(kernelIndex.count)
+        stdout.withUnsafeBytes { raw in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            PSOutput.forEachRow(in: bytes) { pid, timeSlice in
+                guard let index = kernelIndex[pid] else { return }
+                guard let centiseconds = PSOutput.centiseconds(timeSlice) else { return }
+                let info = kinfoBuffer[index]
+                let name = withUnsafeBytes(of: info.kp_proc.p_comm) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+                // `ps` lists itself, as a process of root.
+                guard info.kp_eproc.e_ppid != app || name != "ps" else { return }
+                listed.append(ListedProcess(
+                    key: ProcessKey(pid: pid, start: Self.microseconds(info.kp_proc.p_un.__p_starttime)),
+                    name: name,
+                    cpuTime: Self.machTime(centiseconds: centiseconds)
+                ))
+            }
+        }
+        return listed
     }
 
     /// The kernel's table of every process, which unlike libproc tells anyone who started each one, when, and as
-    /// which user. One call for all: asked one by one, the processes of other users cost ten times as much.
-    private static func kernelProcesses() -> [kinfo_proc]? {
+    /// which user. Reuses `kinfoBuffer` so steady-state reads take one syscall and no heap allocation.
+    private func kernelProcessCount() -> Int? {
         var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_ALL]
-        // Asked for the size first, with room for processes started between the calls; again if that was not enough.
-        for _ in 0..<3 {
+        if kinfoBuffer.isEmpty {
             var size = 0
             guard sysctl(&mib, u_int(mib.count), nil, &size, nil, 0) == 0 else { return nil }
-            var table = [kinfo_proc](repeating: kinfo_proc(), count: size / MemoryLayout<kinfo_proc>.size + 16)
-            size = table.count * MemoryLayout<kinfo_proc>.size
-            let result = table.withUnsafeMutableBytes { sysctl(&mib, u_int(mib.count), $0.baseAddress, &size, nil, 0) }
-            if result == 0 { return Array(table.prefix(size / MemoryLayout<kinfo_proc>.size)) }
+            kinfoBuffer = [kinfo_proc](repeating: kinfo_proc(), count: size / MemoryLayout<kinfo_proc>.size + 32)
+        }
+        for _ in 0..<3 {
+            var size = kinfoBuffer.count * MemoryLayout<kinfo_proc>.size
+            let result = kinfoBuffer.withUnsafeMutableBytes {
+                sysctl(&mib, u_int(mib.count), $0.baseAddress, &size, nil, 0)
+            }
+            if result == 0 {
+                return size / MemoryLayout<kinfo_proc>.size
+            }
             guard errno == ENOMEM else { return nil }
+            var needed = 0
+            guard sysctl(&mib, u_int(mib.count), nil, &needed, nil, 0) == 0 else { return nil }
+            let target = max(needed / MemoryLayout<kinfo_proc>.size + 32, kinfoBuffer.count * 2)
+            kinfoBuffer = [kinfo_proc](repeating: kinfo_proc(), count: target)
         }
         return nil
     }
@@ -350,20 +520,34 @@ actor ProcessSampler {
 
     /// Hundredths of a second in mach absolute time units, the unit of the user's processes' CPU time.
     private static func machTime(centiseconds: UInt64) -> UInt64 {
-        centiseconds * 10_000_000 * UInt64(timebase.denom) / UInt64(timebase.numer)
+        let scaled = UInt128(centiseconds) * 10_000_000 * UInt128(timebase.denom)
+        let ticks = scaled / UInt128(timebase.numer)
+        return ticks > UInt128(UInt64.max) ? UInt64.max : UInt64(ticks)
     }
 
     // MARK: libproc
 
-    private static func userPIDs() -> [pid_t] {
+    private func userPIDCount() -> Int {
         let uid = getuid()
-        // Asked for the size first, with room for processes started between the two calls.
-        let needed = proc_listpids(UInt32(PROC_UID_ONLY), uid, nil, 0)
-        guard needed > 0 else { return [] }
-        var pids = [pid_t](repeating: 0, count: Int(needed) / MemoryLayout<pid_t>.size + 64)
-        let bytes = pids.withUnsafeMutableBytes { proc_listpids(UInt32(PROC_UID_ONLY), uid, $0.baseAddress, Int32($0.count)) }
-        guard bytes > 0 else { return [] }
-        return pids.prefix(Int(bytes) / MemoryLayout<pid_t>.size).filter { $0 > 0 }
+        if pidBuffer.isEmpty {
+            // Asked for the size once, with room for processes started since.
+            let needed = proc_listpids(UInt32(PROC_UID_ONLY), uid, nil, 0)
+            guard needed > 0 else { return 0 }
+            pidBuffer = [pid_t](repeating: 0, count: Int(needed) / MemoryLayout<pid_t>.size + 64)
+        }
+        for _ in 0..<3 {
+            let capacityBytes = Int32(pidBuffer.count * MemoryLayout<pid_t>.size)
+            let bytes = pidBuffer.withUnsafeMutableBytes {
+                proc_listpids(UInt32(PROC_UID_ONLY), uid, $0.baseAddress, capacityBytes)
+            }
+            guard bytes > 0 else { return 0 }
+            let count = Int(bytes) / MemoryLayout<pid_t>.size
+            if count < pidBuffer.count {
+                return count
+            }
+            pidBuffer = [pid_t](repeating: 0, count: pidBuffer.count * 2)
+        }
+        return pidBuffer.count
     }
 
     /// The key of a running process of this user; nil when there is none with this pid.
@@ -381,13 +565,20 @@ actor ProcessSampler {
         return result == 0 ? info : nil
     }
 
-    private static func executable(of pid: pid_t) -> String? {
-        var buffer = [CChar](repeating: 0, count: Int(4 * MAXPATHLEN))  // PROC_PIDPATHINFO_MAXSIZE
-        if proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 || proc_name(pid, &buffer, UInt32(buffer.count)) > 0 {
-            let text = String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
-            if !text.isEmpty { return text }
+    private func executable(of pid: pid_t) -> String? {
+        let length = pathBuffer.withUnsafeMutableBytes { raw -> Int32 in
+            guard let base = raw.baseAddress else { return 0 }
+            let maxBytes = UInt32(raw.count)
+            let pathLength = proc_pidpath(pid, base, maxBytes)
+            if pathLength > 0 { return pathLength }
+            return proc_name(pid, base, maxBytes)
         }
-        return nil
+        guard length > 0 else { return nil }
+        pathBuffer[min(Int(length), pathBuffer.count - 1)] = 0
+        return pathBuffer.withUnsafeBytes { raw in
+            let text = String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
+            return text.isEmpty ? nil : text
+        }
     }
 
     private typealias ResponsibilityFunction = @convention(c) (pid_t) -> pid_t

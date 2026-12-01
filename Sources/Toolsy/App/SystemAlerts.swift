@@ -268,14 +268,18 @@ final class ThermalSource: AlertSource {
 /// `IOPSNotificationCreateRunLoopSource`, which fires when a power source changes: its charge, or the Mac moving
 /// between the adapter and the battery.
 final class BatterySource: AlertSource {
-    private let reader = BatteryReader()
-    private var runLoopSource: CFRunLoopSource?
+    nonisolated(unsafe) private var runLoopSource: CFRunLoopSource?
     private var changed: ((AlertCondition) -> Void)?
 
+    deinit {
+        if let runLoopSource { CFRunLoopSourceInvalidate(runLoopSource) }
+    }
+
     func start(_ changed: @escaping (AlertCondition) -> Void) {
+        stop()
         self.changed = changed
-        // Unretained: the run loop source is invalidated in `stop`, and run loop callbacks are synchronous on the
-        // main thread, so none can arrive after it.
+        // Unretained: the run loop source is invalidated in `stop` and `deinit`, and run loop callbacks are
+        // synchronous on the main thread, so none can arrive after invalidation.
         guard let source = IOPSNotificationCreateRunLoopSource({ context in
             let source = Unmanaged<BatterySource>.fromOpaque(context!).takeUnretainedValue()  // the context passed below
             MainActor.assumeIsolated { source.report() }
@@ -289,8 +293,8 @@ final class BatterySource: AlertSource {
     }
 
     private func report() {
-        guard let battery = reader.read() else { return }
-        changed?(.battery(percent: battery.percent, onBattery: !battery.isOnAC))
+        guard let power = BatteryReader.readPowerSource() else { return }
+        changed?(.battery(percent: power.percent, onBattery: !power.isOnAC))
     }
 
     func stop() {

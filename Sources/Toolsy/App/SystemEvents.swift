@@ -26,6 +26,7 @@ final class SystemEventMonitor {
     private let makeSource: @MainActor (ModSystemEvent) -> (any SystemEventSource)?
     private let networkSettle: Duration
     private var isRunning = false
+    private var generation: UInt64 = 0
     private(set) var sources: [ModSystemEvent: any SystemEventSource] = [:]
     /// The last condition each source reported, to post only real changes.
     private var conditions: [ModSystemEvent: String] = [:]
@@ -52,15 +53,21 @@ final class SystemEventMonitor {
 
     func stop() {
         isRunning = false
+        generation &+= 1
         observe([])
     }
 
     /// Observes what `observed` asks for now, and again when it changes.
     private func follow() {
         guard isRunning else { return }
+        generation &+= 1
+        let gen = generation
         let wanted = withObservationTracking(observed) { [weak self] in
             // Called before the change is made; read the new set once it is.
-            Task { @MainActor in self?.follow() }
+            Task { @MainActor in
+                guard let self, self.generation == gen else { return }
+                self.follow()
+            }
         }
         observe(wanted)
     }
@@ -146,11 +153,14 @@ final class NetworkSource: SystemEventSource {
     private var changed: ((String?) -> Void)?
 
     func start(_ changed: @escaping (String?) -> Void) -> String? {
+        stop()
         self.changed = changed
-        // The store keeps the source alive (`passRetained`, released with the store), so a callback already on
-        // its way when `stop` releases the store still finds it.
-        var context = SCDynamicStoreContext(version: 0, info: Unmanaged.passRetained(self).toOpaque(), retain: nil,
-                                            release: releaseNetworkSource, copyDescription: nil)
+        // The store retains `self` through `retainNetworkSource` and releases it on dealloc, so a callback
+        // already on its way when `stop` releases the store still finds it, and a failed `SCDynamicStoreCreate`
+        // never leaks `self`.
+        var context = SCDynamicStoreContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(),
+                                            retain: retainNetworkSource, release: releaseNetworkSource,
+                                            copyDescription: nil)
         guard let store = SCDynamicStoreCreate(nil, "Toolsy" as CFString, { _, _, info in
             // Delivered on the main queue (SCDynamicStoreSetDispatchQueue below).
             let source = Unmanaged<NetworkSource>.fromOpaque(info!).takeUnretainedValue()  // the info set above
@@ -209,8 +219,13 @@ final class NetworkSource: SystemEventSource {
     }
 }
 
-/// Releases the store's reference to its `NetworkSource`. Not a closure: one written in this file would be
-/// isolated to the main actor, and the store is deallocated on a queue of its own.
+/// Retains and releases the store's reference to its `NetworkSource`. Not closures: ones written in this file
+/// would be isolated to the main actor, and the store may be released on a queue of its own.
+nonisolated private func retainNetworkSource(_ info: UnsafeRawPointer) -> UnsafeRawPointer {
+    _ = Unmanaged<NetworkSource>.fromOpaque(info).retain()
+    return info
+}
+
 nonisolated private func releaseNetworkSource(_ info: UnsafeRawPointer) {
     Unmanaged<NetworkSource>.fromOpaque(info).release()
 }
@@ -219,10 +234,15 @@ nonisolated private func releaseNetworkSource(_ info: UnsafeRawPointer) {
 /// (battery, UPS) power, and the providing source as the condition. Unlike `IOPSNotificationCreateRunLoopSource`
 /// it does not fire for every change of the charge.
 final class PowerSource: SystemEventSource {
-    private var runLoopSource: CFRunLoopSource?
+    nonisolated(unsafe) private var runLoopSource: CFRunLoopSource?
     private var changed: ((String?) -> Void)?
 
+    deinit {
+        if let runLoopSource { CFRunLoopSourceInvalidate(runLoopSource) }
+    }
+
     func start(_ changed: @escaping (String?) -> Void) -> String? {
+        stop()
         self.changed = changed
         // Unretained: the run loop source is invalidated in `stop`, and run loop callbacks are synchronous on the
         // main thread, so none can arrive after it.

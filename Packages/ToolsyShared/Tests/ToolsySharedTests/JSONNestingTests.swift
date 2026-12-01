@@ -12,6 +12,42 @@ import Testing
         #expect(JSONValue.nesting(of: Data(#"["\"[[[", "\\", "{"]"#.utf8)) == 1)
         #expect(JSONValue.nesting(of: Data("42".utf8)) == 0)
         #expect(JSONValue.nesting(of: nested(1000)) == JSONValue.maxNesting + 1, "stops counting past the limit")
+        // Unbalanced closing brackets must not drive depth negative to hide deep nesting afterwards.
+        let disguised = Data((String(repeating: "]", count: 100) + String(repeating: "[", count: JSONValue.maxNesting + 1)).utf8)
+        #expect(JSONValue.nesting(of: disguised) == JSONValue.maxNesting + 1)
+    }
+
+    @Test func decodesNativeJSONValuesAccurately() throws {
+        let sample = #"""
+        {
+            "null": null,
+            "bools": [true, false],
+            "nums": [0, -0, 42, -1234567890123, 3.14159, -1e-5, 2.5E+10],
+            "str": "hello \"world\" \\ \/ \b\f\n\r\t \u0041 \uD83D\uDE00",
+            "empty": {"arr": [], "obj": {}, "s": ""}
+        }
+        """#
+        let data = Data(sample.utf8)
+        let native = try JSONValue.decode(JSONValue.self, from: data)
+        let foundation = try JSONDecoder().decode(JSONValue.self, from: data)
+        #expect(native == foundation)
+        #expect(native.objectValue?["str"] == .string("hello \"world\" \\ / \u{08}\u{0C}\n\r\t A 😀"))
+        let dup = try JSONValue.decode(JSONValue.self, from: Data(#"{"dup": 1, "dup": 2}"#.utf8))
+        #expect(dup == ["dup": 2])
+
+        for invalid in [
+            "", " ", "tru", "fals", "nul", "01", "-01", "+1", "1.", ".5", "1e", "1e+",
+            "[1,]", #"{"a": 1,}"#, #"{"a" 1}"#, #""unterminated"#, "\"bad\nctrl\"",
+            #""\x20""#, #""\uD800""#, #""\uDC00""#, #""\uD800\u0041""#, "1 2", "{]",
+        ] {
+            #expect(throws: DecodingError.self, "\(invalid.debugDescription)") {
+                _ = try JSONValue.decode(JSONValue.self, from: Data(invalid.utf8))
+            }
+        }
+        // Invalid UTF-8 inside a string is rejected.
+        #expect(throws: DecodingError.self) {
+            _ = try JSONValue.decode(JSONValue.self, from: Data([0x22, 0xFF, 0xFE, 0x22]))
+        }
     }
 
     @Test func decodesUpToTheLimitAndRefusesDeeper() throws {

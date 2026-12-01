@@ -1,12 +1,12 @@
 import Foundation
 import IOKit
 
-enum CoreKind: Equatable {
+nonisolated enum CoreKind: Equatable, Sendable {
     case performance, efficiency
 }
 
 /// Facts about the Mac that do not change while the app runs.
-struct DeviceInfo {
+nonisolated struct DeviceInfo: Equatable, Sendable {
     /// Marketing name such as "MacBook Air (13-inch, M4, 2025)", or the model identifier.
     var model: String
     var chip: String
@@ -23,7 +23,16 @@ struct DeviceInfo {
         return kinds.first { model.contains($0.0) }?.1 ?? "desktopcomputer"
     }
 
+    private static let cached: DeviceInfo = load()
+    nonisolated(unsafe) private static let productNameKey: CFString = "product-name" as CFString
+    nonisolated(unsafe) private static let clusterTypeKey: CFString = "cluster-type" as CFString
+    nonisolated(unsafe) private static let logicalCPUIdKey: CFString = "logical-cpu-id" as CFString
+
     static func current() -> DeviceInfo {
+        cached
+    }
+
+    private static func load() -> DeviceInfo {
         let identifier = Sysctl.string("hw.model") ?? "Mac"
         let version = ProcessInfo.processInfo.operatingSystemVersion
         var system = "macOS \(version.majorVersion).\(version.minorVersion)"
@@ -33,7 +42,7 @@ struct DeviceInfo {
             Date(timeIntervalSince1970: TimeInterval($0.tv_sec) + TimeInterval($0.tv_usec) / 1_000_000)
         }
         return DeviceInfo(
-            model: deviceTreeString("IODeviceTree:/product", key: "product-name") ?? identifier,
+            model: deviceTreeString("IODeviceTree:/product", key: productNameKey) ?? identifier,
             chip: Sysctl.string("machdep.cpu.brand_string") ?? identifier,
             system: system,
             bootTime: bootTime,
@@ -41,18 +50,11 @@ struct DeviceInfo {
         )
     }
 
-    private static func deviceTreeString(_ path: String, key: String) -> String? {
+    private static func deviceTreeString(_ path: String, key: CFString) -> String? {
         let entry = IORegistryEntryFromPath(kIOMainPortDefault, path)
         guard entry != 0 else { return nil }
         defer { IOObjectRelease(entry) }
-        return string(entry, key)
-    }
-
-    private static func string(_ entry: io_registry_entry_t, _ key: String) -> String? {
-        guard let data = IORegistryEntryCreateCFProperty(entry, key as CFString, kCFAllocatorDefault, 0)?
-            .takeRetainedValue() as? Data else { return nil }
-        let text = String(decoding: data.prefix { $0 != 0 }, as: UTF8.self)
-        return text.isEmpty ? nil : text
+        return IOKitHelpers.dataStringProperty(entry, key)
     }
 
     /// Apple silicon device trees list every CPU under `/cpus` with its cluster type.
@@ -66,10 +68,9 @@ struct DeviceInfo {
         var kinds: [Int: CoreKind] = [:]
         while case let cpu = IOIteratorNext(iterator), cpu != 0 {
             defer { IOObjectRelease(cpu) }
-            guard let cluster = string(cpu, "cluster-type"),
-                  let id = IORegistryEntryCreateCFProperty(cpu, "logical-cpu-id" as CFString, kCFAllocatorDefault, 0)?
-                      .takeRetainedValue() as? NSNumber else { continue }
-            kinds[id.intValue] = cluster == "E" ? .efficiency : .performance
+            guard let cluster = IOKitHelpers.dataStringProperty(cpu, clusterTypeKey),
+                  let id = IOKitHelpers.int64Property(cpu, logicalCPUIdKey) else { continue }
+            kinds[Int(id)] = cluster == "E" ? .efficiency : .performance
         }
         let count = ProcessInfo.processInfo.processorCount
         let ordered = (0..<count).compactMap { kinds[$0] }

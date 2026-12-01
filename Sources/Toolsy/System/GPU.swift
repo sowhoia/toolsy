@@ -1,7 +1,7 @@
 import Foundation
 import IOKit
 
-struct GPUReading: Equatable {
+nonisolated struct GPUReading: Equatable, Sendable {
     /// Share of time the GPU was busy, 0...1.
     var utilization: Double
     /// The renderer and tiler stages of an Apple GPU, 0...1, where the driver reports them.
@@ -14,12 +14,17 @@ struct GPUReading: Equatable {
 /// Reads GPU utilisation from the statistics the graphics driver publishes in the I/O Registry
 /// (`IOAccelerator` → `PerformanceStatistics`), the numbers Activity Monitor's GPU history shows.
 /// The driver keeps them current itself, so a read is one registry lookup and no baseline is needed.
-final class GPUReader {
+nonisolated final class GPUReader {
     private let service: io_service_t
     /// The GPU's name, such as "Apple M4".
     let model: String?
 
-    private static let utilizationKey = "Device Utilization %"
+    nonisolated(unsafe) private static let performanceStatisticsKey: CFString = "PerformanceStatistics" as CFString
+    nonisolated(unsafe) private static let modelKey: CFString = "model" as CFString
+    nonisolated(unsafe) private static let utilizationKey: CFString = "Device Utilization %" as CFString
+    nonisolated(unsafe) private static let rendererKey: CFString = "Renderer Utilization %" as CFString
+    nonisolated(unsafe) private static let tilerKey: CFString = "Tiler Utilization %" as CFString
+    nonisolated(unsafe) private static let memoryInUseKey: CFString = "In use system memory" as CFString
 
     /// Nil on a Mac whose graphics driver does not report its utilisation.
     init?() {
@@ -30,7 +35,9 @@ final class GPUReader {
         defer { IOObjectRelease(iterator) }
         var found: io_service_t = 0
         while case let entry = IOIteratorNext(iterator), entry != 0 {
-            if found == 0, Self.statistics(of: entry)?[Self.utilizationKey] != nil {
+            if found == 0,
+               let stats = IOKitHelpers.dictionaryProperty(entry, Self.performanceStatisticsKey),
+               IOKitHelpers.cfValue(in: stats, key: Self.utilizationKey) != nil {
                 found = entry
             } else {
                 IOObjectRelease(entry)
@@ -38,8 +45,7 @@ final class GPUReader {
         }
         guard found != 0 else { return nil }
         service = found
-        model = IORegistryEntryCreateCFProperty(found, "model" as CFString, kCFAllocatorDefault, 0)?
-            .takeRetainedValue() as? String
+        model = IOKitHelpers.stringProperty(found, Self.modelKey)
     }
 
     deinit {
@@ -47,21 +53,16 @@ final class GPUReader {
     }
 
     func read() -> GPUReading? {
-        guard let statistics = Self.statistics(of: service),
-              let utilization = statistics[Self.utilizationKey] as? NSNumber else { return nil }
-        func fraction(_ key: String) -> Double? {
-            (statistics[key] as? NSNumber).map { min(max($0.doubleValue / 100, 0), 1) }
+        guard let statistics = IOKitHelpers.dictionaryProperty(service, Self.performanceStatisticsKey),
+              let utilization = IOKitHelpers.double(in: statistics, key: Self.utilizationKey) else { return nil }
+        func fraction(_ key: CFString) -> Double? {
+            IOKitHelpers.double(in: statistics, key: key).map { min(max($0 / 100, 0), 1) }
         }
         return GPUReading(
-            utilization: min(max(utilization.doubleValue / 100, 0), 1),
-            renderer: fraction("Renderer Utilization %"),
-            tiler: fraction("Tiler Utilization %"),
-            memoryInUse: (statistics["In use system memory"] as? NSNumber)?.int64Value
+            utilization: min(max(utilization / 100, 0), 1),
+            renderer: fraction(Self.rendererKey),
+            tiler: fraction(Self.tilerKey),
+            memoryInUse: IOKitHelpers.int64(in: statistics, key: Self.memoryInUseKey)
         )
-    }
-
-    private static func statistics(of entry: io_registry_entry_t) -> [String: Any]? {
-        IORegistryEntryCreateCFProperty(entry, "PerformanceStatistics" as CFString, kCFAllocatorDefault, 0)?
-            .takeRetainedValue() as? [String: Any]
     }
 }

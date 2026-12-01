@@ -47,7 +47,19 @@ public enum CommandOutput: Sendable, Equatable {
         } catch DecodingError.dataCorrupted(let context) {
             // The decoder's own sentence is generic; the parser's says where the problem is.
             let underlying = (context.underlyingError as? NSError)?.userInfo[NSDebugDescriptionErrorKey] as? String
-            self = .notJSON(reason: underlying ?? context.debugDescription)
+            if let underlying {
+                self = .notJSON(reason: underlying)
+            } else if context.debugDescription == "The given data was not valid JSON." {
+                var detail: String?
+                do {
+                    _ = try JSONSerialization.jsonObject(with: output, options: .fragmentsAllowed)
+                } catch {
+                    detail = (error as NSError).userInfo[NSDebugDescriptionErrorKey] as? String
+                }
+                self = .notJSON(reason: detail ?? context.debugDescription)
+            } else {
+                self = .notJSON(reason: context.debugDescription)
+            }
         } catch {
             self = .notJSON(reason: error.localizedDescription)
         }
@@ -68,7 +80,11 @@ extension CommandResult {
     /// The `error` Toolsy shows when this run failed (MOD_FORMAT.md, "Output"): the `error` string of a JSON
     /// object on standard output, else the last non-empty line of standard error, else a generic message.
     public func failureMessage(command name: String, timeout: Double) -> String {
-        let reported = CommandOutput(stdout).patch?[ReservedStateKey.error]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
+        failureMessage(command: name, timeout: timeout, reportedPatch: CommandOutput(stdout).patch)
+    }
+
+    func failureMessage(command name: String, timeout: Double, reportedPatch: ModState?) -> String {
+        let reported = reportedPatch?[ReservedStateKey.error]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
         return reported ?? lastNonEmptyLine(stderr) ?? "\"\(name)\" failed: \(failureDetail(timeout: timeout))."
     }
 

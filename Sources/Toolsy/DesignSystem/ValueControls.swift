@@ -1,5 +1,11 @@
 import SwiftUI
 
+private enum NumberFormat {
+    static let numberStyles: [FloatingPointFormatStyle<Double>] = (0...4).map {
+        .number.precision(.fractionLength($0))
+    }
+}
+
 /// Formats a control's number: as many decimals as the step needs (none for whole steps), in
 /// the user's locale, followed by the unit as the manifest wrote it (`"%"`, `" ms"`).
 func formatNumber(_ value: Double, step: Double? = nil, unit: String? = nil) -> String {
@@ -15,7 +21,7 @@ func formatNumber(_ value: Double, step: Double? = nil, unit: String? = nil) -> 
     } else {
         decimals = 0
     }
-    return value.formatted(.number.precision(.fractionLength(decimals))) + (unit ?? "")
+    return value.formatted(NumberFormat.numberStyles[decimals]) + (unit ?? "")
 }
 
 /// The iOS 26 slider: a thin track filled with the tint and a capsule thumb that lifts into a lens of
@@ -267,20 +273,27 @@ private struct StepButton: View {
 }
 
 private struct StepButtonStyle: ButtonStyle {
-    @State private var isHovered = false
-    @Environment(\.isEnabled) private var isEnabled
-
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .foregroundStyle(isEnabled ? .primary : .tertiary)
-            .background {
-                Capsule().fill(Color.primary.opacity(configuration.isPressed ? 0.18 : isHovered && isEnabled ? 0.09 : 0))
-            }
-            .contentShape(.capsule)
-            .contentShape(.focusEffect, .capsule)
-            .scaleEffect(configuration.isPressed ? 0.92 : 1)
-            .animation(Motion.snappy, value: configuration.isPressed)
-            .animation(Motion.fade, value: isHovered)
-            .onHover { isHovered = $0 }
+        StepButtonBody(configuration: configuration)
+    }
+
+    private struct StepButtonBody: View {
+        let configuration: Configuration
+        @State private var isHovered = false
+        @Environment(\.isEnabled) private var isEnabled
+
+        var body: some View {
+            configuration.label
+                .foregroundStyle(isEnabled ? .primary : .tertiary)
+                .background {
+                    Capsule().fill(Color.primary.opacity(configuration.isPressed ? 0.18 : isHovered && isEnabled ? 0.09 : 0))
+                }
+                .contentShape(.capsule)
+                .contentShape(.focusEffect, .capsule)
+                .scaleEffect(configuration.isPressed ? 0.92 : 1)
+                .animation(Motion.snappy, value: configuration.isPressed)
+                .animation(Motion.fade, value: isHovered)
+                .onHover { isHovered = $0 }
+        }
     }
 }

@@ -356,6 +356,10 @@ private func shell(_ command: String) throws -> (status: Int32, stderr: String) 
     @Test func aDifferentBinaryNeedsAnUpdate() async throws {
         let directory = try TemporaryDirectory()
         #expect(try await client(installed: "v1", bundled: "v2", plist: true, in: directory).status() == .needsUpdate)
+        // Same size across multiple 64 KB chunks, differing only in the final byte.
+        let largeDir = try TemporaryDirectory()
+        let prefix = String(repeating: "a", count: 150_000)
+        #expect(try await client(installed: prefix + "1", bundled: prefix + "2", plist: true, in: largeDir).status() == .needsUpdate)
     }
 
     @Test func aMatchingBinaryThatAnswersIsReady() async throws {

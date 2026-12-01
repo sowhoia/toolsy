@@ -27,16 +27,18 @@ final class LoginItem {
 
     init(canChange: Bool) {
         self.canChange = canChange
-        refresh()
     }
 
     func refresh() {
-        state = switch service.status {
+        let newState: State = switch service.status {
         case .enabled: .on
         case .requiresApproval: .needsApproval
         case .notFound: .unavailable
         case .notRegistered: .off
         @unknown default: .off
+        }
+        if newState != state {
+            state = newState
         }
     }
 

@@ -23,7 +23,7 @@ enum CodeIdentity {
         guard unique.count == 20 else {
             throw failure("unexpected code directory hash length \(unique.count)")
         }
-        return unique.map { String(format: "%02x", $0) }.joined()
+        return Hex.encode(unique)
     }
 
     private static func check(_ status: OSStatus, _ function: String) throws {

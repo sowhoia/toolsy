@@ -27,16 +27,7 @@ struct RunCommand {
         let positionals = try arguments.positionals(2...2, "a mod folder and the name of one of its commands")
         folder = absolute(positionals[0])
         name = positionals[1]
-        let state = try arguments.json("--state") ?? [:]
-        guard let stateChanges = state.objectValue else { throw fail("--state must be a JSON object") }
-        self.stateChanges = stateChanges
-        for (key, value) in stateChanges {
-            guard ModManifest.isValidKey(key) else { throw fail("--state: \"\(key)\" is not a valid state key") }
-            guard key != ReservedStateKey.notify else { throw fail("--state: notify is never part of the state") }
-            guard key != ReservedStateKey.enabled || value.boolValue != nil || value == .null else {
-                throw fail("--state: enabled must be true or false")
-            }
-        }
+        stateChanges = try arguments.stateOption(strictHostKeys: true)
         key = arguments.value("--key")
         value = try arguments.json("--value")
         if let key, !ModManifest.isValidKey(key) {
@@ -93,7 +84,7 @@ struct RunCommand {
         }
 
         var input = CommandInput(event: event ?? (isService ? .service : .command), command: name, key: key, value: value,
-                                 state: startingState(of: manifest),
+                                 state: manifest.startingState(applying: stateChanges),
                                  locale: locale ?? manifest.shownLanguage(for: Locale.preferredLanguages))
         var notes: [String] = []
         if command.privileged {
@@ -140,16 +131,6 @@ struct RunCommand {
             print(report.text)
         }
         return report.ok ? 0 : 1
-    }
-
-    /// The settings with their defaults and the switch off, as a mod starts, with `--state` merged over it.
-    func startingState(of manifest: ModManifest) -> ModState {
-        var state = manifest.settings
-        state[ReservedStateKey.enabled] = false
-        for (key, value) in stateChanges {
-            state[key] = value == .null ? JSONValue?.none : value
-        }
-        return state
     }
 
     /// Whether a control the user edits writes `key`: those store their value before their command runs.

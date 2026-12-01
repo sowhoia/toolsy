@@ -12,13 +12,7 @@ struct PreviewCommand {
 
     init(_ arguments: Arguments) throws(UsageError) {
         package = absolute(try arguments.positionals(1...1, "a mod folder")[0])
-        guard let changes = (try arguments.json("--state") ?? [:]).objectValue else {
-            throw UsageError(message: "--state must be a JSON object", command: "preview")
-        }
-        if let key = changes.keys.sorted().first(where: { !ModManifest.isValidKey($0) }) {
-            throw UsageError(message: "--state: \"\(key)\" is not a valid state key", command: "preview")
-        }
-        stateChanges = changes
+        stateChanges = try arguments.stateOption()
         language = arguments.value("--language")
     }
 
@@ -31,11 +25,7 @@ struct PreviewCommand {
             }
             manifest = manifest.localized(for: [language])
         }
-        var state = manifest.settings
-        state[ReservedStateKey.enabled] = false
-        for (key, value) in stateChanges {
-            state[key] = value == .null ? JSONValue?.none : value
-        }
+        let state = manifest.startingState(applying: stateChanges)
         print(Outline(manifest: manifest, state: state, language: language).text)
         return 0
     }

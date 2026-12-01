@@ -33,4 +33,19 @@ struct DiagnosticsTests {
         #expect(report.hasSuffix("\nDashboard: cpu, memory, mod:keep-awake/awake\n"))
         #expect(!report.contains("someone"))
     }
+
+    @Test func homeRedactionRespectsPathBoundaries() {
+        var boundaryFacts = facts
+        boundaryFacts.loadProblems = [
+            .init(folder: "peer", message: #"/Users/alice/Mods/peer/mod.json: cannot read /Users/al: Permission denied. Failed "/Users/al", (/Users/al), /Users/al/Library and /Users/al."#),
+        ]
+        let report = Diagnostics.report(boundaryFacts, home: "/Users/al/")
+        #expect(report.contains("/Users/alice/Mods/peer/mod.json"), "must not turn /Users/alice into ~ice")
+        #expect(!report.contains("~ice"))
+        #expect(report.contains("cannot read ~: Permission denied"))
+        #expect(report.contains(#""~""#))
+        #expect(report.contains("(~)"))
+        #expect(report.contains("~/Library"))
+        #expect(report.contains("and ~.\n"))
+    }
 }

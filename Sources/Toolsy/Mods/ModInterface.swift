@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import ToolsyEngine
 import ToolsyShared
 
@@ -40,10 +41,28 @@ enum ModInterface {
         picker.optionsFrom.map { ModControl.Picker.Option.options(from: state[$0]) } ?? picker.options
     }
 
-    /// The `format` of a gauge or chart, which then formats its readouts instead of the number and `unit`.
-    static func valueFormat(_ chain: String?) -> ModValueFormat? {
-        // Checked at install and load like templates, so a chain in a loaded manifest always parses.
-        chain.flatMap { try? ModValueFormat($0) }
+    /// The `format` of a gauge or chart, cached on `mod`, which then formats its readouts instead of
+    /// the number and `unit`.
+    static func valueFormat(_ chain: String?, of mod: Mod) -> ModValueFormat? {
+        chain.flatMap(mod.valueFormat)
+    }
+
+    // MARK: Widgets
+
+    /// A mod widget's displayed title: its rendered `title` when non-empty, otherwise the mod's name as the user
+    /// has it.
+    static func widgetTitle(_ widget: ModWidget, of mod: Mod, appearance: ModAppearance) -> String {
+        widget.title.map(mod.render).flatMap { $0.isEmpty ? nil : $0 } ?? appearance.name
+    }
+
+    /// A mod widget's SF Symbol: its `icon`, otherwise the mod's symbol as the user has it.
+    static func widgetSymbol(_ widget: ModWidget, of mod: Mod, appearance: ModAppearance) -> String {
+        widget.icon ?? appearance.symbol
+    }
+
+    /// A mod widget's tint: its rendered `tint` when valid, otherwise the mod's colour as the user has it.
+    static func widgetTint(_ widget: ModWidget, of mod: Mod, appearance: ModAppearance) -> Color {
+        Tint.resolve(widget.tint.map(mod.render)) ?? appearance.tint
     }
 
     // MARK: Page layout
@@ -86,12 +105,50 @@ enum ModInterface {
 
     // MARK: Charts
 
+    /// Default colours for additional chart series (index 1+), cycling safely for any series count.
+    static let chartPalette: [Color] = [.blue, .orange, .green, .pink, .purple, .teal]
+
+    /// The colour of series `index`: its explicit tint, `primaryTint` for the first series, or a colour
+    /// from `chartPalette`.
+    static func chartSeriesTint(_ series: ModControl.Chart.Series, at index: Int, primaryTint: Color) -> Color {
+        if let explicit = Tint.resolve(series.tint) { return explicit }
+        guard index > 0, !chartPalette.isEmpty else { return primaryTint }
+        return chartPalette[(index - 1) % chartPalette.count]
+    }
+
+    /// Resolves a chart's series to `ChartSeries` values with their tints and histories from `mod`.
+    static func chartSeries(_ series: [ModControl.Chart.Series], mod: Mod, primaryTint: Color) -> [ChartSeries] {
+        series.enumerated().map { index, item in
+            ChartSeries(
+                item.label,
+                tint: chartSeriesTint(item, at: index, primaryTint: primaryTint),
+                values: mod.history(of: item.bind)
+            )
+        }
+    }
+
+    /// How many samples span a chart's width. Series bound to arrays plot the whole array, so their
+    /// length sets the width; series recorded from numbers keep `defaultPoints`.
+    static func chartCapacity(series: [ModControl.Chart.Series], defaultPoints: Int, state: ModState) -> Int {
+        guard !series.isEmpty else { return defaultPoints }
+        var maxLength = 0
+        for item in series {
+            guard let array = state[item.bind]?.arrayValue else { return defaultPoints }
+            maxLength = max(maxLength, array.count)
+        }
+        return max(2, maxLength)
+    }
+
     /// How many samples span the chart's width. Series bound to arrays plot the whole array, so their
     /// length sets the width; series recorded from numbers keep the manifest's `points`.
     static func chartCapacity(_ chart: ModControl.Chart, state: ModState) -> Int {
-        let arrays = chart.series.compactMap { state[$0.bind]?.arrayValue }
-        guard arrays.count == chart.series.count else { return chart.points }
-        return max(2, arrays.map(\.count).max() ?? 0)
+        chartCapacity(series: chart.series, defaultPoints: chart.points, state: state)
+    }
+
+    /// How many samples span a widget sparkline's width: array-bound series plot the whole array,
+    /// while recorded series show their newest `points`, capped to what fits the tile.
+    static func chartCapacity(_ chart: ModWidget.Chart, tileCapacity: Int, state: ModState) -> Int {
+        chartCapacity(series: chart.series, defaultPoints: min(chart.points, tileCapacity), state: state)
     }
 
     // MARK: Recent runs

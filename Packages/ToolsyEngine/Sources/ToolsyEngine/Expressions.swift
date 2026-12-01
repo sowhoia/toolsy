@@ -113,72 +113,170 @@ extension ModExpression {
         case word(String)
         case number(Double)
         case string(String)
-        case symbol(String)
+        case or
+        case and
+        case not
+        case leftParen
+        case rightParen
+        case comparison(Comparison)
+        case arithmetic(Arithmetic)
 
         var description: String {
             switch self {
             case .word(let word): "\"\(word)\""
             case .number(let number): "\"\(JSONValue.number(number).text)\""
             case .string(let text): "'\(text)'"
-            case .symbol(let symbol): "\"\(symbol)\""
+            case .or: "\"||\""
+            case .and: "\"&&\""
+            case .not: "\"!\""
+            case .leftParen: "\"(\""
+            case .rightParen: "\")\""
+            case .comparison(let comparison): "\"\(comparison.rawValue)\""
+            case .arithmetic(let arithmetic): "\"\(arithmetic.rawValue)\""
             }
         }
 
         /// Whether a `-` after this token subtracts rather than starting a negative number.
         var endsOperand: Bool {
             switch self {
-            // `contains` is an operator: what follows it is a value, a negative number included.
-            case .word(let word): word != "contains"
-            case .number, .string: true
-            case .symbol(let symbol): symbol == ")"
+            case .word, .number, .string, .rightParen: true
+            case .or, .and, .not, .leftParen, .comparison, .arithmetic: false
             }
         }
     }
 
     static func tokens(of source: String) throws(SyntaxError) -> [Token] {
         var tokens: [Token] = []
-        let characters = Array(source)
-        var index = 0
-        func isWordStart(_ character: Character) -> Bool { character == "_" || (character.isASCII && character.isLetter) }
-        func isWordPart(_ character: Character) -> Bool { isWordStart(character) || (character.isASCII && character.isNumber) }
-        func isDigit(_ index: Int) -> Bool { index < characters.count && characters[index].isASCII && characters[index].isNumber }
+        let utf8 = source.utf8
+        tokens.reserveCapacity(min(utf8.count / 2 + 1, 16))
+        var index = utf8.startIndex
+        let end = utf8.endIndex
 
-        while index < characters.count {
-            let character = characters[index]
-            if character.isWhitespace {
-                index += 1
-            } else if isWordStart(character) {
+        @inline(__always) func isWordStart(_ byte: UInt8) -> Bool {
+            (byte >= 0x41 && byte <= 0x5A) || (byte >= 0x61 && byte <= 0x7A) || byte == 0x5F
+        }
+        @inline(__always) func isDigit(_ byte: UInt8) -> Bool {
+            byte >= 0x30 && byte <= 0x39
+        }
+        @inline(__always) func isWordPart(_ byte: UInt8) -> Bool {
+            isWordStart(byte) || isDigit(byte)
+        }
+        @inline(__always) func isASCIIWhitespace(_ byte: UInt8) -> Bool {
+            byte == 0x20 || (byte >= 0x09 && byte <= 0x0D)
+        }
+
+        while index < end {
+            let byte = utf8[index]
+            if byte >= 0x80 {
+                let character = source[index]
+                if character.isWhitespace {
+                    index = source.index(after: index)
+                    continue
+                }
+                throw SyntaxError("unexpected \"\(character)\"")
+            }
+            if isASCIIWhitespace(byte) {
+                utf8.formIndex(after: &index)
+            } else if isWordStart(byte) {
                 let start = index
                 // A path continues through dots: `disk.free`, `rows.0.title`.
-                while index < characters.count, isWordPart(characters[index]) || characters[index] == "." { index += 1 }
-                tokens.append(.word(String(characters[start..<index])))
-            } else if isDigit(index) || (character == "-" && isDigit(index + 1) && !(tokens.last?.endsOperand ?? false)) {
-                let start = index
-                index += 1
-                while isDigit(index) { index += 1 }
-                if index < characters.count, characters[index] == ".", isDigit(index + 1) {
-                    index += 1
-                    while isDigit(index) { index += 1 }
+                utf8.formIndex(after: &index)
+                while index < end {
+                    let next = utf8[index]
+                    if isWordPart(next) || next == 0x2E {
+                        utf8.formIndex(after: &index)
+                    } else {
+                        break
+                    }
                 }
-                let text = String(characters[start..<index])
-                guard let number = Double(text) else { throw SyntaxError("\"\(text)\" is not a number") }
-                tokens.append(.number(number))
-            } else if character == "'" || character == "\"" {
-                guard let end = characters[(index + 1)...].firstIndex(of: character) else {
-                    throw SyntaxError("a string is not closed with \(character)")
-                }
-                tokens.append(.string(String(characters[(index + 1)..<end])))
-                index = end + 1
-            } else {
-                let pair = index + 1 < characters.count ? String(characters[index...(index + 1)]) : ""
-                if ["||", "&&", "==", "!=", "<=", ">="].contains(pair) {
-                    tokens.append(.symbol(pair))
-                    index += 2
-                } else if "!<>()+-*/%".contains(character) {
-                    tokens.append(.symbol(String(character)))
-                    index += 1
+                let slice = source[start..<index]
+                if slice == "contains" {
+                    tokens.append(.comparison(.contains))
                 } else {
-                    throw SyntaxError("unexpected \"\(character)\"")
+                    tokens.append(.word(String(slice)))
+                }
+            } else if isDigit(byte) || (byte == 0x2D && {
+                let next = utf8.index(after: index)
+                return next < end && isDigit(utf8[next]) && !(tokens.last?.endsOperand ?? false)
+            }()) {
+                let start = index
+                utf8.formIndex(after: &index)
+                while index < end, isDigit(utf8[index]) {
+                    utf8.formIndex(after: &index)
+                }
+                if index < end, utf8[index] == 0x2E {
+                    let afterDot = utf8.index(after: index)
+                    if afterDot < end, isDigit(utf8[afterDot]) {
+                        index = utf8.index(after: afterDot)
+                        while index < end, isDigit(utf8[index]) {
+                            utf8.formIndex(after: &index)
+                        }
+                    }
+                }
+                let slice = source[start..<index]
+                guard let number = Double(slice) else { throw SyntaxError("\"\(slice)\" is not a number") }
+                tokens.append(.number(number))
+            } else if byte == 0x27 || byte == 0x22 {
+                let contentStart = utf8.index(after: index)
+                guard let close = utf8[contentStart..<end].firstIndex(of: byte) else {
+                    throw SyntaxError("a string is not closed with \(Character(UnicodeScalar(byte)))")
+                }
+                tokens.append(.string(String(source[contentStart..<close])))
+                index = utf8.index(after: close)
+            } else {
+                let nextIndex = utf8.index(after: index)
+                let nextByte: UInt8? = nextIndex < end ? utf8[nextIndex] : nil
+                switch (byte, nextByte) {
+                case (0x7C, 0x7C?):
+                    tokens.append(.or)
+                    index = utf8.index(after: nextIndex)
+                case (0x26, 0x26?):
+                    tokens.append(.and)
+                    index = utf8.index(after: nextIndex)
+                case (0x3D, 0x3D?):
+                    tokens.append(.comparison(.equal))
+                    index = utf8.index(after: nextIndex)
+                case (0x21, 0x3D?):
+                    tokens.append(.comparison(.notEqual))
+                    index = utf8.index(after: nextIndex)
+                case (0x3C, 0x3D?):
+                    tokens.append(.comparison(.lessOrEqual))
+                    index = utf8.index(after: nextIndex)
+                case (0x3E, 0x3D?):
+                    tokens.append(.comparison(.greaterOrEqual))
+                    index = utf8.index(after: nextIndex)
+                case (0x21, _):
+                    tokens.append(.not)
+                    index = nextIndex
+                case (0x3C, _):
+                    tokens.append(.comparison(.less))
+                    index = nextIndex
+                case (0x3E, _):
+                    tokens.append(.comparison(.greater))
+                    index = nextIndex
+                case (0x28, _):
+                    tokens.append(.leftParen)
+                    index = nextIndex
+                case (0x29, _):
+                    tokens.append(.rightParen)
+                    index = nextIndex
+                case (0x2B, _):
+                    tokens.append(.arithmetic(.add))
+                    index = nextIndex
+                case (0x2D, _):
+                    tokens.append(.arithmetic(.subtract))
+                    index = nextIndex
+                case (0x2A, _):
+                    tokens.append(.arithmetic(.multiply))
+                    index = nextIndex
+                case (0x2F, _):
+                    tokens.append(.arithmetic(.divide))
+                    index = nextIndex
+                case (0x25, _):
+                    tokens.append(.arithmetic(.remainder))
+                    index = nextIndex
+                default:
+                    throw SyntaxError("unexpected \"\(source[index])\"")
                 }
             }
         }
@@ -199,26 +297,26 @@ extension ModExpression {
             position < tokens.count ? tokens[position] : nil
         }
 
-        private mutating func take(_ symbol: String) -> Bool {
-            guard peek == .symbol(symbol) else { return false }
+        private mutating func take(_ token: Token) -> Bool {
+            guard peek == token else { return false }
             position += 1
             return true
         }
 
         mutating func parseOr() throws(SyntaxError) -> Node {
             var node = try parseAnd()
-            while take("||") { node = .or(node, try parseAnd()) }
+            while take(.or) { node = .or(node, try parseAnd()) }
             return node
         }
 
         private mutating func parseAnd() throws(SyntaxError) -> Node {
             var node = try parseNot()
-            while take("&&") { node = .and(node, try parseNot()) }
+            while take(.and) { node = .and(node, try parseNot()) }
             return node
         }
 
         private mutating func parseNot() throws(SyntaxError) -> Node {
-            guard take("!") else { return try parseComparison() }
+            guard take(.not) else { return try parseComparison() }
             return .not(try nested { (parser: inout Parser) throws(SyntaxError) in try parser.parseNot() })
         }
 
@@ -233,26 +331,18 @@ extension ModExpression {
 
         private mutating func parseComparison() throws(SyntaxError) -> Node {
             let left = try parseSum()
-            guard let comparison = comparisonAhead else { return left }
+            guard case .comparison(let comparison)? = peek else { return left }
             position += 1
             let right = try parseSum()
-            if comparisonAhead != nil {
+            if case .comparison? = peek {
                 throw SyntaxError("only one comparison is allowed without parentheses")
             }
             return .compare(left, comparison, right)
         }
 
-        private var comparisonAhead: Comparison? {
-            switch peek {
-            case .symbol(let symbol)?: Comparison(rawValue: symbol)
-            case .word("contains")?: .contains
-            default: nil
-            }
-        }
-
         private mutating func parseSum() throws(SyntaxError) -> Node {
             var node = try parseProduct()
-            while let operation = arithmeticAhead(.add, .subtract) {
+            while case .arithmetic(let operation)? = peek, operation == .add || operation == .subtract {
                 position += 1
                 node = .arithmetic(node, operation, try parseProduct())
             }
@@ -261,16 +351,12 @@ extension ModExpression {
 
         private mutating func parseProduct() throws(SyntaxError) -> Node {
             var node = try parseOperand()
-            while let operation = arithmeticAhead(.multiply, .divide, .remainder) {
+            while case .arithmetic(let operation)? = peek,
+                  operation == .multiply || operation == .divide || operation == .remainder {
                 position += 1
                 node = .arithmetic(node, operation, try parseOperand())
             }
             return node
-        }
-
-        private func arithmeticAhead(_ operations: Arithmetic...) -> Arithmetic? {
-            guard case .symbol(let symbol)? = peek, let operation = Arithmetic(rawValue: symbol) else { return nil }
-            return operations.contains(operation) ? operation : nil
         }
 
         private mutating func parseOperand() throws(SyntaxError) -> Node {
@@ -284,16 +370,14 @@ extension ModExpression {
             case .word("true"): return .literal(true)
             case .word("false"): return .literal(false)
             case .word("null"): return .literal(nil)
-            case .word("contains"):
-                throw SyntaxError("unexpected \"contains\" where a value is expected")
             case .word(let word):
                 guard let path = StatePath(word) else { throw SyntaxError("\"\(word)\" is not a valid state key or path") }
                 return .path(path)
-            case .symbol("("):
+            case .leftParen:
                 let inner = try nested { (parser: inout Parser) throws(SyntaxError) in try parser.parseOr() }
-                guard take(")") else { throw SyntaxError("\"(\" is not closed") }
+                guard take(.rightParen) else { throw SyntaxError("\"(\" is not closed") }
                 return inner
-            case .symbol:
+            case .or, .and, .not, .rightParen, .comparison, .arithmetic:
                 throw SyntaxError("unexpected \(token.description) where a value is expected")
             }
         }

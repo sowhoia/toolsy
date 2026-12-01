@@ -59,12 +59,46 @@ final class ProcessMonitor {
 
     /// The `count` groups that hold the most memory, largest first, among those whose memory is known.
     func largest(_ count: Int) -> [ProcessGroup] {
-        Array(groups.filter { $0.memory != nil }.sorted { ($0.memory ?? 0, $1.name) > ($1.memory ?? 0, $0.name) }.prefix(count))
+        Self.topK(count, from: groups, where: { $0.memory != nil }) { lhs, rhs in
+            let lm = lhs.memory ?? 0, rm = rhs.memory ?? 0
+            return lm != rm ? lm > rm : lhs.name < rhs.name
+        }
     }
 
     /// The `count` groups that used the most CPU, busiest first.
     func busiest(_ count: Int) -> [ProcessGroup] {
-        Array(groups.sorted { ($0.cpu, $1.name) > ($1.cpu, $0.name) }.prefix(count))
+        Self.topK(count, from: groups) { lhs, rhs in
+            lhs.cpu != rhs.cpu ? lhs.cpu > rhs.cpu : lhs.name < rhs.name
+        }
+    }
+
+    /// Selects the top `count` elements ordered by `isBefore` without sorting the entire array for small `count`.
+    private static func topK(
+        _ count: Int,
+        from items: [ProcessGroup],
+        where predicate: (ProcessGroup) -> Bool = { _ in true },
+        by isBefore: (ProcessGroup, ProcessGroup) -> Bool
+    ) -> [ProcessGroup] {
+        guard count > 0 else { return [] }
+        if count > 16 {
+            return Array(items.filter(predicate).sorted(by: isBefore).prefix(count))
+        }
+        var top: [ProcessGroup] = []
+        top.reserveCapacity(count)
+        for item in items where predicate(item) {
+            if top.count == count, !isBefore(item, top[count - 1]) {
+                continue
+            }
+            var insertAt = top.count
+            while insertAt > 0 && isBefore(item, top[insertAt - 1]) {
+                insertAt -= 1
+            }
+            if top.count == count {
+                top.removeLast()
+            }
+            top.insert(item, at: insertAt)
+        }
+        return top
     }
 
     /// A list ranking by `measure` is on screen. Other users' processes are listed only while a CPU list is,
@@ -160,26 +194,58 @@ final class ProcessMonitor {
         self.timer = timer
     }
 
+    private static let rowIconSize = NSSize(width: 20, height: 20)
+
     private func publish(_ readings: [ProcessGroupReading]) {
         var applications: [pid_t: NSRunningApplication] = [:]
         for application in NSWorkspace.shared.runningApplications {
             applications[application.processIdentifier] = application
         }
         var seen: [String: Look] = [:]
+        seen.reserveCapacity(looks.count)
         groups = readings.map { reading in
-            let candidates = reading.pids.compactMap { applications[$0] }
             let id: String, look: Look, application: NSRunningApplication?
             switch reading.kind {
             case .bundle(let path):
                 id = path
-                application = Self.owner(ofBundle: path, among: candidates, bundlePath: { $0.bundleURL?.path },
-                                         isRegular: { $0.activationPolicy == .regular })
-                look = looks[id] ?? Look(name: Self.bundleName(atPath: path), icon: NSWorkspace.shared.icon(forFile: path))
+                var firstOwn: NSRunningApplication?
+                var regularOwn: NSRunningApplication?
+                for pid in reading.pids {
+                    guard let candidate = applications[pid], candidate.bundleURL?.path == path else { continue }
+                    if candidate.activationPolicy == .regular {
+                        regularOwn = candidate
+                        break
+                    }
+                    if firstOwn == nil { firstOwn = candidate }
+                }
+                application = regularOwn ?? firstOwn
+                if let cached = looks[id] {
+                    look = cached
+                } else {
+                    let icon = NSWorkspace.shared.icon(forFile: path)
+                    icon.size = Self.rowIconSize
+                    look = Look(name: Self.bundleName(atPath: path), icon: icon)
+                }
                 seen[id] = look
             case .process(let key, let executable):
                 id = Self.id(of: key)
-                application = candidates.first
-                look = looks[id] ?? Look(name: (executable as NSString).lastPathComponent, icon: application?.icon)
+                var firstApp: NSRunningApplication?
+                for pid in reading.pids {
+                    if let candidate = applications[pid] {
+                        firstApp = candidate
+                        break
+                    }
+                }
+                application = firstApp
+                if let cached = looks[id] {
+                    look = cached
+                } else {
+                    let icon = (application?.icon?.copy() as? NSImage).map { image in
+                        image.size = Self.rowIconSize
+                        return image
+                    }
+                    look = Look(name: ProcessGrouping.executableName(of: executable), icon: icon)
+                }
                 // Kept only once it has an icon: a process can become an application after it started.
                 if look.icon != nil { seen[id] = look }
             case .otherUser(let key, let executable):
@@ -187,7 +253,7 @@ final class ProcessMonitor {
                 // one, nor quit.
                 id = Self.id(of: key)
                 application = nil
-                look = Look(name: (executable as NSString).lastPathComponent, icon: nil)
+                look = Look(name: ProcessGrouping.executableName(of: executable), icon: nil)
             }
             return ProcessGroup(
                 id: id,

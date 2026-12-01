@@ -7,7 +7,7 @@ enum ChartStyle: String, CaseIterable, Sendable {
 }
 
 /// One line (or set of bars) of a chart: samples oldest first.
-struct ChartSeries {
+struct ChartSeries: Equatable {
     var label: String?
     var tint: Color
     var values: [Double]
@@ -26,6 +26,7 @@ struct SampleHistory: Equatable {
 
     init(capacity: Int) {
         self.capacity = max(2, capacity)
+        values.reserveCapacity(self.capacity + 1)
     }
 
     mutating func append(_ value: Double) {
@@ -54,11 +55,12 @@ struct SeriesChart: View {
     private let capacity: Int
     private let height: CGFloat
     private let showsReadout: Bool
+    var isDecorative: Bool = false
     private let format: ((Double) -> String)?
 
     init(_ label: String? = nil, series: [ChartSeries], style: ChartStyle = .line, min: Double? = nil,
          max: Double? = nil, unit: String? = nil, capacity: Int = 60, height: CGFloat = 56,
-         showsReadout: Bool = true, format: ((Double) -> String)? = nil) {
+         showsReadout: Bool = true, isDecorative: Bool = false, format: ((Double) -> String)? = nil) {
         self.label = label
         self.series = series
         self.style = style
@@ -68,23 +70,26 @@ struct SeriesChart: View {
         self.capacity = Swift.max(2, capacity)
         self.height = height
         self.showsReadout = showsReadout
+        self.isDecorative = isDecorative
         self.format = format
     }
 
     var body: some View {
+        let readouts = (showsReadout || !isDecorative) ? makeReadouts() : []
         VStack(alignment: .leading, spacing: 6) {
             if label != nil || showsReadout {
-                header
+                header(readouts: readouts)
             }
             plot
                 .frame(height: height)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(label ?? String(localized: "Chart"))
-        .accessibilityValue(readouts.map { [$0.label, $0.text].compactMap { $0 }.joined(separator: " ") }.joined(separator: ", "))
+        .accessibilityHidden(isDecorative)
+        .accessibilityLabel(isDecorative ? "" : (label ?? String(localized: "Chart")))
+        .accessibilityValue(isDecorative ? "" : readouts.map { [$0.label, $0.text].compactMap { $0 }.joined(separator: " ") }.joined(separator: ", "))
     }
 
-    private var header: some View {
+    private func header(readouts: [(label: String?, tint: Color, text: String)]) -> some View {
         HStack(spacing: 10) {
             if let label {
                 Text(label).font(.tileTitle).foregroundStyle(.secondary)
@@ -110,7 +115,7 @@ struct SeriesChart: View {
         }
     }
 
-    private var readouts: [(label: String?, tint: Color, text: String)] {
+    private func makeReadouts() -> [(label: String?, tint: Color, text: String)] {
         series.map { item in
             (item.label, item.tint, item.values.last.map(text) ?? "—")
         }
@@ -170,9 +175,39 @@ struct PlotData: Equatable {
 
     /// The vertical range: `fixedMin`/`fixedMax` where given, otherwise fitted with some headroom.
     var range: ClosedRange<Double> {
-        let all = values.joined() + carried.compactMap(\.self)
-        var low = fixedMin ?? all.min() ?? 0
-        var high = fixedMax ?? all.max() ?? 1
+        var minValue: Double?
+        var maxValue: Double?
+        if fixedMin == nil || fixedMax == nil {
+            for series in values {
+                for sample in series {
+                    if let current = minValue {
+                        if sample < current { minValue = sample }
+                    } else {
+                        minValue = sample
+                    }
+                    if let current = maxValue {
+                        if sample > current { maxValue = sample }
+                    } else {
+                        maxValue = sample
+                    }
+                }
+            }
+            for sample in carried {
+                guard let sample else { continue }
+                if let current = minValue {
+                    if sample < current { minValue = sample }
+                } else {
+                    minValue = sample
+                }
+                if let current = maxValue {
+                    if sample > current { maxValue = sample }
+                } else {
+                    maxValue = sample
+                }
+            }
+        }
+        var low = fixedMin ?? minValue ?? 0
+        var high = fixedMax ?? maxValue ?? 1
         if high <= low {
             let pad = Swift.max(abs(high) * 0.1, 1)
             if fixedMin == nil { low -= pad }
@@ -196,20 +231,39 @@ struct PlotData: Equatable {
     /// Where the samples of series `index` go in `rect`: the newest at the trailing edge, older ones one
     /// step left each, the carried sample one step before the first.
     func points(ofSeries index: Int, in rect: CGRect) -> [CGPoint] {
+        points(ofSeries: index, in: rect, range: range)
+    }
+
+    /// Same as `points(ofSeries:in:)`, reusing a precomputed vertical `range`.
+    func points(ofSeries index: Int, in rect: CGRect, range: ClosedRange<Double>) -> [CGPoint] {
         let samples = values[index]
-        let step = step(width: rect.width), range = range
+        let step = step(width: rect.width)
+        let span = Swift.max(range.upperBound - range.lowerBound, .ulpOfOne)
+        let barOffset: CGFloat = style == .bar ? step / 2 : 0
         func point(_ position: Int, _ value: Double) -> CGPoint {
-            let fraction = (value - range.lowerBound) / Swift.max(range.upperBound - range.lowerBound, .ulpOfOne)
-            return CGPoint(x: rect.maxX - CGFloat(samples.count - 1 - position) * step - (style == .bar ? step / 2 : 0),
+            let fraction = (value - range.lowerBound) / span
+            return CGPoint(x: rect.maxX - CGFloat(samples.count - 1 - position) * step - barOffset,
                            y: rect.maxY - CGFloat(fraction) * rect.height)
         }
-        let leading = index < carried.count ? carried[index].map { [point(-1, $0)] } ?? [] : []
-        return leading + samples.indices.map { point($0, samples[$0]) }
+        let carriedSample = index < carried.count ? carried[index] : nil
+        var result: [CGPoint] = []
+        result.reserveCapacity(samples.count + (carriedSample == nil ? 0 : 1))
+        if let carriedSample {
+            result.append(point(-1, carriedSample))
+        }
+        for i in samples.indices {
+            result.append(point(i, samples[i]))
+        }
+        return result
     }
 
     /// The line through the samples of a series; `closed` down to the bottom edge for the area under it.
     func line(ofSeries index: Int, in rect: CGRect, closed: Bool = false) -> CGPath {
-        let points = points(ofSeries: index, in: rect)
+        line(from: points(ofSeries: index, in: rect, range: range), in: rect, closed: closed)
+    }
+
+    /// Builds a line path from precomputed `points`; `closed` adds the baseline edges for an area fill.
+    func line(from points: [CGPoint], in rect: CGRect, closed: Bool = false) -> CGMutablePath {
         let path = CGMutablePath()
         guard let first = points.first, let last = points.last else { return path }
         path.addLines(between: points)
@@ -223,13 +277,19 @@ struct PlotData: Equatable {
 
     /// One bar per sample; the series of a chart stand side by side within a step.
     func bars(ofSeries index: Int, in rect: CGRect) -> CGPath {
-        let step = step(width: rect.width), range = range, slots = CGFloat(values.count)
+        let range = range
+        return bars(ofSeries: index, from: points(ofSeries: index, in: rect, range: range), in: rect, range: range)
+    }
+
+    /// Builds bar paths from precomputed `points` and `range`.
+    func bars(ofSeries index: Int, from points: [CGPoint], in rect: CGRect, range: ClosedRange<Double>) -> CGPath {
+        let step = step(width: rect.width), slots = CGFloat(values.count)
         let groupWidth = step * 0.72
         let width = Swift.max(1, groupWidth / slots - (slots > 1 ? 1 : 0))
         let zero = Swift.min(Swift.max(0, range.lowerBound), range.upperBound)
         let baseline = rect.maxY - CGFloat((zero - range.lowerBound) / Swift.max(range.upperBound - range.lowerBound, .ulpOfOne)) * rect.height
         let path = CGMutablePath()
-        for point in points(ofSeries: index, in: rect) {
+        for point in points {
             let bar = CGRect(x: point.x - groupWidth / 2 + CGFloat(index) * (groupWidth / slots), y: Swift.min(point.y, baseline),
                              width: width, height: Swift.max(abs(baseline - point.y), 1))
             let corner = Swift.min(2, width / 2, bar.height / 2)
@@ -242,7 +302,7 @@ struct PlotData: Equatable {
 /// The plot of a `SeriesChart` as Core Animation layers, so that the slide of an arriving sample is run
 /// by the render server. SwiftUI would drive it from this process, a transaction per frame: with two
 /// sparklines sliding for half of every second, the open panel never came to rest.
-private struct PlotLayers: NSViewRepresentable {
+private struct PlotLayers: NSViewRepresentable, Equatable {
     let series: [ChartSeries]
     let style: ChartStyle
     let capacity: Int
@@ -277,6 +337,8 @@ private final class PlotView: NSView {
     private var data = PlotData()
     private var tints: [NSColor] = []
     private var marks: [Marks] = []
+    private var lastDrawnSize: CGSize = .zero
+    private var slideGeneration: UInt64 = 0
     /// Holds every mark and slides as a whole. It reaches one step beyond the view's leading edge,
     /// where the carried samples are drawn until they have slid out.
     private let canvas = CALayer()
@@ -301,28 +363,56 @@ private final class PlotView: NSView {
 
     func show(_ values: [[Double]], tints: [NSColor], style: ChartStyle, capacity: Int, fixedMin: Double?, fixedMax: Double?,
               slides: Bool) {
+        let valuesChanged = values != data.values
+        let styleOrCapacityChanged = style != data.style || capacity != data.capacity
+        guard valuesChanged || styleOrCapacityChanged || fixedMin != data.fixedMin
+                || fixedMax != data.fixedMax || tints != self.tints else { return }
         var next = data
         next.style = style
         next.capacity = capacity
         next.fixedMin = fixedMin
         next.fixedMax = fixedMax
-        let continues = next.advance(to: values)
-        guard next != data || tints != self.tints else { return }
+        let continues: Bool
+        if valuesChanged {
+            continues = next.advance(to: values)
+        } else {
+            continues = false
+            if styleOrCapacityChanged {
+                next.carried = []
+            }
+        }
+        let animatesSlide = continues && slides && bounds.width > 0
+        if !animatesSlide && !next.carried.isEmpty {
+            next.carried = []
+        }
         data = next
         self.tints = tints
+        slideGeneration &+= 1
+        let gen = slideGeneration
         draw()
-        if continues, slides, bounds.width > 0 {
+        if animatesSlide {
+            CATransaction.begin()
+            CATransaction.setCompletionBlock { [weak self] in
+                guard let self, self.slideGeneration == gen, !self.data.carried.isEmpty else { return }
+                let rangeBefore = self.data.range
+                self.data.carried = []
+                if self.data.range != rangeBefore {
+                    self.draw()
+                }
+            }
             let slide = CABasicAnimation(keyPath: "transform.translation.x")
             slide.fromValue = data.step(width: bounds.width)
             slide.toValue = 0
             slide.duration = 0.55
             slide.timingFunction = CAMediaTimingFunction(name: .easeOut)
             canvas.add(slide, forKey: "slide")
+            CATransaction.commit()
         }
     }
 
     override func layout() {
         super.layout()
+        guard bounds.size != lastDrawnSize, !bounds.isEmpty else { return }
         draw()
     }
 
@@ -343,6 +433,8 @@ private final class PlotView: NSView {
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
 
+        lastDrawnSize = bounds.size
+
         while marks.count < data.values.count {
             let added = Marks()
             canvas.addSublayer(added.area)
@@ -355,6 +447,7 @@ private final class PlotView: NSView {
         }
         marks.removeLast(marks.count - data.values.count)
 
+        let range = data.range
         let step = bounds.width > 0 ? data.step(width: bounds.width) : 0
         canvas.frame = CGRect(x: -step, y: 0, width: bounds.width + step, height: bounds.height)
         let rect = CGRect(x: step, y: 0, width: bounds.width, height: bounds.height)
@@ -362,24 +455,35 @@ private final class PlotView: NSView {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             for (index, mark) in marks.enumerated() {
                 let tint = index < tints.count ? tints[index] : .controlAccentColor
-                for layer in [mark.shape, mark.area, mark.areaShape] {
-                    layer.frame = canvas.bounds
-                    layer.contentsScale = scale
-                }
+                mark.shape.frame = canvas.bounds
+                mark.shape.contentsScale = scale
+                mark.area.frame = canvas.bounds
+                mark.area.contentsScale = scale
+                mark.areaShape.frame = canvas.bounds
+                mark.areaShape.contentsScale = scale
                 mark.area.isHidden = data.style != .area
+                let points = data.points(ofSeries: index, in: rect, range: range)
                 switch data.style {
                 case .bar:
-                    mark.shape.path = data.bars(ofSeries: index, in: rect)
+                    mark.shape.path = data.bars(ofSeries: index, from: points, in: rect, range: range)
                     mark.shape.fillColor = tint.cgColor
                     mark.shape.strokeColor = nil
                 case .line, .area:
-                    mark.shape.path = data.line(ofSeries: index, in: rect)
+                    let linePath = data.line(from: points, in: rect)
+                    mark.shape.path = linePath
                     mark.shape.fillColor = nil
                     mark.shape.strokeColor = tint.cgColor
                     if data.style == .area {
                         let strength = data.values.count > 1 ? 0.2 : 0.32
                         mark.area.colors = [tint.withAlphaComponent(strength).cgColor, tint.withAlphaComponent(0.03).cgColor]
-                        mark.areaShape.path = data.line(ofSeries: index, in: rect, closed: true)
+                        if let first = points.first, let last = points.last, let areaPath = linePath.mutableCopy() {
+                            areaPath.addLine(to: CGPoint(x: last.x, y: rect.maxY))
+                            areaPath.addLine(to: CGPoint(x: first.x, y: rect.maxY))
+                            areaPath.closeSubpath()
+                            mark.areaShape.path = areaPath
+                        } else {
+                            mark.areaShape.path = linePath
+                        }
                     }
                 }
             }

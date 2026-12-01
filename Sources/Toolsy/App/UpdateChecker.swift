@@ -375,24 +375,34 @@ final class UpdateChecker {
 /// coalesces with other work (`NSBackgroundActivityScheduler`).
 final class DailyActivity: ScheduledActivity {
     private let scheduler = NSBackgroundActivityScheduler(identifier: "\(ToolsyPaths.bundleIdentifier).update-check")
+    private var initialCheck: Task<Void, Never>?
 
     init(work: @escaping @MainActor () async -> Void) {
+        // Run the initial check once after a short delay rather than mutating the scheduler's interval after scheduling.
+        initialCheck = Task {
+            do {
+                try await Task.sleep(for: .seconds(60), tolerance: .seconds(60))
+            } catch {
+                return
+            }
+            await work()
+        }
+
         scheduler.repeats = true
         scheduler.qualityOfService = .utility
-        // The first run comes within two minutes; after each, the next is due a day later.
-        scheduler.interval = 60
-        scheduler.tolerance = 60
-        scheduler.schedule { [weak self] completion in
+        scheduler.interval = 24 * 60 * 60
+        scheduler.tolerance = 60 * 60
+        scheduler.schedule { completion in
             Task { @MainActor in
                 await work()
-                self?.scheduler.interval = 24 * 60 * 60
-                self?.scheduler.tolerance = 60 * 60
                 completion(.finished)
             }
         }
     }
 
     func invalidate() {
+        initialCheck?.cancel()
+        initialCheck = nil
         scheduler.invalidate()
     }
 }

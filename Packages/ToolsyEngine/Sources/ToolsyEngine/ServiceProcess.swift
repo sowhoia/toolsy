@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Synchronization
 import ToolsyShared
@@ -55,13 +56,16 @@ final class ServiceProcess: Sendable {
         }
         // The handlers keep this object alive while the program runs; both are cleared when it ends.
         process.terminationHandler = { [self] process in
-            // Something the service started may keep the pipes open; do not wait for that.
-            _ = streamsClosed.wait(timeout: .now() + 0.5)
-            closeStreams()
             process.terminationHandler = nil
             let status = process.terminationReason == .uncaughtSignal ? 128 + process.terminationStatus : process.terminationStatus
-            continuation.yield(.exit(status: status, errorTail: output.withLock(\.errorTail)))
-            continuation.finish()
+            // Never block Foundation's global process-reaper queue waiting for a slow pipe close.
+            DispatchQueue.global().async { [self] in
+                // Something the service started may keep the pipes open; do not wait for that.
+                _ = streamsClosed.wait(timeout: .now() + 0.5)
+                closeStreams()
+                continuation.yield(.exit(status: status, errorTail: output.withLock(\.errorTail)))
+                continuation.finish()
+            }
         }
         do {
             try process.run()
@@ -84,27 +88,45 @@ final class ServiceProcess: Sendable {
     }
 
     private func read(from handle: FileHandle, stream index: Int) {
-        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
-        let count = Darwin.read(handle.fileDescriptor, &buffer, buffer.count)
-        if count > 0 {
-            let chunk = buffer[..<count]
-            output.withLock { output in
-                if index == 0 {
-                    // Yielding under the lock keeps lines in order across handler invocations.
-                    for line in output.lines(appending: chunk) {
-                        if case .dropped = continuation.yield(.line(line)), !output.reportedDroppedLines {
-                            output.reportedDroppedLines = true
-                            logger.notice("a service prints faster than its lines are applied; the oldest waiting lines are dropped")
+        let (logDropped, logOversize, shouldClose) = withUnsafeTemporaryAllocation(of: UInt8.self, capacity: 16 * 1024) { buffer -> (Bool, Bool, Bool) in
+            guard let base = buffer.baseAddress else { return (false, false, false) }
+            let count = Darwin.read(handle.fileDescriptor, base, buffer.count)
+            if count > 0 {
+                let chunk = UnsafeBufferPointer(start: base, count: count)
+                let (dropped, oversize) = output.withLock { output -> (Bool, Bool) in
+                    guard output.streamIsOpen[index] else { return (false, false) }
+                    if index == 0 {
+                        var anyDropped = false
+                        // Yielding under the lock keeps lines in order across handler invocations.
+                        let oversize = output.forEachLine(appending: chunk) { line in
+                            if case .dropped = continuation.yield(.line(line)) {
+                                anyDropped = true
+                            }
                         }
-                    }
-                } else {
-                    output.errorTail.append(contentsOf: chunk)
-                    if output.errorTail.count > Self.errorTailLength {
-                        output.errorTail = Data(output.errorTail.suffix(Self.errorTailLength))
+                        var dropped = false
+                        if anyDropped, !output.reportedDroppedLines {
+                            output.reportedDroppedLines = true
+                            dropped = true
+                        }
+                        return (dropped, oversize)
+                    } else {
+                        output.appendErrorTail(chunk)
+                        return (false, false)
                     }
                 }
+                return (dropped, oversize, false)
+            } else if count == 0 || (errno != EINTR && errno != EAGAIN) {
+                return (false, false, true)
             }
-        } else if count == 0 || (errno != EINTR && errno != EAGAIN) {
+            return (false, false, false)
+        }
+        if logDropped {
+            logger.notice("a service prints faster than its lines are applied; the oldest waiting lines are dropped")
+        }
+        if logOversize {
+            logger.error("dropped a service output line longer than \(ServiceProcess.maxLineLength) bytes")
+        }
+        if shouldClose {
             closeStream(index)
         }
     }
@@ -158,28 +180,75 @@ final class ServiceProcess: Sendable {
 }
 
 extension ServiceProcess.Output {
-    /// Splits off complete lines. A line that grows past the limit is dropped up to its newline.
-    mutating func lines(appending chunk: ArraySlice<UInt8>) -> [Data] {
-        var lines: [Data] = []
-        var rest = chunk
-        while let newline = rest.firstIndex(of: UInt8(ascii: "\n")) {
-            let segment = rest[..<newline]
-            if !droppingLine, pendingLine.count + segment.count <= ServiceProcess.maxLineLength {
-                pendingLine.append(contentsOf: segment)
-                lines.append(pendingLine)
+    /// Splits off complete lines using `memchr`. A line that grows past the limit is dropped up to its newline.
+    /// Returns true if an oversize line was dropped during this chunk.
+    @discardableResult
+    mutating func forEachLine(appending chunk: UnsafeBufferPointer<UInt8>, _ emit: (Data) -> Void) -> Bool {
+        guard let base = chunk.baseAddress, chunk.count > 0 else { return false }
+        var droppedOversize = false
+        var offset = 0
+        let total = chunk.count
+        while offset < total {
+            let remaining = total - offset
+            let current = base + offset
+            if let found = memchr(current, Int32(UInt8(ascii: "\n")), remaining) {
+                let segmentCount = UnsafeRawPointer(found) - UnsafeRawPointer(current)
+                if !droppingLine {
+                    if pendingLine.count + segmentCount <= ServiceProcess.maxLineLength {
+                        if pendingLine.isEmpty {
+                            emit(Data(bytes: current, count: segmentCount))
+                        } else {
+                            if segmentCount > 0 {
+                                pendingLine.append(current, count: segmentCount)
+                            }
+                            let line = pendingLine
+                            pendingLine = Data()
+                            emit(line)
+                        }
+                    } else {
+                        pendingLine = Data()
+                        droppedOversize = true
+                    }
+                } else {
+                    pendingLine = Data()
+                }
+                droppingLine = false
+                offset += segmentCount + 1
+            } else {
+                if !droppingLine {
+                    if pendingLine.count + remaining > ServiceProcess.maxLineLength {
+                        pendingLine = Data()
+                        droppingLine = true
+                        droppedOversize = true
+                    } else {
+                        pendingLine.append(current, count: remaining)
+                    }
+                }
+                break
             }
-            pendingLine = Data()
-            droppingLine = false
-            rest = rest[(newline + 1)...]
         }
-        if !droppingLine {
-            pendingLine.append(contentsOf: rest)
-            if pendingLine.count > ServiceProcess.maxLineLength {
-                pendingLine = Data()
-                droppingLine = true
-                logger.error("dropped a service output line longer than \(ServiceProcess.maxLineLength) bytes")
+        return droppedOversize
+    }
+
+    /// Appends standard error bytes while keeping the buffer strictly within `errorTailLength`.
+    mutating func appendErrorTail(_ chunk: UnsafeBufferPointer<UInt8>) {
+        guard let base = chunk.baseAddress, chunk.count > 0 else { return }
+        let limit = ServiceProcess.errorTailLength
+        if chunk.count >= limit {
+            errorTail = Data(bytes: base + (chunk.count - limit), count: limit)
+        } else {
+            let combined = errorTail.count + chunk.count
+            if combined > limit {
+                let keep = limit - chunk.count
+                var next = Data(capacity: limit)
+                if keep > 0 {
+                    next.append(errorTail.suffix(keep))
+                }
+                next.append(base, count: chunk.count)
+                errorTail = next
+            } else {
+                errorTail.append(base, count: chunk.count)
             }
         }
-        return lines
     }
 }

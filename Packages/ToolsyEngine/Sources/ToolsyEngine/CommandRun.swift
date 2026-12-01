@@ -39,6 +39,7 @@ public struct CommandRun: Identifiable, Sendable, Equatable {
     /// How many runs `Mod.recentRuns` keeps.
     static let kept = 20
     static let errorCharacters = 2_000
+    static let tailSliceBytes = 32 * 1024
 
     init(id: Int, command: String, event: ModEvent, started: Date, duration: Duration, outcome: Outcome,
          standardError: Data = Data(), outputWasPatch: Bool = false) {
@@ -48,7 +49,23 @@ public struct CommandRun: Identifiable, Sendable, Equatable {
         self.started = started
         self.duration = duration
         self.outcome = outcome
-        self.standardError = String(String(decoding: standardError, as: UTF8.self).suffix(Self.errorCharacters))
+        self.standardError = Self.tailErrorText(from: standardError)
         self.outputWasPatch = outputWasPatch
+    }
+
+    private static func tailErrorText(from data: Data) -> String {
+        guard !data.isEmpty else { return "" }
+        if data.count > tailSliceBytes {
+            var start = data.index(data.endIndex, offsetBy: -tailSliceBytes)
+            // Advance to a UTF-8 lead byte so we don't synthesize a replacement character at the cut boundary.
+            while start < data.endIndex, (data[start] & 0xC0) == 0x80 {
+                data.formIndex(after: &start)
+            }
+            let decoded = String(decoding: data[start...], as: UTF8.self)
+            if decoded.count > errorCharacters {
+                return String(decoded.suffix(errorCharacters))
+            }
+        }
+        return String(String(decoding: data, as: UTF8.self).suffix(errorCharacters))
     }
 }

@@ -62,12 +62,13 @@ struct DashboardView: View {
         }
     }
 
-    /// The placed widgets this Mac and the installed mods can show, in the saved order.
+    /// The widgets the layout shows now, reading `mod.hiddenWidgets` rather than `mod.state` so
+    /// 1 Hz live patches never invalidate the grid unless a widget's `when` boolean actually flips.
     private var shownWidgets: [ShownWidget] {
         store.layout.widgets.compactMap { placed in
             guard let info = WidgetInfo.resolve(placed.id, metrics: monitor.availableMetrics, mods: mods) else { return nil }
             var widget = ShownWidget(placed: placed, info: info)
-            if case .mod(let mod, let modWidget, _) = info.content, let when = modWidget.when, !mod.evaluate(when) {
+            if case .mod(let mod, let modWidget, _) = info.content, mod.hiddenWidgets.contains(modWidget.id) {
                 guard store.isEditing else { return nil }
                 widget.isConditionHidden = true
             }

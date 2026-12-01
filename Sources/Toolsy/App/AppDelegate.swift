@@ -22,6 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let installer: UpdateInstaller
 
     private let options: LaunchOptions
+    private let hasBattery: Bool
     private var statusItem: NSStatusItem?
     /// Created on first open: the window, the SwiftUI tree and the system monitor cost nothing
     /// until the user asks for them.
@@ -58,6 +59,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #endif
         let store = ModStore(directories: directories, privileged: privileged)
         let hasBattery = !options.simulateNoBattery && BatteryReader.isPresent
+        self.hasBattery = hasBattery
         dashboard = DashboardStore(file: directories.root.appending(path: "Dashboard.json"), hasBattery: hasBattery)
         mods = ModsModel(store: store, directories: directories, panel: panelState, dashboard: dashboard)
         processes = ProcessMonitor(panel: panelState)
@@ -68,7 +70,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         settings = AppSettings(file: directories.root.appending(path: "Settings.json"))
         alerts = SystemAlerts(
             settings: settings, hasBattery: hasBattery,
-            isReclaimingMemory: { [memoryOptimizer] in memoryOptimizer.isBusy },
+            isReclaimingMemory: { [memoryOptimizer] in memoryOptimizer.isReclaiming },
             post: { [notifier] alert, title, body in
                 Task { await notifier.show(title: title, body: body, topic: .alerts, id: alert.rawValue) }
             },
@@ -163,6 +165,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard !isTerminating else { return .terminateLater }
         isTerminating = true
+        panelController?.hide(animated: false)
         systemEvents.stop()
         alerts.stop()
         updates.stop()
@@ -234,9 +237,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func makePanelController() -> PanelController {
-        let controller = PanelController(state: panelState, options: options, mods: mods, loginItem: loginItem,
-                                         dashboard: dashboard, processes: processes, memoryOptimizer: memoryOptimizer,
-                                         alerts: alerts, updates: updates, installer: installer)
+        let controller = PanelController(state: panelState, options: options, hasBattery: hasBattery, mods: mods,
+                                         loginItem: loginItem, dashboard: dashboard, processes: processes,
+                                         memoryOptimizer: memoryOptimizer, alerts: alerts, updates: updates,
+                                         installer: installer)
         panelController = controller
         return controller
     }

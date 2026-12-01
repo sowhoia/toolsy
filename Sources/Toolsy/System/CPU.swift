@@ -1,7 +1,7 @@
 import Darwin
 
 /// CPU load over the interval since the previous sample, 0...1.
-struct CPULoad: Equatable {
+nonisolated struct CPULoad: Equatable, Sendable {
     var total: Double
     var user: Double
     var system: Double
@@ -10,28 +10,52 @@ struct CPULoad: Equatable {
 }
 
 /// Computes CPU load from the per-processor tick counters of `host_processor_info`.
-final class CPUSampler {
-    private var previous: [UInt32]?
+nonisolated final class CPUSampler {
+    private var previous: [UInt32] = []
+    private var hasBaseline = false
 
     /// Forgets the previous counters; the next `sample()` only sets a new baseline.
     func reset() {
-        previous = nil
+        hasBaseline = false
     }
 
     /// Load since the previous call, or nil for the first call (which records the baseline).
     func sample() -> CPULoad? {
-        guard let ticks = Self.readTicks() else { return nil }
-        defer { previous = ticks }
-        guard let previous, previous.count == ticks.count else { return nil }
+        var cpuCount: natural_t = 0
+        var info: processor_info_array_t?
+        var infoCount: mach_msg_type_number_t = 0
+        let result = host_processor_info(machHost, PROCESSOR_CPU_LOAD_INFO, &cpuCount, &info, &infoCount)
+        guard result == KERN_SUCCESS, let info else { return nil }
+        defer {
+            vm_deallocate(mach_task_self_, vm_address_t(bitPattern: info),
+                          vm_size_t(infoCount) * vm_size_t(MemoryLayout<integer_t>.stride))
+        }
+
+        let count = Int(infoCount)
+        if !hasBaseline || previous.count != count {
+            previous.removeAll(keepingCapacity: true)
+            previous.reserveCapacity(count)
+            for index in 0..<count {
+                previous.append(UInt32(bitPattern: info[index]))
+            }
+            hasBaseline = true
+            return nil
+        }
 
         let states = Int(CPU_STATE_MAX)
+        let coreCount = count / states
         var cores: [Double] = []
+        cores.reserveCapacity(coreCount)
         var user: UInt64 = 0, system: UInt64 = 0, busy: UInt64 = 0, all: UInt64 = 0
-        for cpu in 0..<(ticks.count / states) {
+        for cpu in 0..<coreCount {
+            let base = cpu * states
             // The counters are 32-bit and wrap; wrapping subtraction still gives the delta.
             func delta(_ state: Int32) -> UInt64 {
-                let index = cpu * states + Int(state)
-                return UInt64(ticks[index] &- previous[index])
+                let index = base + Int(state)
+                let current = UInt32(bitPattern: info[index])
+                let diff = UInt64(current &- previous[index])
+                previous[index] = current
+                return diff
             }
             let coreUser = delta(CPU_STATE_USER) + delta(CPU_STATE_NICE)
             let coreSystem = delta(CPU_STATE_SYSTEM)
@@ -49,18 +73,5 @@ final class CPUSampler {
             system: Double(system) / Double(all),
             cores: cores
         )
-    }
-
-    private static func readTicks() -> [UInt32]? {
-        var cpuCount: natural_t = 0
-        var info: processor_info_array_t?
-        var infoCount: mach_msg_type_number_t = 0
-        let result = host_processor_info(machHost, PROCESSOR_CPU_LOAD_INFO, &cpuCount, &info, &infoCount)
-        guard result == KERN_SUCCESS, let info else { return nil }
-        defer {
-            vm_deallocate(mach_task_self_, vm_address_t(bitPattern: info),
-                          vm_size_t(infoCount) * vm_size_t(MemoryLayout<integer_t>.stride))
-        }
-        return (0..<Int(infoCount)).map { UInt32(bitPattern: info[$0]) }
     }
 }
