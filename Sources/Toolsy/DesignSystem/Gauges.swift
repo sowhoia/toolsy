@@ -202,7 +202,9 @@ private final class GaugeFillView: NSView {
 
     override func layout() {
         super.layout()
+        // Only here: a size the paths were rebuilt for elsewhere (a change of appearance or scale) still needs its fill.
         guard bounds.size != lastLayoutSize else { return }
+        lastLayoutSize = bounds.size
         updateGeometryAndColors()
         updateFill(animated: false)
     }
@@ -224,7 +226,6 @@ private final class GaugeFillView: NSView {
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
 
-        lastLayoutSize = bounds.size
         hasConfiguredGeometry = true
 
         let path = CGMutablePath()

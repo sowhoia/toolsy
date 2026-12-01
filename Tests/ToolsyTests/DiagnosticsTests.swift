@@ -37,7 +37,7 @@ struct DiagnosticsTests {
     @Test func homeRedactionRespectsPathBoundaries() {
         var boundaryFacts = facts
         boundaryFacts.loadProblems = [
-            .init(folder: "peer", message: #"/Users/alice/Mods/peer/mod.json: cannot read /Users/al: Permission denied. Failed "/Users/al", (/Users/al), /Users/al/Library and /Users/al."#),
+            .init(folder: "peer", message: #"/Users/alice/Mods/peer/mod.json: cannot read /Users/al: Permission denied. Failed "/Users/al", (/Users/al), /Users/al/Library and /Users/al. Не удалось прочитать «/Users/al»! /Users/al-old /Users/al_2 /Users/al.bak"#),
         ]
         let report = Diagnostics.report(boundaryFacts, home: "/Users/al/")
         #expect(report.contains("/Users/alice/Mods/peer/mod.json"), "must not turn /Users/alice into ~ice")
@@ -46,6 +46,8 @@ struct DiagnosticsTests {
         #expect(report.contains(#""~""#))
         #expect(report.contains("(~)"))
         #expect(report.contains("~/Library"))
-        #expect(report.contains("and ~.\n"))
+        #expect(report.contains("and ~. "))
+        #expect(report.contains("«~»!"))
+        #expect(report.contains("/Users/al-old /Users/al_2 /Users/al.bak\n"), "other folders whose names start with the home folder's")
     }
 }

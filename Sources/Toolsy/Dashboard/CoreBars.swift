@@ -115,7 +115,9 @@ private final class CoreBarsNSView: NSView {
 
     override func layout() {
         super.layout()
+        // Only here: a size the paths were rebuilt for elsewhere (a change of appearance or scale) still needs its fill.
         guard bounds.size != lastLayoutSize else { return }
+        lastLayoutSize = bounds.size
         updateGeometryAndColors()
         updateFills(animated: false)
     }
@@ -137,7 +139,6 @@ private final class CoreBarsNSView: NSView {
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
 
-        lastLayoutSize = bounds.size
         hasConfiguredGeometry = true
 
         while fills.count < loads.count {

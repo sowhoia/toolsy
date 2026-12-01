@@ -27,6 +27,7 @@ final class LoginItem {
 
     init(canChange: Bool) {
         self.canChange = canChange
+        refresh()
     }
 
     func refresh() {

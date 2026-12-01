@@ -109,13 +109,10 @@ enum Diagnostics {
         return false
     }
 
+    /// Whether a path that reached `character` has ended: anything but what continues a folder's name, so the home
+    /// folder is hidden before any punctuation or quote mark, in any language, but `/Users/al` stays in `/Users/alice`.
     private static func isSimpleHomeBoundary(_ character: Character) -> Bool {
-        switch character {
-        case "/", "\"", "'", ":", ",", ")", "]", "}", ";", "”", "’":
-            return true
-        default:
-            return character.isWhitespace || character.isNewline
-        }
+        !(character.isLetter || character.isNumber || "-_@.".contains(character))
     }
 
     private static func text(for status: HelperStatus) -> String {
