@@ -205,8 +205,10 @@ import ToolsyShared
         try harness.temporary.write(contents, to: "Toolsy/Data/demo/\(name)")
     }
 
-    /// Opens the panel, which starts one automatic refresh, and waits until it has finished.
+    /// Opens the panel, which starts one automatic refresh, and waits until it has finished. A refresh still
+    /// running would swallow the request (one run of a command at a time), so that one ends first.
     private func refresh(_ harness: Harness, _ mod: Mod) async throws {
+        try await eventually("the refresh before") { mod.runningCommands.isEmpty }
         let runs = harness.log().count
         harness.store.isPanelVisible = false
         harness.store.isPanelVisible = true
