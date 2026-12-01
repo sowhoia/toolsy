@@ -40,14 +40,23 @@ import Testing
             "[1,]", #"{"a": 1,}"#, #"{"a" 1}"#, #""unterminated"#, "\"bad\nctrl\"",
             #""\x20""#, #""\uD800""#, #""\uDC00""#, #""\uD800\u0041""#, "1 2", "{]",
         ] {
-            #expect(throws: DecodingError.self, "\(invalid.debugDescription)") {
-                _ = try JSONValue.decode(JSONValue.self, from: Data(invalid.utf8))
+            #expect(throws: (any Error).self, "\(invalid.debugDescription)") {
+                _ = try JSONParser.parse(Data(invalid.utf8), maxNesting: JSONValue.maxNesting)
             }
         }
         // Invalid UTF-8 inside a string is rejected.
-        #expect(throws: DecodingError.self) {
-            _ = try JSONValue.decode(JSONValue.self, from: Data([0x22, 0xFF, 0xFE, 0x22]))
+        #expect(throws: (any Error).self) {
+            _ = try JSONParser.parse(Data([0x22, 0xFF, 0xFE, 0x22]), maxNesting: JSONValue.maxNesting)
         }
+    }
+
+    /// Command output Toolsy 1.1 applied keeps being applied: what the strict parser refuses goes to `JSONDecoder`.
+    @Test func takesWhatTheFoundationDecoderTook() throws {
+        for lenient in [#"{"level": "ok",}"#, "[1,]", "\u{FEFF}{\"level\": \"ok\"}"] {
+            let data = Data(lenient.utf8)
+            #expect(try JSONValue.decode(JSONValue.self, from: data) == JSONDecoder().decode(JSONValue.self, from: data))
+        }
+        #expect(throws: DecodingError.self) { _ = try JSONValue.decode(JSONValue.self, from: Data("Working...".utf8)) }
     }
 
     @Test func decodesUpToTheLimitAndRefusesDeeper() throws {

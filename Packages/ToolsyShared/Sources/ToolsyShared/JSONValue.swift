@@ -53,9 +53,12 @@ extension JSONValue {
 
     /// Decodes JSON that came from outside the app, refusing input nested deeper than `maxNesting` before the
     /// recursive decoder sees it. The refusal is a `DecodingError.dataCorrupted`, like any other bad input.
+    /// A `JSONValue` is read by a strict one-pass parser; what it refuses goes to `JSONDecoder` as before, which
+    /// still takes what it always took (a trailing comma, a byte order mark) and explains the rest in its words.
     public static func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
-        if T.self == JSONValue.self {
-            return try JSONParser.parse(data, maxNesting: maxNesting) as! T
+        // The cast cannot fail: T is JSONValue.
+        if T.self == JSONValue.self, let value = try? JSONParser.parse(data, maxNesting: maxNesting) as? T {
+            return value
         }
         guard nesting(of: data) <= maxNesting else {
             throw DecodingError.dataCorrupted(DecodingError.Context(
@@ -185,7 +188,7 @@ extension JSONValue: ExpressibleByNilLiteral, ExpressibleByBooleanLiteral, Expre
 }
 
 /// Single-pass RFC 8259 UTF-8 parser for `JSONValue` enforcing `maxNesting` inline.
-private struct JSONParser {
+struct JSONParser {
     private let bytes: UnsafeBufferPointer<UInt8>
     private let maxNesting: Int
     private var index = 0

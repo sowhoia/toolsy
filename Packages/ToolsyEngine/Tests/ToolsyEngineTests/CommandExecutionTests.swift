@@ -29,6 +29,12 @@ import ToolsyShared
             return
         }
         #expect(reason.contains("line 2"), "\(reason)")
+        // The reasons MOD_AUTHORING_FOR_AI.md quotes, and output 1.1 applied although it is not strict JSON.
+        #expect(CommandOutput(Data("Working...".utf8)) == .notJSON(reason: "Unexpected character 'W' around line 1, column 1."))
+        #expect(CommandOutput(Data(#"{"title": "say "hi""}"#.utf8))
+            == .notJSON(reason: "Unexpected character 'h' in object around line 1, column 17."))
+        #expect(CommandOutput(Data("{".utf8)) == .notJSON(reason: "Unexpected end of file"))
+        #expect(CommandOutput(Data(#"{"level": "ok",}"#.utf8)) == .patch(["level": "ok"]))
     }
 
     @Test func failureMessagePrefersTheReportedErrorThenStandardError() {

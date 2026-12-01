@@ -47,19 +47,7 @@ public enum CommandOutput: Sendable, Equatable {
         } catch DecodingError.dataCorrupted(let context) {
             // The decoder's own sentence is generic; the parser's says where the problem is.
             let underlying = (context.underlyingError as? NSError)?.userInfo[NSDebugDescriptionErrorKey] as? String
-            if let underlying {
-                self = .notJSON(reason: underlying)
-            } else if context.debugDescription == "The given data was not valid JSON." {
-                var detail: String?
-                do {
-                    _ = try JSONSerialization.jsonObject(with: output, options: .fragmentsAllowed)
-                } catch {
-                    detail = (error as NSError).userInfo[NSDebugDescriptionErrorKey] as? String
-                }
-                self = .notJSON(reason: detail ?? context.debugDescription)
-            } else {
-                self = .notJSON(reason: context.debugDescription)
-            }
+            self = .notJSON(reason: underlying ?? context.debugDescription)
         } catch {
             self = .notJSON(reason: error.localizedDescription)
         }

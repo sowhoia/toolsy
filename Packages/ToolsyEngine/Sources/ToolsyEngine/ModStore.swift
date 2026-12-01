@@ -21,7 +21,8 @@ public final class ModStore {
     }
     public internal(set) var loadProblems: [LoadProblem] = []
     public internal(set) var helperStatus: HelperStatus = .notInstalled
-    @ObservationIgnored var modsByID: [String: Mod] = [:]
+    /// Observed like `mods`: a page that looks its mod up by id follows a reinstall, a reload or a removal.
+    var modsByID: [String: Mod] = [:]
 
     /// The system events at least one loaded mod has a command for; post only these, and observe the
     /// system only for them.
@@ -338,10 +339,7 @@ public final class ModStore {
         if developerMode {
             filesSeenUntil[id] = Date()
         }
-        let skipAccessRefresh = previous != nil && !mod.manifest.requiresPrivileges && !previous!.manifest.requiresPrivileges
-        if !skipAccessRefresh {
-            await refreshAccess()
-        }
+        await refreshAccess()
         mod.activate(panelVisible: isPanelVisible)
         return mod
     }
