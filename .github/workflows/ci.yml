@@ -52,17 +52,6 @@ jobs:
         working-directory: Packages/ToolsyPrivileged
         run: swift test
 
-      - name: Pack and validate every mod
-        run: scripts/build-mods.sh
-
-      # Each test.sh runs its mod's commands the way Toolsy does.
-      - name: Run the mods' commands
-        run: |
-          for test in Mods/*/test.sh; do
-            echo "::group::$test"
-            "$test"
-            echo "::endgroup::"
-          done
 
       - name: Build the app, universal and signed ad hoc
         run: |
@@ -72,3 +61,35 @@ jobs:
             lipo -info "$binary"
             lipo "$binary" -verify_arch arm64 x86_64
           done
+
+      - name: Pack and validate every mod
+        run: TOOLSY_MOD_BIN="$PWD/build/Toolsy.app/Contents/Helpers/toolsy-mod" scripts/build-mods.sh
+
+      # Each test.sh runs its mod's commands the way Toolsy does.
+      - name: Run the mods' commands
+        run: |
+          logs=$(mktemp -d)
+          trap 'rm -rf "$logs"' EXIT
+          pids=()
+          tests=()
+          for test in Mods/*/test.sh; do
+            name=$(basename "$(dirname "$test")")
+            "$test" >"$logs/$name.log" 2>&1 &
+            pids+=("$!")
+            tests+=("$test")
+          done
+          failed=0
+          for i in "${!pids[@]}"; do
+            test=${tests[$i]}
+            name=$(basename "$(dirname "$test")")
+            status=0
+            wait "${pids[$i]}" || status=$?
+            echo "::group::$test"
+            cat "$logs/$name.log"
+            echo "::endgroup::"
+            if [ "$status" -ne 0 ]; then
+              echo "::error::$test failed with exit $status"
+              failed=1
+            fi
+          done
+          exit "$failed"

@@ -184,7 +184,7 @@ for binary in "${binaries[@]}"; do
 done
 archive "$symbols" "$out/Toolsy-$version-dSYMs.zip"
 
-packed=$("$root/scripts/build-mods.sh")
+packed=$(TOOLSY_MOD_BIN="$app/Contents/Helpers/toolsy-mod" "$root/scripts/build-mods.sh")
 while IFS= read -r mod; do
     cp "$mod" "$out/"
 done <<< "$packed"

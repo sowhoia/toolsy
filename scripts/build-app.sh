@@ -4,6 +4,8 @@
 #   scripts/build-app.sh             release build for Apple silicon and Intel Macs (universal), with
 #                                    the helper and toolsy-mod embedded and the debug symbols of all
 #                                    three next to the app (build/*.dSYM)
+#   scripts/build-app.sh --native    release build for this Mac's architecture only (faster to
+#                                    compile, still stripped, signed and with debug symbols)
 #   scripts/build-app.sh --debug     debug build of the app for this Mac's architecture only (faster
 #                                    to compile)
 #   scripts/build-app.sh --app-only  skip the embedded tools (UI work that does not need them)
@@ -14,49 +16,54 @@ set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 configuration=release
+native=false
 app_only=false
 for argument in "$@"; do
     case "$argument" in
         --debug) configuration=debug ;;
+        --native) native=true ;;
         --app-only) app_only=true ;;
-        *) echo "usage: $0 [--debug] [--app-only]" >&2; exit 64 ;;
+        *) echo "usage: $0 [--debug] [--native] [--app-only]" >&2; exit 64 ;;
     esac
 done
 identity=${TOOLSY_SIGN_IDENTITY:--}
 build="$root/build"
 app="$build/Toolsy.app"
+work=$(mktemp -d "${TMPDIR:-/tmp}/toolsy-build-app.XXXXXX")
+trap 'rm -rf "$work"' EXIT
 # Toolsy supports both Apple silicon and Intel Macs.
-if [ "$configuration" = release ]; then
+if [ "$configuration" = release ] && [ "$native" = false ]; then
     architectures=(arm64 x86_64)
 else
     architectures=("$(uname -m)")
 fi
 
-# Swift Build uses one product path for all architectures. Keep each slice before the next build
-# replaces it; SwiftPM's older build system also works with these separate copies.
-build_slices=$(mktemp -d "${TMPDIR:-/tmp}/toolsy-build.XXXXXX")
-trap 'rm -rf "$build_slices"' EXIT
+assemble() {
+    local output=$1
+    shift
+    if [ "$#" -eq 1 ]; then
+        cp "$1" "$output"
+    else
+        lipo -create "$@" -output "$output"
+    fi
+}
 
-# Builds PRODUCT of the package in directory PACKAGE for every architecture of this build and writes
-# it to OUTPUT, as one universal file when there are several. Call it as a plain command, never
-# inside $(…): bash 3.2 ignores `set -e` there, so a failed build would go on with the old binary.
+# Builds PRODUCT of the root package for every architecture of this build and writes it to OUTPUT,
+# as one universal file when there are several. Call it as a plain command, never inside $(…):
+# bash 3.2 ignores `set -e` there, so a failed build would go on with the old binary.
 build_product() {
-    local package=$1 product=$2 product_configuration=$3 output=$4 architecture bin_path slice
+    local product=$1 product_configuration=$2 output=$3 architecture bin_path
     local slices=()
     for architecture in "${architectures[@]}"; do
         # The beta toolchain prints a "remark:" line per prebuilt module; drop them, keep everything else.
-        (cd "$package" && swift build -c "$product_configuration" --arch "$architecture" --product "$product" 2>&1) |
+        (cd "$root" && swift build -c "$product_configuration" --arch "$architecture" --product "$product" 2>&1) |
             { grep -v 'remark:' || true; } >&2
-        bin_path=$(cd "$package" && swift build -c "$product_configuration" --arch "$architecture" --show-bin-path)
-        slice="$build_slices/$product-$architecture"
-        cp "$bin_path/$product" "$slice"
-        slices+=("$slice")
+        bin_path=$(cd "$root" && swift build -c "$product_configuration" --arch "$architecture" --show-bin-path)
+        mkdir -p "$work/$architecture"
+        cp "$bin_path/$product" "$work/$architecture/$product"
+        slices+=("$work/$architecture/$product")
     done
-    if [ "${#slices[@]}" -eq 1 ]; then
-        cp "${slices[0]}" "$output"
-    else
-        lipo -create "${slices[@]}" -output "$output"
-    fi
+    assemble "$output" "${slices[@]}"
 }
 
 sign() {
@@ -81,11 +88,9 @@ slim() {
     strip -rSTx "$1"
 }
 
-# Builds a command line tool in release and signs it into Contents/Helpers.
-embed_tool() {
-    local package=$1 product=$2 identifier=$3
+finish_helper() {
+    local product=$1 identifier=$2
     local tool="$app/Contents/Helpers/$product"
-    build_product "$package" "$product" release "$tool"
     keep_symbols "$tool" "$product"
     slim "$tool"
     sign --identifier "$identifier" "$tool"
@@ -94,20 +99,69 @@ embed_tool() {
 # Whatever an earlier build left must not pass for this one's, whichever step fails.
 rm -rf "$app" "$build/Toolsy.app.dSYM" "$build/ToolsyHelper.dSYM" "$build/toolsy-mod.dSYM"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Helpers"
-build_product "$root" Toolsy "$configuration" "$app/Contents/MacOS/Toolsy"
-if [ "$configuration" = release ]; then
+
+if [ "$app_only" = true ]; then
+    build_product Toolsy "$configuration" "$app/Contents/MacOS/Toolsy"
+    if [ "$configuration" = release ]; then
+        keep_symbols "$app/Contents/MacOS/Toolsy" Toolsy.app
+        slim "$app/Contents/MacOS/Toolsy"
+    fi
+elif [ "$configuration" = release ]; then
+    # Build Toolsy, ToolsyHelper and toolsy-mod inside the root package so ToolsyShared,
+    # ToolsyEngine and ToolsyHelperXPC are compiled once per architecture instead of per sub-package.
+    # Copy each architecture's products immediately because swiftbuild shares one Products/Release path.
+    for architecture in "${architectures[@]}"; do
+        for product in Toolsy ToolsyHelper toolsy-mod; do
+            (cd "$root" && swift build -c release --arch "$architecture" --product "$product" 2>&1) |
+                { grep -v 'remark:' || true; } >&2
+        done
+        bin_path=$(cd "$root" && swift build -c release --arch "$architecture" --show-bin-path)
+        mkdir -p "$work/$architecture"
+        for product in Toolsy ToolsyHelper toolsy-mod; do
+            cp "$bin_path/$product" "$work/$architecture/$product"
+        done
+    done
+
+    collect_product() {
+        local product=$1 output=$2 architecture
+        local slices=()
+        for architecture in "${architectures[@]}"; do
+            slices+=("$work/$architecture/$product")
+        done
+        assemble "$output" "${slices[@]}"
+    }
+
+    collect_product Toolsy "$app/Contents/MacOS/Toolsy"
     keep_symbols "$app/Contents/MacOS/Toolsy" Toolsy.app
     slim "$app/Contents/MacOS/Toolsy"
+
+    collect_product ToolsyHelper "$app/Contents/Helpers/ToolsyHelper"
+    finish_helper ToolsyHelper app.toolsy.helper
+    collect_product toolsy-mod "$app/Contents/Helpers/toolsy-mod"
+    finish_helper toolsy-mod app.toolsy.mod-tool
+else
+    arch="${architectures[0]}"
+    # Run in the root package sequentially so SwiftPM shares one .build without lock contention.
+    for spec in "debug:Toolsy" "release:ToolsyHelper" "release:toolsy-mod"; do
+        cfg=${spec%%:*}
+        product=${spec#*:}
+        (cd "$root" && swift build -c "$cfg" --arch "$arch" --product "$product" 2>&1) |
+            { grep -v 'remark:' || true; } >&2
+    done
+
+    debug_bin=$(cd "$root" && swift build -c debug --arch "$arch" --show-bin-path)
+    release_bin=$(cd "$root" && swift build -c release --arch "$arch" --show-bin-path)
+    cp "$debug_bin/Toolsy" "$app/Contents/MacOS/Toolsy"
+    cp "$release_bin/ToolsyHelper" "$app/Contents/Helpers/ToolsyHelper"
+    finish_helper ToolsyHelper app.toolsy.helper
+    cp "$release_bin/toolsy-mod" "$app/Contents/Helpers/toolsy-mod"
+    finish_helper toolsy-mod app.toolsy.mod-tool
 fi
+
 cp "$root/Resources/Info.plist" "$app/Contents/Info.plist"
 cp -R "$root"/Resources/*.lproj "$app/Contents/Resources/"
 if [ -f "$root/Resources/AppIcon.icns" ]; then
     cp "$root/Resources/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"
-fi
-
-if [ "$app_only" = false ]; then
-    embed_tool "$root/Packages/ToolsyPrivileged" ToolsyHelper app.toolsy.helper
-    embed_tool "$root/Packages/ToolsyEngine" toolsy-mod app.toolsy.mod-tool
 fi
 
 # The hardened runtime (and no get-task-allow) keeps other processes of the user from
