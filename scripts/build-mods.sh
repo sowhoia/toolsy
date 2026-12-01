@@ -13,8 +13,11 @@ pids=()
 names=()
 
 validator=${TOOLSY_MOD_BIN-}
-if [ -z "$validator" ] || [ ! -x "$validator" ]; then
-    validator=""
+if [ -n "$validator" ] && [ ! -x "$validator" ]; then
+    echo "build-mods.sh: TOOLSY_MOD_BIN is not an executable: $validator" >&2
+    exit 1
+fi
+if [ -z "$validator" ]; then
     (
         cd "$root"
         # The beta toolchain prints a "remark:" line per prebuilt module; drop them, keep everything else.
