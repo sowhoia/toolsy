@@ -5,10 +5,10 @@ All notable changes to Toolsy are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.2.0] - 2026-12-01
 
-The mods are a bento grid of tiles: a click on a mod's round badge switches it, its quick controls
-work on its tile, and you choose how big each tile is.
+The mods are a bento grid of tiles you switch with a click on their badge, Toolsy runs on macOS 15
+Sequoia too, and the app does less work for the same panel.
 
 ### Mods
 
@@ -33,12 +33,39 @@ work on its tile, and you choose how big each tile is.
 - Toolsy runs on macOS 15 Sequoia too. There the panel is drawn on the system's regular material:
   Liquid Glass needs macOS 26.
 
+### Performance
+
+- Readings are taken off the main thread, and a reading that did not change no longer redraws
+  anything; the battery's health and cycle count are read once a minute.
+- A tick of a mod's state no longer redraws the dashboard: a widget's `when` is evaluated by the mod,
+  and the grid changes only when it flips.
+- Templates and expressions are parsed from UTF-8 in one pass: 1 000 renders of a page of 40
+  controls take 0.10 s instead of 0.17 s (debug build, M4, `TOOLSY_BENCHMARK=1 swift test
+  --filter renderingAPageOfFortyControls`).
+- Charts and gauges rebuild their shapes only when their size, form or colour changes; the CPU
+  detail's per-core bars are one layer-backed view; the list of processes renders once per sample.
+- Keep Awake 1.1.1 and Focus Timer 1.1.1 no longer start `jq` for every report, Network Info 1.1.1
+  asks `scutil` once, and Showcase 2.1.1 reads its traffic with one `netstat`.
+- The helper's connection no longer stays open for an hour after a call, and a mod's folder is
+  hashed in chunks instead of read whole.
+
 ### Fixes
 
 - On macOS 27 the battery detail shows the full charge again: the system moved the battery's
   capacities into `BatteryData`.
 - Network Info 1.1.1 names the Wi-Fi security on macOS 27 ("WPA3 Transition" instead of "Pairport
   Security Mode WPA3 Transition").
+- Diagnostics no longer turn a folder whose name starts with the home folder's into `~`
+  (`/Users/al` in `/Users/alice`).
+- Toolsy hides its panel at once when the Mac sleeps or Toolsy quits, instead of leaving the end of
+  its animation for later.
+
+### Build and release
+
+- `scripts/build-app.sh` compiles the app, its helper and `toolsy-mod` together, once per
+  architecture, and `--native` builds a release for this Mac only; `scripts/install.sh` uses it.
+- The example mods are built in parallel, and every package is the same byte for byte wherever it is
+  built.
 
 ## [1.1.1] - 2026-11-19
 
