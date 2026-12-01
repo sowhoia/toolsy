@@ -59,7 +59,10 @@ jobs:
           for binary in build/Toolsy.app/Contents/MacOS/Toolsy build/Toolsy.app/Contents/Helpers/ToolsyHelper \
             build/Toolsy.app/Contents/Helpers/toolsy-mod; do
             lipo -info "$binary"
-            lipo "$binary" -verify_arch arm64 x86_64
+            # One architecture per call: the lipo of Xcode 27 refuses several after -verify_arch.
+            for architecture in arm64 x86_64; do
+              lipo "$binary" -verify_arch "$architecture"
+            done
           done
 
       - name: Pack and validate every mod
