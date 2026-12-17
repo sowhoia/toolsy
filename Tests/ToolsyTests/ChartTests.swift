@@ -96,4 +96,27 @@ struct PlotDataTests {
         #expect(data.line(ofSeries: 0, in: rect).isEmpty)
         #expect(data.bars(ofSeries: 0, in: rect).isEmpty)
     }
+
+    @Test func nonFiniteSamplesAndBoundsNeverTrap() {
+        let allNonFinite = PlotData(values: [[.nan, .infinity, -.infinity]], carried: [.nan])
+        #expect(allNonFinite.range.lowerBound.isFinite && allNonFinite.range.upperBound.isFinite)
+        #expect(allNonFinite.range.lowerBound <= allNonFinite.range.upperBound)
+        #expect(allNonFinite.points(ofSeries: 0, in: rect).isEmpty)
+
+        let mixed = PlotData(values: [[.nan, 10, .infinity, 20, -.infinity]], carried: [.infinity], capacity: 5)
+        #expect(mixed.range == 8.8...21.2)
+        let mixedPoints = mixed.points(ofSeries: 0, in: rect)
+        #expect(mixedPoints.count == 2)
+        #expect(mixedPoints.allSatisfy { $0.x.isFinite && $0.y.isFinite })
+
+        let badBounds = PlotData(values: [[10, 20]], fixedMin: .nan, fixedMax: .infinity)
+        #expect(badBounds.range == 8.8...21.2)
+
+        let halfBadBounds = PlotData(values: [[10, 20]], fixedMin: -.infinity, fixedMax: 50)
+        #expect(halfBadBounds.range.lowerBound.isFinite && halfBadBounds.range.upperBound == 50)
+
+        let hugeSpan = PlotData(values: [[-Double.greatestFiniteMagnitude, Double.greatestFiniteMagnitude]])
+        #expect(hugeSpan.range.lowerBound.isFinite && hugeSpan.range.upperBound.isFinite)
+        #expect(hugeSpan.range.lowerBound <= hugeSpan.range.upperBound)
+    }
 }
