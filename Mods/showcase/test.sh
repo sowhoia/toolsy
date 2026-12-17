@@ -103,13 +103,13 @@ expect_service() {
     # group like Toolsy does.
     kill -TERM -- "-$runner" 2>/dev/null || true
     wait "$runner" 2>/dev/null || true
-    lines=$(grep -c '' "$data/out" || true)
-    if [ "$lines" -lt $((seconds - 1)) ] || [ "$lines" -gt $((seconds + 1)) ]; then
-        problem "$label: $lines lines in $seconds s: $(tail -n 1 "$data/err")"
+    line_count=$(grep -c '' "$data/out" || true)
+    if [ "$line_count" -lt $((seconds - 1)) ] || [ "$line_count" -gt $((seconds + 1)) ]; then
+        problem "$label: $line_count lines in $seconds s: $(tail -n 1 "$data/err")"
     elif ! $jq -e -n "[inputs | (type == \"object\" and ($check))] | all" "$data/out" >/dev/null 2>&1; then
         problem "$label: invalid line in: $(cat "$data/out")"
     else
-        printf 'ok   %s → %s lines, last %s\n' "$label" "$lines" "$(tail -n 1 "$data/out" | cut -c 1-120)"
+        printf 'ok   %s → %s lines, last %s\n' "$label" "$line_count" "$(tail -n 1 "$data/out" | cut -c 1-120)"
     fi
 }
 

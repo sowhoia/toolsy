@@ -175,11 +175,13 @@ struct PlotData: Equatable {
 
     /// The vertical range: `fixedMin`/`fixedMax` where given, otherwise fitted with some headroom.
     var range: ClosedRange<Double> {
+        let fixedLow = fixedMin.flatMap { $0.isFinite ? $0 : nil }
+        let fixedHigh = fixedMax.flatMap { $0.isFinite ? $0 : nil }
         var minValue: Double?
         var maxValue: Double?
-        if fixedMin == nil || fixedMax == nil {
+        if fixedLow == nil || fixedHigh == nil {
             for series in values {
-                for sample in series {
+                for sample in series where sample.isFinite {
                     if let current = minValue {
                         if sample < current { minValue = sample }
                     } else {
@@ -193,7 +195,7 @@ struct PlotData: Equatable {
                 }
             }
             for sample in carried {
-                guard let sample else { continue }
+                guard let sample, sample.isFinite else { continue }
                 if let current = minValue {
                     if sample < current { minValue = sample }
                 } else {
@@ -206,19 +208,30 @@ struct PlotData: Equatable {
                 }
             }
         }
-        var low = fixedMin ?? minValue ?? 0
-        var high = fixedMax ?? maxValue ?? 1
+        var low = fixedLow ?? minValue ?? 0
+        var high = fixedHigh ?? maxValue ?? 1
         if high <= low {
             let pad = Swift.max(abs(high) * 0.1, 1)
-            if fixedMin == nil { low -= pad }
-            if fixedMax == nil || high <= low { high = low + 2 * pad }
+            if fixedLow == nil, (low - pad).isFinite { low -= pad }
+            if fixedHigh == nil || high <= low {
+                let candidate = low + 2 * pad
+                if candidate.isFinite { high = candidate }
+            }
         } else {
-            let pad = (high - low) * 0.12
-            if fixedMin == nil { low = (low >= 0 && low - pad < 0) ? 0 : low - pad }
-            if fixedMax == nil { high += pad }
+            let span = high - low
+            if span.isFinite {
+                let pad = span * 0.12
+                if fixedLow == nil, (low - pad).isFinite {
+                    low = (low >= 0 && low - pad < 0) ? 0 : low - pad
+                }
+                if fixedHigh == nil, (high + pad).isFinite {
+                    high += pad
+                }
+            }
         }
         // Bars need a baseline inside the range.
-        if style == .bar, fixedMin == nil, low > 0 { low = 0 }
+        if style == .bar, fixedLow == nil, low > 0 { low = 0 }
+        guard low.isFinite, high.isFinite, low <= high else { return 0...1 }
         return low...high
     }
 
@@ -236,23 +249,29 @@ struct PlotData: Equatable {
 
     /// Same as `points(ofSeries:in:)`, reusing a precomputed vertical `range`.
     func points(ofSeries index: Int, in rect: CGRect, range: ClosedRange<Double>) -> [CGPoint] {
+        guard values.indices.contains(index) else { return [] }
         let samples = values[index]
         let step = step(width: rect.width)
         let span = Swift.max(range.upperBound - range.lowerBound, .ulpOfOne)
+        guard range.lowerBound.isFinite, span.isFinite else { return [] }
         let barOffset: CGFloat = style == .bar ? step / 2 : 0
-        func point(_ position: Int, _ value: Double) -> CGPoint {
+        func point(_ position: Int, _ value: Double) -> CGPoint? {
+            guard value.isFinite else { return nil }
             let fraction = (value - range.lowerBound) / span
+            guard fraction.isFinite else { return nil }
             return CGPoint(x: rect.maxX - CGFloat(samples.count - 1 - position) * step - barOffset,
                            y: rect.maxY - CGFloat(fraction) * rect.height)
         }
         let carriedSample = index < carried.count ? carried[index] : nil
         var result: [CGPoint] = []
         result.reserveCapacity(samples.count + (carriedSample == nil ? 0 : 1))
-        if let carriedSample {
-            result.append(point(-1, carriedSample))
+        if let carriedSample, let pt = point(-1, carriedSample) {
+            result.append(pt)
         }
         for i in samples.indices {
-            result.append(point(i, samples[i]))
+            if let pt = point(i, samples[i]) {
+                result.append(pt)
+            }
         }
         return result
     }
