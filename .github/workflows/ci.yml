@@ -56,6 +56,9 @@ jobs:
       - name: Build the app, universal and signed ad hoc
         run: |
           scripts/build-app.sh
+          uuids() {
+            dwarfdump --uuid "$1" | awk '{ print $2 }' | sort
+          }
           for binary in build/Toolsy.app/Contents/MacOS/Toolsy build/Toolsy.app/Contents/Helpers/ToolsyHelper \
             build/Toolsy.app/Contents/Helpers/toolsy-mod; do
             lipo -info "$binary"
@@ -63,10 +66,26 @@ jobs:
             for architecture in arm64 x86_64; do
               lipo "$binary" -verify_arch "$architecture"
             done
+            name=$(basename "$binary")
+            [ "$name" != Toolsy ] || name=Toolsy.app
+            expected=$(uuids "$binary")
+            found=$(uuids "build/$name.dSYM")
+            if [ -z "$expected" ] || [ "$found" != "$expected" ]; then
+              echo "build/$name.dSYM UUIDs do not match $binary" >&2
+              exit 1
+            fi
           done
 
       - name: Pack and validate every mod
-        run: TOOLSY_MOD_BIN="$PWD/build/Toolsy.app/Contents/Helpers/toolsy-mod" scripts/build-mods.sh
+        run: |
+          TOOLSY_MOD_BIN="$PWD/build/Toolsy.app/Contents/Helpers/toolsy-mod" scripts/build-mods.sh
+          first=$(shasum -a 256 Mods/keep-awake/build/keep-awake.toolsymod | awk '{ print $1 }')
+          Mods/keep-awake/build.sh >/dev/null
+          second=$(shasum -a 256 Mods/keep-awake/build/keep-awake.toolsymod | awk '{ print $1 }')
+          if [ "$first" != "$second" ]; then
+            echo "Mods/keep-awake/build.sh is not reproducible: $first != $second" >&2
+            exit 1
+          fi
 
       # Each test.sh runs its mod's commands the way Toolsy does; one after another, as some of them wait on
       # `sleep` and a busy runner could throw them off.

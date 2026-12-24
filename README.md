@@ -241,8 +241,10 @@ scripts/build-app.sh --debug                        # build/Toolsy.app
 ```
 
 `scripts/build-app.sh` builds universal binaries (arm64 and x86_64) and keeps their debug symbols in
-`build/*.dSYM`; `--debug` builds for this Mac only. It signs ad hoc by default; set
-`TOOLSY_SIGN_IDENTITY` to a Developer ID Application identity to sign with it and a secure timestamp.
+`build/*.dSYM`; `--native` builds a release for this Mac's architecture only, `--debug` builds a debug
+app for this Mac only, and `--app-only` skips the embedded helper and `toolsy-mod`. It signs ad hoc by
+default; set `TOOLSY_SIGN_IDENTITY` to a Developer ID Application identity to sign with it and a
+secure timestamp.
 `scripts/release.sh` makes a release from a commit tagged `vX.Y.Z` whose version Info.plist,
 `ToolsyVersion.swift` and the newest heading of the changelog agree on: it builds and checks the
 app, notarizes and staples it with the notarytool profile `TOOLSY_NOTARY_PROFILE`, packs the mods and

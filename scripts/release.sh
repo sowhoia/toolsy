@@ -106,7 +106,13 @@ binaries=("$app/Contents/MacOS/Toolsy" "$app/Contents/Helpers/ToolsyHelper" "$ap
 rm -rf "$out"
 mkdir -p "$out"
 work=$(mktemp -d "${TMPDIR:-/tmp}/toolsy-release.XXXXXX")
-trap 'rm -rf "$work"' EXIT
+cleanup() {
+    trap - EXIT INT TERM
+    rm -rf "$work"
+}
+trap cleanup EXIT
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
 
 # Without resource forks and extended attributes: no __MACOSX folder or ._ files in the archive.
 archive() {

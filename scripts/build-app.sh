@@ -30,7 +30,13 @@ identity=${TOOLSY_SIGN_IDENTITY:--}
 build="$root/build"
 app="$build/Toolsy.app"
 work=$(mktemp -d "${TMPDIR:-/tmp}/toolsy-build-app.XXXXXX")
-trap 'rm -rf "$work"' EXIT
+cleanup() {
+    trap - EXIT INT TERM
+    rm -rf "$work"
+}
+trap cleanup EXIT
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
 # Toolsy supports both Apple silicon and Intel Macs.
 if [ "$configuration" = release ] && [ "$native" = false ]; then
     architectures=(arm64 x86_64)
