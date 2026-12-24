@@ -5,6 +5,43 @@ All notable changes to Toolsy are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.1] - 2026-12-25
+
+A hardening release: the administrator helper, the mod packages, updates and the panel check more of
+what they are given, and a number of races are gone.
+
+### Security
+
+- Installing the administrator helper checks the binary's SHA-256 as root before it replaces the
+  installed one.
+- A `.toolsymod` with unsafe paths, links or special files is turned away before anything is written
+  to disk, and a file name holding wildcard characters can no longer make another archive be checked
+  instead. Signature and key files are read only if they are regular files.
+- The helper refuses XPC messages whose collections hold unexpected types instead of crashing.
+- Toolsy opens a release page only if it is on this repository's releases at GitHub.
+
+### Fixes
+
+- Closing the panel while mods are queued for installing no longer asks about the next one on the
+  closing panel.
+- A tile can be dragged when a tile's options are open above it.
+- Services: a restart that was cancelled no longer stops a service switched on again, and stopping or
+  quitting waits until the processes of a service that had exited are gone.
+- A failed install no longer leaves an administrator approval behind.
+- Charts, gauges and rates cope with readings that are not numbers.
+- On an IPv6-only network, Network Info 1.1.2 shows the stable address rather than a temporary one,
+  and it accepts VPN service names with `.` and `_`.
+- Keep Awake 1.1.2, Focus Timer 1.1.2 and Showcase 2.1.2 refuse numbers with a leading zero, which
+  the shell read as octal.
+- Versions with prerelease parts are ordered as Semantic Versioning orders them.
+- VoiceOver and Reduce Motion are honoured in more of the controls.
+
+### Mod format
+
+- `lifecycle.refresh.every` is at most 604800 seconds, and `args` and `shell` may not contain a NUL
+  character.
+- `TOOLSY_VALUE` is not set for a value longer than 32 KB; it is still on standard input.
+
 ## [1.2.0] - 2026-12-01
 
 The mods are a bento grid of tiles you switch with a click on their badge, Toolsy runs on macOS 15
