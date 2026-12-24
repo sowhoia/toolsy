@@ -16,6 +16,12 @@ struct BarGauge: View, Equatable {
     private let text: String
     private let tint: Color
     private let updatesOften: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.label == rhs.label && lhs.icon == rhs.icon && lhs.value == rhs.value && lhs.range == rhs.range
+            && lhs.text == rhs.text && lhs.tint == rhs.tint && lhs.updatesOften == rhs.updatesOften
+    }
 
     /// `updatesOften` is for values fed on a schedule (a mod's service): the text then changes at once
     /// instead of rolling its digits, which redraws glyphs on the CPU for every frame of every change.
@@ -31,6 +37,7 @@ struct BarGauge: View, Equatable {
     }
 
     var body: some View {
+        let animatesText = !updatesOften && !reduceMotion
         VStack(alignment: .leading, spacing: 6) {
             if label != nil || !text.isEmpty {
                 HStack {
@@ -39,8 +46,8 @@ struct BarGauge: View, Equatable {
                     Text(text)
                         .font(.rowValue)
                         .foregroundStyle(.secondary)
-                        .contentTransition(updatesOften ? .identity : .numericText(value: value))
-                        .animation(updatesOften ? nil : Motion.gentle, value: value)
+                        .contentTransition(animatesText ? .numericText(value: value) : .identity)
+                        .animation(animatesText ? Motion.gentle : nil, value: value)
                 }
             }
             LevelBar(fraction: fraction(value, in: range), tint: tint)
@@ -83,6 +90,12 @@ struct RingGauge: View, Equatable {
     private let size: CGFloat
     private let label: String?
     private let updatesOften: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.value == rhs.value && lhs.range == rhs.range && lhs.text == rhs.text && lhs.tint == rhs.tint
+            && lhs.size == rhs.size && lhs.label == rhs.label && lhs.updatesOften == rhs.updatesOften
+    }
 
     /// `updatesOften`: see `BarGauge`.
     init(value: Double, in range: ClosedRange<Double> = 0...100, text: String, tint: Color = .accentColor,
@@ -98,6 +111,7 @@ struct RingGauge: View, Equatable {
 
     var body: some View {
         let lineWidth = max(4, size * 0.11)
+        let animatesText = !updatesOften && !reduceMotion
         VStack(spacing: 6) {
             ZStack {
                 GaugeFill(form: .ring(lineWidth: lineWidth), fraction: fraction(value, in: range), tint: tint)
@@ -107,8 +121,8 @@ struct RingGauge: View, Equatable {
                     .minimumScaleFactor(0.6)
                     .lineLimit(1)
                     .padding(lineWidth + 2)
-                    .contentTransition(updatesOften ? .identity : .numericText(value: value))
-                    .animation(updatesOften ? nil : Motion.gentle, value: value)
+                    .contentTransition(animatesText ? .numericText(value: value) : .identity)
+                    .animation(animatesText ? Motion.gentle : nil, value: value)
             }
             .frame(width: size, height: size)
             if let label {
@@ -183,14 +197,15 @@ private final class GaugeFillView: NSView {
     }
 
     func show(_ form: GaugeFill.Form, fraction: Double, tint: NSColor, animated: Bool) {
+        let sanitized = fraction.isFinite ? Swift.min(Swift.max(fraction, 0), 1) : 0
         let formChanged = form != self.form
-        let fractionChanged = fraction != self.fraction
+        let fractionChanged = sanitized != self.fraction
         let tintChanged = tint != self.tint
         guard formChanged || fractionChanged || tintChanged else { return }
         let moves = animated && self.fraction != nil && !formChanged && fractionChanged
         let needsInitial = !hasConfiguredGeometry
         self.form = form
-        self.fraction = fraction
+        self.fraction = sanitized
         self.tint = tint
         if formChanged || tintChanged || needsInitial {
             updateGeometryAndColors()

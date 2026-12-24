@@ -103,6 +103,7 @@ struct SegmentedPicker<Value: Hashable>: View {
         .focusable(isEnabled, interactions: .activate)
         .contentShape(.focusEffect, .capsule)
         .onKeyPress(keys: [.leftArrow, .rightArrow]) { press in
+            guard !options.isEmpty else { return .ignored }
             let forward = press.key == .rightArrow
             let current = selectedIndex ?? (forward ? -1 : options.count)
             travel(to: min(max(current + (forward ? 1 : -1), 0), options.count - 1))
@@ -147,7 +148,8 @@ struct SegmentedPicker<Value: Hashable>: View {
         return CGRect(x: centre - width / 2, y: rest.midY - height / 2, width: width, height: height)
     }
 
-    private func index(at x: CGFloat) -> Int {
+    private func index(at x: CGFloat) -> Int? {
+        guard !options.isEmpty else { return nil }
         guard segmentWidth > 0 else { return selectedIndex ?? 0 }
         return min(max(Int((x - Self.padding) / segmentWidth), 0), options.count - 1)
     }
@@ -181,7 +183,7 @@ struct SegmentedPicker<Value: Hashable>: View {
     /// Moves the selection to `index`: it lifts, travels (stretching on the way) and settles. Without a
     /// selection there is nothing to lift; the new one just appears.
     private func travel(to index: Int?) {
-        guard let index else { return }
+        guard let index, options.indices.contains(index) else { return }
         let moves = index != selectedIndex || dragX != nil
         if moves, selectedIndex != nil, !reduceMotion {
             settling?.cancel()
@@ -195,6 +197,8 @@ struct SegmentedPicker<Value: Hashable>: View {
             if index != selectedIndex { selection = options[index].value }
         }
         settling?.cancel()
+        settling = nil
+        guard isLifted || stretch != 0 else { return }
         settling = Task {
             do { try await Task.sleep(for: .milliseconds(moves ? 200 : 40)) } catch { return }  // a newer press took over
             withAnimation(Motion.liquid) {
@@ -308,7 +312,7 @@ struct PickerRow<Value: Hashable>: View {
     var body: some View {
         if isSegmented {
             VStack(alignment: .leading, spacing: 6) {
-                if let label { ControlLabel(label, icon: icon) }
+                if let label { ControlLabel(label, icon: icon).accessibilityHidden(true) }
                 if options.isEmpty {
                     NoOptions(label: label, fillsWidth: true)
                 } else {
@@ -317,7 +321,7 @@ struct PickerRow<Value: Hashable>: View {
             }
         } else {
             HStack(spacing: 8) {
-                if let label { ControlLabel(label, icon: icon) }
+                if let label { ControlLabel(label, icon: icon).accessibilityHidden(true) }
                 Spacer(minLength: 8)
                 if options.isEmpty {
                     NoOptions(label: label)

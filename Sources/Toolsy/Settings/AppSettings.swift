@@ -118,7 +118,7 @@ final class AppSettings {
             try encoder.encode(saved).write(to: file, options: .atomic)
         } catch {
             // The choice holds for this run; only the next launch would not know it.
-            logger.error("settings could not be saved to \(self.file.path(percentEncoded: false), privacy: .public): \(error.localizedDescription, privacy: .public)")
+            logger.error("settings could not be saved to \(self.file.path(percentEncoded: false)): \(error.localizedDescription, privacy: .public)")
         }
     }
 
@@ -130,7 +130,7 @@ final class AppSettings {
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
             return nil  // never changed
         } catch {
-            logger.error("settings \(file.path(percentEncoded: false), privacy: .public) cannot be read: \(error.localizedDescription, privacy: .public)")
+            logger.error("settings \(file.path(percentEncoded: false)) cannot be read: \(error.localizedDescription, privacy: .public)")
             return nil
         }
         let decoder = JSONDecoder()
@@ -142,7 +142,7 @@ final class AppSettings {
             }
             return try decoder.decode(SavedSettings.self, from: data)
         } catch {
-            logger.error("settings \(file.path(percentEncoded: false), privacy: .public) are damaged: \(error.localizedDescription, privacy: .public)")
+            logger.error("settings \(file.path(percentEncoded: false)) are damaged: \(error.localizedDescription, privacy: .public)")
             return nil
         }
     }

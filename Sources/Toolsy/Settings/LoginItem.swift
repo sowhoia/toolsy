@@ -3,6 +3,19 @@ import os
 import ServiceManagement
 import ToolsyShared
 
+/// The subset of `SMAppService` that `LoginItem` needs, injectable for tests.
+protocol LoginItemService {
+    var status: SMAppService.Status { get }
+    func register() throws
+    func unregister() throws
+}
+
+private struct MainAppLoginItemService: LoginItemService {
+    var status: SMAppService.Status { SMAppService.mainApp.status }
+    func register() throws { try SMAppService.mainApp.register() }
+    func unregister() throws { try SMAppService.mainApp.unregister() }
+}
+
 /// Whether Toolsy starts at login, as `SMAppService.mainApp` reports it.
 @Observable
 final class LoginItem {
@@ -21,12 +34,13 @@ final class LoginItem {
     /// False in scripted debug runs, which must never add a login item.
     let canChange: Bool
 
-    @ObservationIgnored private let service = SMAppService.mainApp
+    @ObservationIgnored private let service: any LoginItemService
     private static let registeredOnceKey = "LoginItemRegisteredOnce"
     private static let logger = Logger(subsystem: ToolsyPaths.bundleIdentifier, category: "login-item")
 
-    init(canChange: Bool) {
+    init(canChange: Bool, service: any LoginItemService = MainAppLoginItemService()) {
         self.canChange = canChange
+        self.service = service
         refresh()
     }
 
@@ -40,6 +54,7 @@ final class LoginItem {
         }
         if newState != state {
             state = newState
+            lastError = nil
         }
     }
 
@@ -64,13 +79,15 @@ final class LoginItem {
 
     func set(_ on: Bool) {
         guard canChange else { return }
+        var caughtError: String?
         do {
             if on { try service.register() } else { try service.unregister() }
-            lastError = nil
         } catch {
-            lastError = error.localizedDescription
+            caughtError = error.localizedDescription
         }
         refresh()
+        let reachedOutcome = on ? (state == .on || state == .needsApproval) : (state == .off)
+        lastError = reachedOutcome ? nil : caughtError
     }
 
     func openSystemSettings() {

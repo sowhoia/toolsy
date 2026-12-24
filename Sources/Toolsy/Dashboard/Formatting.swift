@@ -28,8 +28,19 @@ enum Format {
         fileFormatter.string(fromByteCount: bytes)
     }
 
+    /// Upper bound for byte rates so `Int64(...)` and `log10(bits)` can never trap on extreme counter deltas.
+    private static let maxRateBytesPerSecond = Double(Int64.max / 2)
+
+    /// Clamps a finite byte rate to `0...maxRateBytesPerSecond`; returns `nil` for `NaN` or `±infinity`.
+    private static func clampedRate(_ bytesPerSecond: Double) -> Double? {
+        guard bytesPerSecond.isFinite else { return nil }
+        return min(max(bytesPerSecond, 0), maxRateBytesPerSecond)
+    }
+
+    /// Formats a byte rate. Non-finite inputs return `"—"`; negative and extreme finite values are clamped.
     static func rate(_ bytesPerSecond: Double) -> String {
-        let amount = rateFormatter.string(fromByteCount: Int64(bytesPerSecond.rounded()))
+        guard let clamped = clampedRate(bytesPerSecond) else { return "—" }
+        let amount = rateFormatter.string(fromByteCount: Int64(clamped.rounded()))
         return String(localized: "\(amount)/s")
     }
 
@@ -53,9 +64,11 @@ enum Format {
         return formatter
     }
 
-    /// Network speeds as providers state them: decimal bits per second.
+    /// Network speeds as providers state them: decimal bits per second. Non-finite inputs return `"—"`;
+    /// negative and extreme finite values are clamped.
     static func bitRate(_ bytesPerSecond: Double) -> String {
-        let bits = max(bytesPerSecond, 0) * 8
+        guard let clamped = clampedRate(bytesPerSecond) else { return "—" }
+        let bits = clamped * 8
         let exponent = min(Int(log10(max(bits, 1)) / 3), bitUnits.count - 1)
         let amount = Measurement(value: bits / pow(1000, Double(exponent)), unit: bitUnits[exponent])
             .formatted(exponent == 0 ? bitRate0 : bitRate1)

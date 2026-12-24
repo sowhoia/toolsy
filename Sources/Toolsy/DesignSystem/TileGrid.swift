@@ -138,6 +138,7 @@ struct TileGrid<Item: Identifiable, Tile: View, Accessory: View, Lifted: View, E
         /// The items when the drag began, the columns each wants, and the columns the dragged one had.
         let order: [Item.ID]
         let spans: [Int]
+        let token = UUID()
         let startIndex: Int
         let startColumns: Int
         /// Where in the tile it was grabbed.
@@ -298,7 +299,7 @@ struct TileGrid<Item: Identifiable, Tile: View, Accessory: View, Lifted: View, E
             drag = Drag(id: item.id, order: items.map(\.id), spans: spans, startIndex: start,
                         startColumns: GridPacking.pack(spans)[start].span,
                         grab: CGSize(width: value.startLocation.x - frame.minX, height: value.startLocation.y - frame.minY),
-                        geometry: geometry, reservedHeight: geometry.height(rows: rows), index: start)
+                        geometry: geometry, reservedHeight: max(geometry.height(rows: rows), frame.maxY), index: start)
             floatingFrame = frame
             withAnimation(motion) { accessoryID = nil }
         }
@@ -334,12 +335,13 @@ struct TileGrid<Item: Identifiable, Tile: View, Accessory: View, Lifted: View, E
 
     /// The floating tile glides into its slot, then the tile in the grid takes over.
     private func settle(_ current: Drag) {
+        let token = current.token
         let animation = Motion.resolve(Motion.travel, reduceMotion: reduceMotion)
         withAnimation(animation) { drag = current }
         withAnimation(animation, completionCriteria: .logicallyComplete) {
             floatingFrame = current.slotFrame(at: current.index)
         } completion: {
-            if drag?.isSettling == true { drag = nil }
+            if drag?.token == token, drag?.isSettling == true { drag = nil }
         }
     }
 }

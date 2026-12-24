@@ -57,6 +57,18 @@ final class ProcessMonitor {
         }
     }
 
+    isolated deinit {
+        stop()
+    }
+
+    private func stop() {
+        isSampling = false
+        timer?.invalidate()
+        timer = nil
+        sampling?.cancel()
+        sampling = nil
+    }
+
     /// The `count` groups that hold the most memory, largest first, among those whose memory is known.
     func largest(_ count: Int) -> [ProcessGroup] {
         Self.topK(count, from: groups, where: { $0.memory != nil }) { lhs, rhs in
@@ -173,12 +185,12 @@ final class ProcessMonitor {
 
     private func sample(startingOver: Bool = false, thenWait delay: TimeInterval) {
         let includingOtherUsers = demand[.cpu, default: 0] > 0
-        sampling = Task { [sampler] in
+        sampling = Task { [weak self, sampler] in
             let readings = await sampler.sample(startingOver: startingOver, includingOtherUsers: includingOtherUsers)
-            guard !Task.isCancelled, isSampling else { return }
-            if let readings { publish(readings) }
-            sampling = nil
-            schedule(after: delay)
+            guard let self, !Task.isCancelled, self.isSampling else { return }
+            if let readings { self.publish(readings) }
+            self.sampling = nil
+            self.schedule(after: delay)
         }
     }
 

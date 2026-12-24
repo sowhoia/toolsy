@@ -142,6 +142,10 @@ final class SystemAlerts {
         self.makeSource = makeSource
     }
 
+    isolated deinit {
+        stop()
+    }
+
     func isOn(_ alert: MacAlert) -> Bool {
         settings.alerts.contains(alert)
     }
@@ -189,8 +193,8 @@ final class SystemAlerts {
     }
 
     private func report(_ condition: AlertCondition, of alert: MacAlert) {
-        // Pressure that Toolsy's own reclaim causes neither starts nor ends an episode.
-        let level = alert == .memoryPressure && isReclaimingMemory() ? .between : condition.level
+        // Pressure that Toolsy's own reclaim causes does not start an episode, while a normal reading still re-arms one.
+        let level = alert == .memoryPressure && isReclaimingMemory() && condition.level == .alarming ? .between : condition.level
         guard episodes[alert]?.notifies(at: level) == true else { return }
         let notification = condition.notification
         post(alert, notification.title, notification.body)
@@ -214,7 +218,12 @@ final class MemoryPressureSource: AlertSource {
     private var source: (any DispatchSourceMemoryPressure)?
     private var changed: ((AlertCondition) -> Void)?
 
+    isolated deinit {
+        stop()
+    }
+
     func start(_ changed: @escaping (AlertCondition) -> Void) {
+        stop()
         self.changed = changed
         let source = DispatchSource.makeMemoryPressureSource(eventMask: [.normal, .warning, .critical], queue: .main)
         source.setEventHandler { [weak self] in
@@ -244,7 +253,12 @@ final class ThermalSource: AlertSource {
     private var observer: (any NSObjectProtocol)?
     private var changed: ((AlertCondition) -> Void)?
 
+    isolated deinit {
+        stop()
+    }
+
     func start(_ changed: @escaping (AlertCondition) -> Void) {
+        stop()
         self.changed = changed
         observer = NotificationCenter.default.addObserver(
             forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: .main
@@ -268,11 +282,11 @@ final class ThermalSource: AlertSource {
 /// `IOPSNotificationCreateRunLoopSource`, which fires when a power source changes: its charge, or the Mac moving
 /// between the adapter and the battery.
 final class BatterySource: AlertSource {
-    nonisolated(unsafe) private var runLoopSource: CFRunLoopSource?
+    private var runLoopSource: CFRunLoopSource?
     private var changed: ((AlertCondition) -> Void)?
 
-    deinit {
-        if let runLoopSource { CFRunLoopSourceInvalidate(runLoopSource) }
+    isolated deinit {
+        stop()
     }
 
     func start(_ changed: @escaping (AlertCondition) -> Void) {
@@ -307,21 +321,34 @@ final class BatterySource: AlertSource {
 /// Free space on the startup disk. Nothing reports it as it changes, so it is read when watching starts (at launch,
 /// or when the alert is switched on), when the Mac wakes, and about every 30 minutes as the system finds a moment.
 final class FreeSpaceSource: AlertSource {
+    private static let minimumSchedulerInterval: Duration = .seconds(60)
+
     private var scheduler: NSBackgroundActivityScheduler?
     private var wakeObserver: (any NSObjectProtocol)?
+    private var readTask: Task<Void, Never>?
     private var changed: ((AlertCondition) -> Void)?
     private var isFailureReported = false
+    private var lastReadStartedAt: ContinuousClock.Instant?
+
+    isolated deinit {
+        stop()
+    }
 
     func start(_ changed: @escaping (AlertCondition) -> Void) {
+        stop()
         self.changed = changed
         let scheduler = NSBackgroundActivityScheduler(identifier: "\(ToolsyPaths.bundleIdentifier).free-space-alert")
         scheduler.repeats = true
         scheduler.interval = 30 * 60
         scheduler.schedule { [weak self] completion in
-            // On a queue of the scheduler's, where the disk can take its time.
-            let reading = Result { try StorageReading.readStartupVolume().available }
-            Task { @MainActor in self?.report(reading) }
-            completion(.finished)
+            Task { @MainActor in
+                guard let self else {
+                    completion(.finished)
+                    return
+                }
+                await self.readFromScheduler()
+                completion(.finished)
+            }
         }
         self.scheduler = scheduler
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
@@ -334,10 +361,36 @@ final class FreeSpaceSource: AlertSource {
 
     /// Computing purgeable space can take a moment: off the main thread.
     private func read() {
-        Task.detached(priority: .utility) { [weak self] in
-            let reading = Result { try StorageReading.readStartupVolume().available }
-            await self?.report(reading)
+        readTask?.cancel()
+        readTask = startReadTask()
+    }
+
+    private func readFromScheduler() async {
+        guard changed != nil else { return }
+        if let active = readTask {
+            await active.value
+            return
         }
+        if let lastReadStartedAt, lastReadStartedAt.duration(to: .now) < Self.minimumSchedulerInterval {
+            return
+        }
+        let task = startReadTask()
+        readTask = task
+        await task.value
+    }
+
+    private func startReadTask() -> Task<Void, Never> {
+        lastReadStartedAt = .now
+        return Task.detached(priority: .utility) { [weak self] in
+            let reading = Result { try StorageReading.readStartupVolume().available }
+            guard !Task.isCancelled else { return }
+            await self?.finishRead(reading)
+        }
+    }
+
+    private func finishRead(_ reading: Result<Int64, any Error>) {
+        readTask = nil
+        report(reading)
     }
 
     private func report(_ reading: Result<Int64, any Error>) {
@@ -354,6 +407,9 @@ final class FreeSpaceSource: AlertSource {
     }
 
     func stop() {
+        readTask?.cancel()
+        readTask = nil
+        lastReadStartedAt = nil
         scheduler?.invalidate()
         scheduler = nil
         wakeObserver.map(NSWorkspace.shared.notificationCenter.removeObserver)

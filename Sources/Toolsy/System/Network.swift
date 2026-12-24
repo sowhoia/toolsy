@@ -7,6 +7,14 @@ nonisolated struct NetworkInterface: Equatable, Sendable {
     var bsdName: String
     var displayName: String
     var address: String?
+    let isWiFi: Bool
+
+    init(bsdName: String, displayName: String, address: String?, isWiFi: Bool = false) {
+        self.bsdName = bsdName
+        self.displayName = displayName
+        self.address = address
+        self.isWiFi = isWiFi
+    }
 }
 
 /// Download and upload rates from the 64-bit byte counters of the routing sysctl
@@ -131,8 +139,9 @@ nonisolated final class NetworkSampler {
             ipv4: SCDynamicStoreCopyValue(store, Self.globalIPv4Key),
             ipv6: SCDynamicStoreCopyValue(store, Self.globalIPv6Key)
         ) else { return nil }
-        return NetworkInterface(bsdName: bsdName, displayName: interfaceNames.displayName(of: bsdName),
-                                address: Self.address(of: bsdName))
+        let info = interfaceNames.info(of: bsdName)
+        return NetworkInterface(bsdName: bsdName, displayName: info.displayName,
+                                address: Self.address(of: bsdName), isWiFi: info.isWiFi)
     }
 
     /// The primary interface named by the store's global IPv4 entry, or by its IPv6 entry on a network
@@ -178,35 +187,54 @@ nonisolated final class NetworkSampler {
 /// The localized names of the network interfaces ("Wi-Fi", "USB 10/100/1000 LAN") by BSD name. They are read
 /// once, and again when an interface is asked for that they lack, such as an adapter plugged in since.
 nonisolated struct InterfaceNames: Sendable {
-    private var names: [String: String]?
-    private let read: @Sendable () -> [String: String]
+    struct Info: Equatable, Sendable {
+        var displayName: String
+        var isWiFi: Bool
+    }
+
+    private var interfaces: [String: Info]?
+    private let read: @Sendable () -> [String: Info]
 
     /// Uses `SCNetworkInterfaceCopyAll` off the main actor.
     init() {
-        self.read = InterfaceNames.readLocalizedNames
+        self.read = InterfaceNames.readInterfaceInfo
     }
 
     /// Custom reader for `@MainActor` test doubles.
     @MainActor
     init(read: @escaping @MainActor () -> [String: String]) {
-        self.read = { MainActor.assumeIsolated { read() } }
+        self.read = {
+            MainActor.assumeIsolated {
+                read().mapValues { Info(displayName: $0, isWiFi: false) }
+            }
+        }
+    }
+
+    /// The localized name and Wi-Fi flag of `bsdName`; "VPN" for a tunnel, which has none; else the BSD name itself.
+    mutating func info(of bsdName: String) -> Info {
+        let isTunnel = ["utun", "ipsec", "ppp"].contains { bsdName.hasPrefix($0) }
+        if interfaces == nil || (interfaces?[bsdName] == nil && !isTunnel) {
+            interfaces = read()
+        }
+        return interfaces?[bsdName] ?? Info(displayName: isTunnel ? "VPN" : bsdName, isWiFi: false)
     }
 
     /// The localized name of `bsdName`; "VPN" for a tunnel, which has none; else the BSD name itself.
     mutating func displayName(of bsdName: String) -> String {
-        let isTunnel = ["utun", "ipsec", "ppp"].contains { bsdName.hasPrefix($0) }
-        if names == nil || (names?[bsdName] == nil && !isTunnel) {
-            names = read()
-        }
-        return names?[bsdName] ?? (isTunnel ? "VPN" : bsdName)
+        info(of: bsdName).displayName
     }
 
-    static func readLocalizedNames() -> [String: String] {
+    static func readInterfaceInfo() -> [String: Info] {
         let interfaces = SCNetworkInterfaceCopyAll() as? [SCNetworkInterface] ?? []
         return Dictionary(interfaces.compactMap { interface in
             guard let bsd = SCNetworkInterfaceGetBSDName(interface) as String?,
                   let name = SCNetworkInterfaceGetLocalizedDisplayName(interface) as String? else { return nil }
-            return (bsd, name)
+            let isWiFi = (SCNetworkInterfaceGetInterfaceType(interface) as String?) == (kSCNetworkInterfaceTypeIEEE80211 as String)
+            return (bsd, Info(displayName: name, isWiFi: isWiFi))
         }, uniquingKeysWith: { first, _ in first })
+    }
+
+    static func readLocalizedNames() -> [String: String] {
+        readInterfaceInfo().mapValues(\.displayName)
     }
 }

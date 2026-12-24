@@ -26,7 +26,11 @@ nonisolated struct ReleaseVersion: Comparable, CustomStringConvertible, Sendable
         }
         let prerelease = parts.count == 2 ? parts[1].split(separator: ".", omittingEmptySubsequences: false).map(String.init) : []
         guard numbers.count == 3, numbers.allSatisfy({ $0 != nil }), parts.count == 1 || !prerelease.isEmpty,
-              prerelease.allSatisfy({ !$0.isEmpty && $0.allSatisfy { $0.isASCIIDigit || $0.isASCIILetter || $0 == "-" } })
+              prerelease.allSatisfy({ part in
+                  !part.isEmpty
+                      && part.allSatisfy { $0.isASCIIDigit || $0.isASCIILetter || $0 == "-" }
+                      && (!part.allSatisfy(\.isASCIIDigit) || part == "0" || part.first != "0")
+              })
         else { return nil }
         self.numbers = numbers.compactMap(\.self)
         self.prerelease = prerelease
@@ -46,11 +50,15 @@ nonisolated struct ReleaseVersion: Comparable, CustomStringConvertible, Sendable
         // Identifier by identifier: numbers numerically and before words, words in ASCII order; when one list
         // continues the other, the shorter comes first.
         for (left, right) in zip(lhs.prerelease, rhs.prerelease) where left != right {
-            switch (Int(left), Int(right)) {
-            case let (left?, right?): return left < right
-            case (.some, nil): return true
-            case (nil, .some): return false
-            case (nil, nil): return left < right
+            let leftNumeric = left.allSatisfy(\.isASCIIDigit)
+            let rightNumeric = right.allSatisfy(\.isASCIIDigit)
+            switch (leftNumeric, rightNumeric) {
+            case (true, true):
+                if let leftInt = Int(left), let rightInt = Int(right) { return leftInt < rightInt }
+                return left.count != right.count ? left.count < right.count : left < right
+            case (true, false): return true
+            case (false, true): return false
+            case (false, false): return left < right
             }
         }
         return lhs.prerelease.count < rhs.prerelease.count
@@ -138,7 +146,14 @@ enum UpdateCheck {
         }
         guard let answer = try? JSONDecoder().decode(Answer.self, from: data) else { throw .unexpected("not a release") }
         guard let version = ReleaseVersion(answer.tag_name) else { throw .unexpected("tag \(answer.tag_name) is no version") }
-        guard let page = URL(string: answer.html_url), page.scheme == "https", page.host() == "github.com" else {
+        guard let page = URL(string: answer.html_url),
+              page.scheme?.lowercased() == "https",
+              page.host()?.lowercased() == "github.com",
+              page.port == nil,
+              page.user() == nil,
+              page.password() == nil,
+              page.path(percentEncoded: false).hasPrefix("/sowhoia/toolsy/releases/"),
+              page.standardized.path(percentEncoded: false).hasPrefix("/sowhoia/toolsy/releases/") else {
             throw .unexpected("page \(answer.html_url) is not on GitHub")
         }
         let package = package(in: answer.assets ?? [], of: version)
@@ -181,6 +196,12 @@ enum UpdateCheck {
     /// A file of one of this repository's releases, over HTTPS.
     static func isReleaseDownload(_ url: URL) -> Bool {
         url.scheme == "https" && url.host() == "github.com" && url.path().hasPrefix("/sowhoia/toolsy/releases/download/")
+    }
+
+    static func isCancellation(_ error: any Error) -> Bool {
+        if error is CancellationError { return true }
+        if let urlError = error as? URLError, urlError.code == .cancelled { return true }
+        return false
     }
 
     /// What an error of the request means: offline for every error of a missing or broken connection.
@@ -257,12 +278,13 @@ final class UpdateChecker {
     @ObservationIgnored private let schedule: @MainActor (@escaping @MainActor () async -> Void) -> any ScheduledActivity
     @ObservationIgnored private var isRunning = false
     @ObservationIgnored private(set) var activity: (any ScheduledActivity)?
+    @ObservationIgnored private var automaticCheckTask: Task<Void, Never>?
 
     /// `mayCheckAutomatically` is false for a run that must not depend on the network (a debug run on scratch data).
     init(settings: AppSettings, running: ReleaseVersion = UpdateChecker.running, mayCheckAutomatically: Bool = true,
          fetch: @escaping () async throws -> (Data, URLResponse) = { try await UpdateCheck.session.data(for: UpdateCheck.request()) },
          announce: @escaping (LatestRelease) -> Void,
-         schedule: @escaping @MainActor (@escaping @MainActor () async -> Void) -> any ScheduledActivity = DailyActivity.init) {
+         schedule: @escaping @MainActor (@escaping @MainActor () async -> Void) -> any ScheduledActivity = { DailyActivity(work: $0) }) {
         self.settings = settings
         self.running = running
         self.mayCheckAutomatically = mayCheckAutomatically
@@ -273,6 +295,10 @@ final class UpdateChecker {
             updatedFrom = last
         }
         settings.lastRunVersion = running.description
+    }
+
+    isolated deinit {
+        stop()
     }
 
     func start() {
@@ -289,9 +315,13 @@ final class UpdateChecker {
         let wanted = isRunning && mayCheckAutomatically && settings.checksForUpdates
         if wanted, activity == nil {
             activity = schedule { [weak self] in await self?.checkAutomatically() }
-        } else if !wanted, let activity {
-            activity.invalidate()
-            self.activity = nil
+        } else if !wanted {
+            automaticCheckTask?.cancel()
+            automaticCheckTask = nil
+            if let activity {
+                activity.invalidate()
+                self.activity = nil
+            }
         }
     }
 
@@ -299,7 +329,11 @@ final class UpdateChecker {
     func checkNow() async {
         guard status != .checking else { return }
         status = .checking
-        switch await latestRelease() {
+        guard let result = await latestRelease() else {
+            status = .idle
+            return
+        }
+        switch result {
         case .success(let release) where release.version > running:
             status = .available(release)
             // Found here, it needs no notification.
@@ -314,16 +348,32 @@ final class UpdateChecker {
     }
 
     func checkAutomatically() async {
-        switch await latestRelease() {
-        case .success(let release):
-            // A check the user started meanwhile shows its own result.
-            if status != .checking { status = release.version > running ? .available(release) : .upToDate }
-            if UpdateCheck.announces(release, running: running, announced: settings.announcedVersion) {
-                settings.announcedVersion = release.version.description
-                announce(release)
+        guard isRunning, settings.checksForUpdates, !Task.isCancelled else { return }
+        automaticCheckTask?.cancel()
+        let task = Task { [weak self] in
+            guard let self else { return }
+            guard let result = await self.latestRelease() else { return }
+            guard self.isRunning, self.settings.checksForUpdates, !Task.isCancelled else { return }
+            switch result {
+            case .success(let release):
+                // A check the user started meanwhile shows its own result.
+                if self.status != .checking { self.status = release.version > self.running ? .available(release) : .upToDate }
+                if UpdateCheck.announces(release, running: self.running, announced: self.settings.announcedVersion) {
+                    self.settings.announcedVersion = release.version.description
+                    self.announce(release)
+                }
+            case .failure(let error):
+                logger.notice("the automatic check for updates failed: \(String(describing: error), privacy: .public)")
             }
-        case .failure(let error):
-            logger.notice("the automatic check for updates failed: \(String(describing: error), privacy: .public)")
+        }
+        automaticCheckTask = task
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+        if automaticCheckTask == task {
+            automaticCheckTask = nil
         }
     }
 
@@ -359,10 +409,12 @@ final class UpdateChecker {
         settings.dismissedUpdate = release.version.description
     }
 
-    private func latestRelease() async -> Result<LatestRelease, UpdateCheckError> {
+    private func latestRelease() async -> Result<LatestRelease, UpdateCheckError>? {
         do {
             let (data, response) = try await fetch()
             return .success(try UpdateCheck.release(from: data, status: (response as? HTTPURLResponse)?.statusCode ?? 0))
+        } catch where UpdateCheck.isCancellation(error) {
+            return nil
         } catch let error as UpdateCheckError {
             return .failure(error)
         } catch {
@@ -376,33 +428,74 @@ final class UpdateChecker {
 final class DailyActivity: ScheduledActivity {
     private let scheduler = NSBackgroundActivityScheduler(identifier: "\(ToolsyPaths.bundleIdentifier).update-check")
     private var initialCheck: Task<Void, Never>?
+    private var scheduledCheck: Task<Void, Never>?
+    private var isInvalidated = false
+    private var isChecking = false
+    private var lastCheck: ContinuousClock.Instant?
+    private let minimumInterval: Duration
 
-    init(work: @escaping @MainActor () async -> Void) {
+    init(work: @escaping @MainActor () async -> Void,
+         initialDelay: Duration = .seconds(60),
+         minimumInterval: Duration = .seconds(60 * 60)) {
+        self.minimumInterval = minimumInterval
         // Run the initial check once after a short delay rather than mutating the scheduler's interval after scheduling.
-        initialCheck = Task {
+        initialCheck = Task { [weak self] in
             do {
-                try await Task.sleep(for: .seconds(60), tolerance: .seconds(60))
+                try await Task.sleep(for: initialDelay, tolerance: initialDelay)
             } catch {
                 return
             }
-            await work()
+            await self?.run(work)
         }
 
         scheduler.repeats = true
         scheduler.qualityOfService = .utility
         scheduler.interval = 24 * 60 * 60
         scheduler.tolerance = 60 * 60
-        scheduler.schedule { completion in
-            Task { @MainActor in
-                await work()
-                completion(.finished)
+        scheduler.schedule { [weak self] completion in
+            Task { @MainActor [weak self] in
+                defer { completion(.finished) }
+                guard let self, !self.isInvalidated else { return }
+                await self.runScheduled(work)
             }
         }
     }
 
+    isolated deinit {
+        invalidate()
+    }
+
+    private func run(_ work: @escaping @MainActor () async -> Void) async {
+        guard !isInvalidated, !Task.isCancelled, !isChecking else { return }
+        let now = ContinuousClock.now
+        if let lastCheck, now - lastCheck < minimumInterval {
+            return
+        }
+        isChecking = true
+        lastCheck = now
+        defer { isChecking = false }
+        await work()
+    }
+
+    private func runScheduled(_ work: @escaping @MainActor () async -> Void) async {
+        scheduledCheck?.cancel()
+        let task = Task<Void, Never> { [weak self] in
+            guard let self else { return }
+            await self.run(work)
+        }
+        scheduledCheck = task
+        await task.value
+        if scheduledCheck == task {
+            scheduledCheck = nil
+        }
+    }
+
     func invalidate() {
+        isInvalidated = true
         initialCheck?.cancel()
         initialCheck = nil
+        scheduledCheck?.cancel()
+        scheduledCheck = nil
         scheduler.invalidate()
     }
 }

@@ -50,4 +50,29 @@ struct DiagnosticsTests {
         #expect(report.contains("«~»!"))
         #expect(report.contains("/Users/al-old /Users/al_2 /Users/al.bak\n"), "other folders whose names start with the home folder's")
     }
+
+    @Test func redactHomeHandlesPunctuationCaseAndPercentEncoding() {
+        // Continuation characters must NOT match.
+        let continuations = "/Users/alice /Users/al2 /Users/al_work /Users/al-work /Users/al.smith"
+        #expect(Diagnostics.redactHome("/Users/al", in: continuations) == continuations)
+
+        // Punctuation boundaries MUST match.
+        let punctuated = "see `/Users/al`, </Users/al>, /Users/al!, /Users/al?x=1, /Users/al#top, /Users/al... and /Users/al."
+        #expect(Diagnostics.redactHome("/Users/al", in: punctuated)
+                == "see `~`, <~>, ~!, ~?x=1, ~#top, ~... and ~.")
+
+        // Case-insensitive matching.
+        let mixedCase = "/USERS/AL/Library and /users/Al/Documents but not /USERS/ALICE/Library"
+        #expect(Diagnostics.redactHome("/Users/al", in: mixedCase)
+                == "~/Library and ~/Documents but not /USERS/ALICE/Library")
+
+        // Percent-encoded home paths (spaces and non-ASCII).
+        let spaced = "file:///Users/John%20Doe/Library and file:///users/john%20doe/Mods and /Users/John Doe/Logs"
+        #expect(Diagnostics.redactHome("/Users/John Doe", in: spaced)
+                == "file://~/Library and file://~/Mods and ~/Logs")
+
+        let accented = "file:///Users/Jos%C3%A9/Mods and file:///Users/Jose%CC%81/Logs and /Users/José/Mods"
+        #expect(Diagnostics.redactHome("/Users/José", in: accented)
+                == "file://~/Mods and file://~/Logs and ~/Mods")
+    }
 }

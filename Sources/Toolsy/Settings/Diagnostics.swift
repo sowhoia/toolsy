@@ -71,19 +71,40 @@ enum Diagnostics {
         return redactHome(home, in: report)
     }
 
-    /// Replaces `home` with `~` only on path/token boundaries so `/Users/al` never mangles `/Users/alice`.
-    private static func redactHome(_ home: String, in text: String) -> String {
+    /// Replaces `home` (and its percent-encoded URL form) with `~` only on path/token boundaries so
+    /// `/Users/al` never mangles `/Users/alice`, matching case-insensitively like default macOS APFS.
+    static func redactHome(_ home: String, in text: String) -> String {
         var normalized = home
         while normalized.count > 1, normalized.hasSuffix("/") {
             normalized.removeLast()
         }
         guard normalized.count > 1 else { return text }
 
+        var targets = [normalized]
+        let encodedForms = [
+            URL(filePath: normalized, directoryHint: .notDirectory).path(percentEncoded: true),
+            normalized.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
+        ]
+        for candidate in encodedForms {
+            guard var encoded = candidate else { continue }
+            while encoded.count > 1, encoded.hasSuffix("/") {
+                encoded.removeLast()
+            }
+            if encoded.count > 1, !targets.contains(where: { $0.lowercased() == encoded.lowercased() }) {
+                targets.append(encoded)
+            }
+        }
+        return targets.reduce(text) { current, target in
+            redactTarget(target, in: current)
+        }
+    }
+
+    private static func redactTarget(_ target: String, in text: String) -> String {
         var result = ""
         result.reserveCapacity(text.count)
         var cursor = text.startIndex
         var searchStart = text.startIndex
-        while let range = text.range(of: normalized, range: searchStart..<text.endIndex) {
+        while let range = text.range(of: target, options: .caseInsensitive, range: searchStart..<text.endIndex) {
             let atBoundary = isHomeBoundary(in: text, at: range.upperBound)
             if atBoundary {
                 result.append(contentsOf: text[cursor..<range.lowerBound])
@@ -99,20 +120,20 @@ enum Diagnostics {
     private static func isHomeBoundary(in text: String, at index: String.Index) -> Bool {
         guard index < text.endIndex else { return true }
         let character = text[index]
-        if isSimpleHomeBoundary(character) {
-            return true
+        if isHomeContinuation(character) {
+            return false
         }
         if character == "." {
             let next = text.index(after: index)
-            return next == text.endIndex || isSimpleHomeBoundary(text[next])
+            return next == text.endIndex || !isHomeContinuation(text[next])
         }
-        return false
+        return true
     }
 
-    /// Whether a path that reached `character` has ended: anything but what continues a folder's name, so the home
-    /// folder is hidden before any punctuation or quote mark, in any language, but `/Users/al` stays in `/Users/alice`.
-    private static func isSimpleHomeBoundary(_ character: Character) -> Bool {
-        !(character.isLetter || character.isNumber || "-_@.".contains(character))
+    /// What continues a folder's name: before anything else, punctuation of any language included, the home folder
+    /// is hidden, but `/Users/al` stays in `/Users/alice`.
+    private static func isHomeContinuation(_ character: Character) -> Bool {
+        character.isLetter || character.isNumber || "-_@".contains(character)
     }
 
     private static func text(for status: HelperStatus) -> String {

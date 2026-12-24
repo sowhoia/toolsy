@@ -45,6 +45,10 @@ final class SystemEventMonitor {
         self.makeSource = makeSource
     }
 
+    isolated deinit {
+        stop()
+    }
+
     func start() {
         guard !isRunning else { return }
         isRunning = true
@@ -94,7 +98,8 @@ final class SystemEventMonitor {
         settling?.cancel()
         settling = Task { [weak self, networkSettle] in
             do { try await Task.sleep(for: networkSettle) } catch { return }  // cancelled by a later callback
-            self?.changed(condition, of: event)
+            guard let self, !Task.isCancelled, self.isRunning, self.sources[event] != nil else { return }
+            self.changed(condition, of: event)
         }
     }
 
@@ -124,7 +129,12 @@ final class WakeSource: SystemEventSource {
     private var observer: (any NSObjectProtocol)?
     private var changed: ((String?) -> Void)?
 
+    isolated deinit {
+        stop()
+    }
+
     func start(_ changed: @escaping (String?) -> Void) -> String? {
+        stop()
         self.changed = changed
         observer = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
@@ -234,18 +244,18 @@ nonisolated private func releaseNetworkSource(_ info: UnsafeRawPointer) {
 /// (battery, UPS) power, and the providing source as the condition. Unlike `IOPSNotificationCreateRunLoopSource`
 /// it does not fire for every change of the charge.
 final class PowerSource: SystemEventSource {
-    nonisolated(unsafe) private var runLoopSource: CFRunLoopSource?
+    private var runLoopSource: CFRunLoopSource?
     private var changed: ((String?) -> Void)?
 
-    deinit {
-        if let runLoopSource { CFRunLoopSourceInvalidate(runLoopSource) }
+    isolated deinit {
+        stop()
     }
 
     func start(_ changed: @escaping (String?) -> Void) -> String? {
         stop()
         self.changed = changed
-        // Unretained: the run loop source is invalidated in `stop`, and run loop callbacks are synchronous on the
-        // main thread, so none can arrive after it.
+        // Unretained: the run loop source is invalidated in `stop` and `deinit`, and run loop callbacks are
+        // synchronous on the main thread, so none can arrive after invalidation.
         guard let source = IOPSCreateLimitedPowerNotification({ info in
             let source = Unmanaged<PowerSource>.fromOpaque(info!).takeUnretainedValue()  // the context passed below
             MainActor.assumeIsolated {

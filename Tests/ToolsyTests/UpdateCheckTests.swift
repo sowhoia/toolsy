@@ -69,8 +69,42 @@ struct ReleaseVersionTests {
 
     @Test func malformedTagsAreNoVersions() {
         for tag in ["", "v", "latest", "1", "1.2", "1.2.3.4", "1.x.0", "1..0", "1.02.0", "-1.2.0", " 1.2.0", "1.2.0 ",
-                    "1.2.0-", "1.2.0-beta..1", "1.2.0-beta_1", "vv1.2.0", "１.2.0", "99999999999999999999.0.0"] {
+                    "1.2.0-", "1.2.0-beta..1", "1.2.0-beta_1", "vv1.2.0", "１.2.0", "99999999999999999999.0.0",
+                    "1.2.0-01", "1.2.0-00", "1.2.0-alpha.01"] {
             #expect(ReleaseVersion(tag) == nil, "\(tag)")
+        }
+        // Valid SemVer 2.0.0 prerelease identifiers: single "0" and alphanumeric identifiers starting with "0".
+        for tag in ["1.2.0-0", "1.2.0-0a", "1.2.0-01a", "1.2.0-alpha.0", "1.2.0--1"] {
+            #expect(ReleaseVersion(tag) != nil, "\(tag)")
+        }
+    }
+
+    @Test func prereleaseOrderingIsAStrictWeakOrder() {
+        // Numeric identifiers (digits only) come before alphanumeric identifiers (including "-1"),
+        // even for numeric identifiers larger than Int.max.
+        let ordered = [
+            "1.2.0-0",
+            "1.2.0-1",
+            "1.2.0-2",
+            "1.2.0-10",
+            "1.2.0-999999999999999999999",
+            "1.2.0--1",
+            "1.2.0--2",
+            "1.2.0-01a",
+            "1.2.0-0a",
+            "1.2.0-alpha",
+            "1.2.0-alpha.0",
+            "1.2.0-alpha.1",
+            "1.2.0-beta",
+            "1.2.0",
+        ].map(version)
+
+        for i in ordered.indices {
+            #expect(!(ordered[i] < ordered[i]), "irreflexive: \(ordered[i])")
+            for j in ordered.indices where i < j {
+                #expect(ordered[i] < ordered[j], "\(ordered[i]) < \(ordered[j])")
+                #expect(!(ordered[j] < ordered[i]), "asymmetric: \(ordered[j]) !< \(ordered[i])")
+            }
         }
     }
 
@@ -103,10 +137,19 @@ struct LatestReleaseTests {
         #expect(failure(Data("<html>".utf8)) == .unexpected("not a release"))
         #expect(failure(Data(#"{"html_url": "https://github.com/sowhoia/toolsy"}"#.utf8)) == .unexpected("not a release"))
         #expect(failure(answer(tag: "nightly")) == .unexpected("tag nightly is no version"))
-        // The Download button opens the page: only GitHub's, over HTTPS.
+        // The Download button opens the page: only Toolsy's releases on GitHub, over HTTPS, with no port or userinfo.
         #expect(failure(answer(page: "http://github.com/sowhoia/toolsy/releases/tag/v1.2.0")) != nil)
-        #expect(failure(answer(page: "https://github.com.example.net/toolsy")) != nil)
+        #expect(failure(answer(page: "https://github.com.example.net/sowhoia/toolsy/releases/tag/v1.2.0")) != nil)
         #expect(failure(answer(page: "file:///Applications")) != nil)
+        #expect(failure(answer(page: "https://github.com/other/repo/releases/tag/v1.2.0")) != nil)
+        #expect(failure(answer(page: "https://github.com/sowhoia/other/releases/tag/v1.2.0")) != nil)
+        #expect(failure(answer(page: "https://github.com/sowhoia/toolsy/issues/1")) != nil)
+        #expect(failure(answer(page: "https://user@github.com/sowhoia/toolsy/releases/tag/v1.2.0")) != nil)
+        #expect(failure(answer(page: "https://user:pass@github.com/sowhoia/toolsy/releases/tag/v1.2.0")) != nil)
+        #expect(failure(answer(page: "https://github.com:8443/sowhoia/toolsy/releases/tag/v1.2.0")) != nil)
+        #expect(failure(answer(page: "https://github.com:443/sowhoia/toolsy/releases/tag/v1.2.0")) != nil)
+        #expect(failure(answer(page: "https://github.com/sowhoia/toolsy/releases/../../other/repo")) != nil)
+        #expect(failure(answer(page: "HTTPS://GITHUB.COM/sowhoia/toolsy/releases/tag/v1.2.0")) == nil)
     }
 
     @Test func theAnswerNamesTheFilesToolsyInstalls() throws {
@@ -368,5 +411,40 @@ struct UpdateCheckerTests {
         try await #require(fixture.scheduled.first).work()
         #expect(fixture.recorder.announced.isEmpty)
         fixture.cleanUp()
+    }
+
+    @Test func stoppingDuringAutomaticCheckDoesNotApplyOrAnnounce() async throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: "ToolsyUpdates-\(UUID().uuidString)/Settings.json")
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        let settings = AppSettings(file: file)
+        var announced: [String] = []
+        var fetchContinuation: CheckedContinuation<(Data, URLResponse), any Error>?
+        var activity: FakeActivity?
+        let checker = UpdateChecker(
+            settings: settings, running: version("1.1.0"),
+            fetch: {
+                try await withCheckedThrowingContinuation { continuation in
+                    fetchContinuation = continuation
+                }
+            },
+            announce: { announced.append($0.version.description) },
+            schedule: { work in
+                let fake = FakeActivity(work: work)
+                activity = fake
+                return fake
+            }
+        )
+        checker.start()
+        let work = try #require(activity?.work)
+        let runningCheck = Task { await work() }
+        while fetchContinuation == nil {
+            await Task.yield()
+        }
+        checker.stop()
+        let response = HTTPURLResponse(url: UpdateCheck.endpoint, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        fetchContinuation?.resume(returning: (answer(), response))
+        await runningCheck.value
+        #expect(checker.status == .idle)
+        #expect(announced.isEmpty)
     }
 }

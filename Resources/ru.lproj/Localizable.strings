@@ -392,7 +392,6 @@
 "Installing Toolsy %@…" = "Установка Toolsy %@…";
 "Restarting Toolsy…" = "Перезапуск Toolsy…";
 "Toolsy %@ wasn’t installed" = "Toolsy %@ не установлен";
-"%@ of %@" = "%@ из %@";
 "Download progress" = "Ход загрузки";
 "Toolsy checks the update, puts it in place and restarts by itself." = "Toolsy проверит обновление, установит его и перезапустится сам.";
 "The new version opens in a moment." = "Новая версия откроется через несколько секунд.";

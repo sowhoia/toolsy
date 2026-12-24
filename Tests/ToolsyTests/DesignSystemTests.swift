@@ -53,10 +53,10 @@ struct SampleHistoryTests {
 }
 
 struct SystemReadingTests {
-    @Test func cpuLoadNeedsABaselineAndStaysInRange() throws {
+    @Test func cpuLoadNeedsABaselineAndStaysInRange() async throws {
         let sampler = CPUSampler()
         #expect(sampler.sample() == nil)
-        Thread.sleep(forTimeInterval: 0.2)
+        try await Task.sleep(for: .milliseconds(200))
         let load = try #require(sampler.sample())
         #expect((0...1).contains(load.total))
         #expect(load.cores.count == ProcessInfo.processInfo.processorCount)

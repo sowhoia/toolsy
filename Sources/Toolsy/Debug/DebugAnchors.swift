@@ -44,12 +44,20 @@ enum DebugAnchors {
 private struct DebugAnchorModifier: ViewModifier {
     let name: String
     @State private var owner = UUID()
+    @State private var lastFrame: CGRect?
 
     func body(content: Content) -> some View {
         if DebugAnchors.isRecording {
             content
-                .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) {
-                    DebugAnchors.report(name, owner: owner, frame: $0)
+                .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { frame in
+                    lastFrame = frame
+                    DebugAnchors.report(name, owner: owner, frame: frame)
+                }
+                .onChange(of: name) { old, new in
+                    DebugAnchors.remove(old, owner: owner)
+                    if let lastFrame {
+                        DebugAnchors.report(new, owner: owner, frame: lastFrame)
+                    }
                 }
                 .onDisappear { DebugAnchors.remove(name, owner: owner) }
         } else {

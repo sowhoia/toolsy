@@ -401,8 +401,11 @@ private final class PlotView: NSView {
             }
         }
         let animatesSlide = continues && slides && bounds.width > 0
-        if !animatesSlide && !next.carried.isEmpty {
-            next.carried = []
+        if !animatesSlide {
+            canvas.removeAnimation(forKey: "slide")
+            if !next.carried.isEmpty {
+                next.carried = []
+            }
         }
         data = next
         self.tints = tints
@@ -432,6 +435,7 @@ private final class PlotView: NSView {
     override func layout() {
         super.layout()
         guard bounds.size != lastDrawnSize, !bounds.isEmpty else { return }
+        canvas.removeAnimation(forKey: "slide")
         draw()
     }
 

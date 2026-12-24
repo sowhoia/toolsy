@@ -40,10 +40,7 @@ struct PageScaffold<Accessory: View, Content: View>: View {
                     }
                     .scrollIndicators(.automatic)
                     .onScrollGeometryChange(for: ScrollEdges.self, of: ScrollEdges.init) { _, new in
-                        guard new != edges else { return }
-                        withAnimation(Motion.fade) {
-                            edges = new
-                        }
+                        if new != edges { edges = new }
                     }
                     .mask { EdgeFadeMask(edges: edges) }
                     .debugAnchor("scroll")
@@ -102,6 +99,7 @@ private struct EdgeFadeMask: View {
             LinearGradient(colors: [.black, .black.opacity(edges.bottom ? 0 : 1)], startPoint: .top, endPoint: .bottom)
                 .frame(height: fade)
         }
+        .animation(Motion.fade, value: edges)
     }
 }
 

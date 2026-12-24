@@ -16,7 +16,6 @@ nonisolated struct SystemSnapshot: Sendable {
     var memory: MemoryReading??
     var battery: BatteryReading??
     var interface: NetworkInterface??
-    var storage: StorageReading?
 }
 
 /// Owns all low-level system samplers and runs every sysctl, Mach, IOKit and configd call off the main actor.
@@ -28,6 +27,7 @@ actor SystemSamplerEngine {
     private let gpuReader: GPUReader?
     private var baselined: Set<SystemMetric> = []
     private var generation: UInt64 = 0
+    private var startedGeneration: UInt64 = 0
 
     init(batteryReader: sending BatteryReader?, gpuReader: sending GPUReader?) {
         self.batteryReader = batteryReader
@@ -40,7 +40,9 @@ actor SystemSamplerEngine {
             return SystemSnapshot()
         }
         self.generation = generation
-        if resetAll {
+        let isNewGeneration = generation > startedGeneration
+        if isNewGeneration {
+            startedGeneration = generation
             cpuSampler.reset()
             networkSampler.reset()
             diskSampler.reset()
@@ -48,6 +50,9 @@ actor SystemSamplerEngine {
         }
         var snapshot = SystemSnapshot()
         for metric in metrics {
+            if resetAll && !isNewGeneration && baselined.contains(metric) {
+                continue
+            }
             switch metric {
             case .cpu:
                 cpuSampler.reset()
@@ -69,7 +74,7 @@ actor SystemSamplerEngine {
             case .battery:
                 snapshot.battery = .some(batteryReader?.read())
             case .storage:
-                snapshot.storage = Self.readStorage()
+                break
             }
         }
         return snapshot
@@ -121,15 +126,13 @@ actor SystemSamplerEngine {
         if shown.contains(.battery), tick.isMultiple(of: 5) {
             snapshot.battery = .some(batteryReader?.read())
         }
-        if shown.contains(.storage), tick.isMultiple(of: 30) {
-            snapshot.storage = Self.readStorage()
-        }
         return snapshot
     }
 
     func stop(generation: UInt64) {
         guard generation >= self.generation else { return }
         self.generation = generation
+        startedGeneration = max(startedGeneration, generation)
         cpuSampler.reset()
         networkSampler.reset()
         diskSampler.reset()
@@ -138,15 +141,6 @@ actor SystemSamplerEngine {
 
     func readPrimaryInterface() -> NetworkInterface? {
         networkSampler.primaryInterface()
-    }
-
-    private static func readStorage() -> StorageReading? {
-        do {
-            return try StorageReading.readStartupVolume()
-        } catch {
-            FileHandle.standardError.write(Data("Toolsy: reading the startup volume failed: \(error)\n".utf8))
-            return nil
-        }
     }
 }
 
@@ -185,10 +179,12 @@ final class SystemMonitor {
     private(set) var diskWriteHistory = SampleHistory(capacity: 60)
 
     @ObservationIgnored private let engine: SystemSamplerEngine
+    @ObservationIgnored private let readStorage: @Sendable () throws -> StorageReading
     @ObservationIgnored private var samplingTask: Task<Void, Never>?
     @ObservationIgnored private var addedMetricsTask: Task<Void, Never>?
     @ObservationIgnored private var pendingAddedMetrics: Set<SystemMetric> = []
     @ObservationIgnored private var interfaceTask: Task<Void, Never>?
+    @ObservationIgnored private var storageTask: Task<Void, Never>?
     @ObservationIgnored private var sessionGeneration: UInt64 = 0
 
     /// The primary interface's name and address are read when sampling starts, and kept up to
@@ -212,10 +208,19 @@ final class SystemMonitor {
         didSet {
             guard isRunning else { return }
             let added = shownMetrics.subtracting(oldValue)
+            if !shownMetrics.contains(.storage) {
+                storageTask?.cancel()
+                storageTask = nil
+            }
             pendingAddedMetrics.formIntersection(shownMetrics)
             guard !added.isEmpty else { return }
             clearHistories(for: added)
-            pendingAddedMetrics.formUnion(added)
+            if added.contains(.storage) {
+                refreshStorage()
+            }
+            let addedForEngine = added.subtracting([.storage])
+            guard !addedForEngine.isEmpty else { return }
+            pendingAddedMetrics.formUnion(addedForEngine)
             let toBegin = pendingAddedMetrics
             let gen = sessionGeneration
             addedMetricsTask?.cancel()
@@ -228,7 +233,9 @@ final class SystemMonitor {
         }
     }
 
-    init(simulateNoBattery: Bool = false, hasBattery: Bool? = nil) {
+    init(simulateNoBattery: Bool = false, hasBattery: Bool? = nil,
+         readStorage: @escaping @Sendable () throws -> StorageReading = StorageReading.readStartupVolume) {
+        self.readStorage = readStorage
         let batteryPresent = simulateNoBattery ? false : (hasBattery ?? BatteryReader.isPresent)
         let batteryReader = batteryPresent ? BatteryReader() : nil
         let gpuReader = GPUReader()
@@ -241,6 +248,10 @@ final class SystemMonitor {
         engine = SystemSamplerEngine(batteryReader: batteryReader, gpuReader: gpuReader)
     }
 
+    isolated deinit {
+        stop()
+    }
+
     var isRunning: Bool { samplingTask != nil }
 
     func start() {
@@ -251,7 +262,7 @@ final class SystemMonitor {
         updateUptime()
         sessionGeneration &+= 1
         let gen = sessionGeneration
-        let initialMetrics = shownMetrics
+        let initialMetrics = shownMetrics.subtracting([.storage])
         samplingTask = Task { [weak self, engine] in
             let initial = await engine.begin(metrics: initialMetrics, generation: gen, resetAll: true)
             if let self {
@@ -287,6 +298,9 @@ final class SystemMonitor {
                     self.apply(snapshot, recordHistory: true)
                     self.updateThermalState()
                     self.updateUptime()
+                    if params.shown.contains(.storage), tick.isMultiple(of: 30) {
+                        self.refreshStorage()
+                    }
                 } else {
                     await engine.stop(generation: gen)
                     return
@@ -298,6 +312,9 @@ final class SystemMonitor {
                 }
             }
         }
+        if shownMetrics.contains(.storage) {
+            refreshStorage()
+        }
     }
 
     func stop() {
@@ -308,10 +325,35 @@ final class SystemMonitor {
         pendingAddedMetrics.removeAll()
         interfaceTask?.cancel()
         interfaceTask = nil
+        storageTask?.cancel()
+        storageTask = nil
         sessionGeneration &+= 1
         let gen = sessionGeneration
         Task { [engine] in
             await engine.stop(generation: gen)
+        }
+    }
+
+    private func refreshStorage() {
+        guard isRunning, shownMetrics.contains(.storage) else { return }
+        let gen = sessionGeneration
+        let readStorage = self.readStorage
+        storageTask?.cancel()
+        storageTask = Task.detached(priority: .utility) { [weak self] in
+            let reading: StorageReading?
+            do {
+                reading = try readStorage()
+            } catch {
+                FileHandle.standardError.write(Data("Toolsy: reading the startup volume failed: \(error)\n".utf8))
+                reading = nil
+            }
+            await MainActor.run { [weak self] in
+                guard let self, !Task.isCancelled, self.isRunning, self.sessionGeneration == gen,
+                      self.shownMetrics.contains(.storage) else { return }
+                if let reading, self.storage != reading {
+                    self.storage = reading
+                }
+            }
         }
     }
 
@@ -375,9 +417,6 @@ final class SystemMonitor {
         }
         if let primary = snapshot.interface {
             if interface != primary { interface = primary }
-        }
-        if let reading = snapshot.storage {
-            if storage != reading { storage = reading }
         }
     }
 

@@ -29,16 +29,20 @@ extension ModsModel {
     func startInstallLoop() {
         guard isStarted, installLoop == nil, !pendingInstalls.isEmpty else { return }
         installLoop = Task {
+            defer { installLoop = nil }
             while !pendingInstalls.isEmpty {
                 let url = pendingInstalls.removeFirst()
                 await installOne(url)
+                if !(panel.isVisible && panel.isPresented) {
+                    pendingInstalls.removeAll()
+                    break
+                }
             }
-            installLoop = nil
         }
     }
 
     private func installOne(_ url: URL) async {
-        if !panel.isVisible { presentPanel() }
+        if !(panel.isVisible && panel.isPresented) { presentPanel() }
         isInstalling = true
         defer { isInstalling = false }
         let prepared: PreparedInstall
@@ -48,7 +52,8 @@ extension ModsModel {
             await notify(String(localized: "Couldn’t install “\(url.lastPathComponent)”"), error.localizedDescription)
             return
         }
-        guard panel.isVisible, await panel.ask(Self.confirmation(for: prepared, helperStatus: store.helperStatus)) else {
+        guard panel.isVisible && panel.isPresented,
+              await panel.ask(Self.confirmation(for: prepared, helperStatus: store.helperStatus)) else {
             store.discardInstall(prepared)
             return
         }
@@ -68,7 +73,7 @@ extension ModsModel {
                     dashboard.add(.mod(mod.id, widget: widget.id))
                 }
             }
-            if panel.isVisible { panel.push(.mod(mod.id)) }
+            if panel.isVisible && panel.isPresented { panel.push(.mod(mod.id)) }
         } catch {
             if privileged { panel.dismissProgress() }
             // Dismissing the password prompt is an answer: nothing was installed, nothing to report.

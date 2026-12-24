@@ -64,4 +64,68 @@ struct SystemMonitorTests {
             #expect(uptime.truncatingRemainder(dividingBy: 60) == 0)
         }
     }
+
+    @Test func startingThenImmediatelySettingShownMetricsDoesNotWipeBaselines() async throws {
+        // Direct engine interleaving: shownMetrics.didSet's begin(resetAll: false) arrives before start()'s begin(resetAll: true)
+        // for the exact same generation.
+        let engine = SystemSamplerEngine(batteryReader: nil, gpuReader: nil)
+        _ = await engine.begin(metrics: [.cpu], generation: 1, resetAll: false)
+        _ = await engine.begin(metrics: [], generation: 1, resetAll: true)
+        // A load is the difference of two counters that advance every few milliseconds.
+        try await Task.sleep(for: .milliseconds(100))
+        let tickSnapshot = await engine.tick(shown: [.cpu], wantsInterface: false, tick: 1, generation: 1)
+        #expect(tickSnapshot.cpu != nil, "a second begin(resetAll: true) in the same generation must not wipe baselines")
+
+        // End-to-end SystemMonitor: start() followed synchronously by setting shownMetrics.
+        let monitor = SystemMonitor()
+        monitor.start()
+        monitor.shownMetrics = [.cpu, .memory]
+        defer { monitor.stop() }
+        try await waitUntil("memory and cpu after immediate shownMetrics update") {
+            monitor.memory != nil && monitor.cpu != nil && !monitor.cpuHistory.values.isEmpty
+        }
+        #expect(monitor.memory != nil)
+        #expect(monitor.cpu != nil)
+    }
+
+    @Test func storageReadsAreDecoupledFromSamplerTicksAndRespectStop() async throws {
+        let gate = DispatchSemaphore(value: 0)
+        let expected = StorageReading(volumeName: "Test SSD", total: 500_000_000_000, available: 123_000_000_000)
+        let monitor = SystemMonitor(readStorage: {
+            gate.wait()
+            return expected
+        })
+        monitor.shownMetrics = [.cpu, .storage]
+        monitor.start()
+        defer {
+            monitor.stop()
+            gate.signal()
+        }
+
+        // CPU ticks proceed without waiting for the blocked storage read.
+        try await waitUntil("cpu tick while storage read is blocked") {
+            !monitor.cpuHistory.values.isEmpty
+        }
+        #expect(monitor.storage == nil)
+
+        // Unblocking the storage read delivers the reading asynchronously.
+        gate.signal()
+        try await waitUntil("storage reading arrives") {
+            monitor.storage == expected
+        }
+
+        // A storage read that finishes after stop() must not overwrite state.
+        let staleGate = DispatchSemaphore(value: 0)
+        let stale = StorageReading(volumeName: "Stale SSD", total: 100, available: 50)
+        let stoppedMonitor = SystemMonitor(readStorage: {
+            staleGate.wait()
+            return stale
+        })
+        stoppedMonitor.shownMetrics = [.storage]
+        stoppedMonitor.start()
+        stoppedMonitor.stop()
+        staleGate.signal()
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(stoppedMonitor.storage == nil)
+    }
 }

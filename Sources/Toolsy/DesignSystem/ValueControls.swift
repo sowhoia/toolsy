@@ -33,16 +33,21 @@ struct GlassSlider: View {
     @Binding private var value: Double
     private let range: ClosedRange<Double>
     private let step: Double?
+    private let displayStep: Double?
+    private let unit: String?
     private let tint: Color
     private let label: String
     private let onChange: ((Double) -> Void)?
     private let onCommit: ((Double) -> Void)?
 
-    init(value: Binding<Double>, in range: ClosedRange<Double>, step: Double? = nil, tint: Color = .accentColor,
+    init(value: Binding<Double>, in range: ClosedRange<Double>, step: Double? = nil,
+         displayStep: Double? = nil, unit: String? = nil, tint: Color = .accentColor,
          label: String, onChange: ((Double) -> Void)? = nil, onCommit: ((Double) -> Void)? = nil) {
         _value = value
         self.range = range
         self.step = step
+        self.displayStep = displayStep
+        self.unit = unit
         self.tint = tint
         self.label = label
         self.onChange = onChange
@@ -109,7 +114,7 @@ struct GlassSlider: View {
         }
         .accessibilityElement()
         .accessibilityLabel(label)
-        .accessibilityValue(formatNumber(value, step: step))
+        .accessibilityValue(formatNumber(value, step: step ?? displayStep, unit: unit))
         .accessibilityAdjustableAction { direction in
             nudge(up: direction == .increment)
         }
@@ -132,7 +137,9 @@ struct GlassSlider: View {
 
     private func nudge(up: Bool) {
         let amount = step ?? span / 20
-        withAnimation(Motion.snappy) { update(to: value + (up ? amount : -amount)) }
+        withAnimation(Motion.resolve(Motion.snappy, reduceMotion: reduceMotion)) {
+            update(to: value + (up ? amount : -amount))
+        }
         onCommit?(value)
     }
 
@@ -159,6 +166,7 @@ struct SliderRow: View {
     private let tint: Color
     private let onChange: ((Double) -> Void)?
     private let onCommit: ((Double) -> Void)?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(_ label: String, icon: String? = nil, value: Binding<Double>, in range: ClosedRange<Double>,
          step: Double? = nil, unit: String? = nil, tint: Color = .accentColor,
@@ -188,11 +196,12 @@ struct SliderRow: View {
                 Text(formatNumber(value, step: step ?? displayStep, unit: unit))
                     .font(.rowValue)
                     .foregroundStyle(.secondary)
-                    .contentTransition(.numericText(value: value))
-                    .animation(Motion.snappy, value: value)
+                    .contentTransition(reduceMotion ? .identity : .numericText(value: value))
+                    .animation(reduceMotion ? nil : Motion.snappy, value: value)
             }
-            GlassSlider(value: $value, in: range, step: step, tint: tint, label: label,
-                        onChange: onChange, onCommit: onCommit)
+            .accessibilityHidden(true)
+            GlassSlider(value: $value, in: range, step: step, displayStep: displayStep, unit: unit,
+                        tint: tint, label: label, onChange: onChange, onCommit: onCommit)
         }
     }
 }
@@ -207,6 +216,7 @@ struct StepperRow: View {
     private let unit: String?
     private let onCommit: ((Double) -> Void)?
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(_ label: String, icon: String? = nil, value: Binding<Double>, in range: ClosedRange<Double>? = nil,
          step: Double = 1, unit: String? = nil, onCommit: ((Double) -> Void)? = nil) {
@@ -222,6 +232,7 @@ struct StepperRow: View {
     var body: some View {
         HStack(spacing: 8) {
             ControlLabel(label, icon: icon)
+                .accessibilityHidden(true)
             Spacer(minLength: 8)
             HStack(spacing: 2) {
                 StepButton(symbol: "minus", label: String(localized: "Decrease")) { change(by: -step) }
@@ -230,8 +241,8 @@ struct StepperRow: View {
                     .font(.rowValue)
                     .foregroundStyle(isEnabled ? .primary : .tertiary)
                     .frame(minWidth: 36)
-                    .contentTransition(.numericText(value: value))
-                    .animation(Motion.snappy, value: value)
+                    .contentTransition(reduceMotion ? .identity : .numericText(value: value))
+                    .animation(reduceMotion ? nil : Motion.snappy, value: value)
                 StepButton(symbol: "plus", label: String(localized: "Increase")) { change(by: step) }
                     .disabled(range.map { value >= $0.upperBound } ?? false)
             }
@@ -281,6 +292,7 @@ private struct StepButtonStyle: ButtonStyle {
         let configuration: Configuration
         @State private var isHovered = false
         @Environment(\.isEnabled) private var isEnabled
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
         var body: some View {
             configuration.label
@@ -290,8 +302,8 @@ private struct StepButtonStyle: ButtonStyle {
                 }
                 .contentShape(.capsule)
                 .contentShape(.focusEffect, .capsule)
-                .scaleEffect(configuration.isPressed ? 0.92 : 1)
-                .animation(Motion.snappy, value: configuration.isPressed)
+                .scaleEffect(configuration.isPressed && !reduceMotion ? 0.92 : 1)
+                .animation(Motion.resolve(Motion.snappy, reduceMotion: reduceMotion), value: configuration.isPressed)
                 .animation(Motion.fade, value: isHovered)
                 .onHover { isHovered = $0 }
         }

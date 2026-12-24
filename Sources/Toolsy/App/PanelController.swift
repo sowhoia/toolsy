@@ -12,7 +12,7 @@ final class PanelController: NSObject, NSWindowDelegate {
     let window = GlassPanel()
     private let monitor: SystemMonitor
     private let dashboard: DashboardStore
-    private var anchor: NSWindow?
+    private weak var anchor: NSWindow?
     private var dismissalMonitors: [Any] = []
     private var activationObserver: NSObjectProtocol?
     private var outsideDismissal = OutsideDismissal()
@@ -92,14 +92,13 @@ final class PanelController: NSObject, NSWindowDelegate {
         if !animated {
             guard state.isPresented || window.isVisible || state.isVisible else { return }
             removeDismissalMonitors()
-            if state.dialog != nil { state.dismissDialog(confirmed: false) }
             state.isPresented = false
+            if state.dialog != nil { state.dismissDialog(confirmed: false) }
             finishHiding()
             return
         }
         guard state.isPresented else { return }
         removeDismissalMonitors()
-        if state.dialog != nil { state.dismissDialog(confirmed: false) }
         withAnimation(.easeIn(duration: reduceMotion ? 0.12 : 0.16)) {
             state.isPresented = false
         } completion: { [weak self] in
@@ -107,10 +106,13 @@ final class PanelController: NSObject, NSWindowDelegate {
             guard let self, !self.state.isPresented else { return }
             self.finishHiding()
         }
+        if state.dialog != nil { state.dismissDialog(confirmed: false) }
     }
 
     private func finishHiding() {
         guard window.isVisible || state.isVisible else { return }
+        if state.dialog != nil { state.dismissDialog(confirmed: false) }
+        anchor = nil
         window.orderOut(nil)
         state.show(.root)
         state.setVisible(false)
@@ -130,7 +132,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         let item = anchor.flatMap { item in
             item.screen.flatMap { PanelPlacement.isInMenuBar(item.frame, of: $0.frame) ? (frame: item.frame, screen: $0) : nil }
         }
-        guard let screen = item?.screen ?? NSScreen.main else { return }
+        guard let screen = item?.screen ?? NSScreen.main ?? NSScreen.screens.first else { return }
         let placement = PanelPlacement(anchor: item?.frame, visibleFrame: screen.visibleFrame)
         state.maxHeight = placement.maxContentHeight
         window.setFrame(placement.frame, display: true)
@@ -139,6 +141,7 @@ final class PanelController: NSObject, NSWindowDelegate {
     // MARK: Dismissal
 
     private func installDismissalMonitors() {
+        removeDismissalMonitors()
         if let monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { [weak self] event in
             // Local monitors run on the main thread; only the Sendable facts cross over.
             let isEscape = event.keyCode == 53

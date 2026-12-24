@@ -28,6 +28,7 @@ struct TextFieldRow: View {
             if let label {
                 ControlLabel(label, icon: icon)
                     .layoutPriority(1)
+                    .accessibilityHidden(true)
             }
             TextField(placeholder, text: Binding(get: { draft ?? value }, set: { draft = $0 }))
                 .textFieldStyle(.plain)

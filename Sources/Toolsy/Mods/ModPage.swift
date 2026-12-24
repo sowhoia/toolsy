@@ -137,7 +137,8 @@ private struct PlainModTile: View {
 }
 
 /// The mod's dashboard widgets, each with its current value and a switch that puts it on the dashboard
-/// or takes it off.
+/// or takes it off. Templated widget titles, tints, and values are isolated in leaf views so 1 Hz
+/// state patches never re-evaluate this section or its switches.
 private struct ModWidgetsSection: View {
     let mod: Mod
     @Environment(DashboardStore.self) private var dashboard
@@ -147,18 +148,20 @@ private struct ModWidgetsSection: View {
         let appearance = model.appearance(of: mod)
         SectionGroup(String(localized: "Widgets")) {
             ForEach(mod.manifest.widgets, id: \.id) { widget in
-                let info = WidgetInfo(id: .mod(mod.id, widget: widget.id), content: .mod(mod, widget, appearance))
+                let id = WidgetID.mod(mod.id, widget: widget.id)
+                let info = WidgetInfo(id: id, content: .mod(mod, widget, appearance))
+                let switchTitle = widget.title.flatMap { $0.isEmpty || $0.contains("{{") ? nil : $0 } ?? appearance.name
                 HStack(spacing: 10) {
-                    IconBadge(info.symbol, tint: info.tint, size: 24)
+                    ModWidgetBadge(info: info)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(info.name).font(.rowLabel).lineLimit(1)
+                        ModWidgetTitle(info: info)
                         ModWidgetValueText(mod: mod, template: widget.value)
                     }
                     Spacer(minLength: 8)
-                    GlassSwitch(isOn: Binding(get: { dashboard.contains(info.id) },
-                                              set: { $0 ? dashboard.add(info.id) : dashboard.remove(info.id) }),
-                                label: String(localized: "Show “\(info.name)” on the dashboard"))
-                        .debugAnchor("widget-switch:\(info.id.rawValue)")
+                    GlassSwitch(isOn: Binding(get: { dashboard.contains(id) },
+                                              set: { $0 ? dashboard.add(id) : dashboard.remove(id) }),
+                                label: String(localized: "Show “\(switchTitle)” on the dashboard"))
+                        .debugAnchor("widget-switch:\(id.rawValue)")
                 }
                 .frame(minHeight: Metrics.rowMinHeight)
             }
@@ -197,6 +200,24 @@ private struct PresentationSection: View {
                 .debugAnchor("mod-tile-size")
             }
         }
+    }
+}
+
+/// Leaf badge for a mod widget so templated tints do not invalidate `ModWidgetsSection` or `GlassSwitch`.
+private struct ModWidgetBadge: View {
+    let info: WidgetInfo
+
+    var body: some View {
+        IconBadge(info.symbol, tint: info.tint, size: 24)
+    }
+}
+
+/// Leaf title for a mod widget so templated titles do not invalidate `ModWidgetsSection` or `GlassSwitch`.
+private struct ModWidgetTitle: View {
+    let info: WidgetInfo
+
+    var body: some View {
+        Text(info.name).font(.rowLabel).lineLimit(1)
     }
 }
 

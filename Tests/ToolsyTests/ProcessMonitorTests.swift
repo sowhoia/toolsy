@@ -28,6 +28,16 @@ struct ProcessGroupingTests {
         #expect(!ProcessGrouping.isXPCService("/usr/libexec/xpcproxy"))
     }
 
+    @Test func executableNameExtractsLastPathComponent() {
+        #expect(ProcessGrouping.executableName(of: "/usr/bin/clang") == "clang")
+        #expect(ProcessGrouping.executableName(of: "/Applications/My App.app/Contents/MacOS/My App") == "My App")
+        #expect(ProcessGrouping.executableName(of: "/usr/bin/clang///") == "clang")
+        #expect(ProcessGrouping.executableName(of: "/") == "/")
+        #expect(ProcessGrouping.executableName(of: "///") == "/")
+        #expect(ProcessGrouping.executableName(of: "launchd") == "launchd")
+        #expect(ProcessGrouping.executableName(of: "") == "")
+    }
+
     @Test func processesGroupIntoApps() {
         let browser = process(10, "/Applications/Browser.app/Contents/MacOS/Browser", footprint: 500)
         let helper = process(11, "/Applications/Browser.app/Contents/Frameworks/Browser Helper.app/Contents/MacOS/Browser Helper", footprint: 300)
@@ -107,6 +117,43 @@ struct PSOutputTests {
         }
     }
 
+    @Test func centisecondsRejectsOverflowAndMalformedInputs() {
+        // Overflow in individual fields or in the combined centiseconds calculation.
+        let overflows = [
+            "18446744073709551616-00:00:00.00",
+            "18446744073709551615-00:00:00.00",
+            "2135039823347-00:00:00.00",
+            "999999999999999999:00.00",
+            "0:999999999999999999.00",
+            "18446744073709551615:00:00.00",
+        ]
+        for field in overflows {
+            #expect(PSOutput.centiseconds(Substring(field)) == nil, "overflow: \(field)")
+        }
+        // Largest valid UInt64 centisecond value: 2135039823346 days, 0 hours, 12 minutes, 43.15 seconds?
+        // Verify a huge non-overflowing value parses accurately.
+        #expect(PSOutput.centiseconds("1000000-23:59:59.99") == ((1_000_000 * 24 + 23) * 3_600 + 59 * 60 + 59) * 100 + 99)
+
+        let malformed = [
+            "-01:00:00.00",
+            "1-2-01:00:00.00",
+            "0:15.345",
+            "0:15.",
+            "0:.34",
+            ":15.34",
+            "1::03.04",
+            "0:15.3a",
+            "0:+15.34",
+            "0:15.34 ",
+            " 0:15.34",
+            "0:15.34.00",
+            "1-05.00",
+        ]
+        for field in malformed {
+            #expect(PSOutput.centiseconds(Substring(field)) == nil, "malformed: \(field)")
+        }
+    }
+
     @Test func linesAreReadAndDamagedOnesSkipped() {
         // Right-aligned columns, as `ps` prints them, then lines that are not a process.
         let output = ["    1   0:15.34", "  415   3:24.20", "73374   0:00.00", "  PID TIME", "  588 0:04.24 extra", "  739", ""]
@@ -167,12 +214,23 @@ private func waitUntil(_ what: String, within timeout: Duration = .seconds(10), 
 struct ProcessSamplerTests {
     @Test func aBusyLoopUsesOneCore() async throws {
         let busy = try Child("/usr/bin/yes", [])
+        try await waitUntil("the busy loop to start running") {
+            guard let info = Self.usage(of: busy.pid) else { return false }
+            return info.ri_user_time + info.ri_system_time > 0
+        }
         let sampler = ProcessSampler()
+        let beforeInfo = try #require(Self.usage(of: busy.pid))
+        let beforeTime = mach_absolute_time()
         #expect(await sampler.sample(startingOver: true) == nil)
         try await Task.sleep(for: .seconds(1))
         let found = try #require(group(containing: busy.pid, in: await sampler.sample()))
-        // Activity Monitor's unit: a single-threaded busy loop is about 100 %.
-        #expect((75...110).contains(found.cpu), "\(found.cpu)")
+        let afterTime = mach_absolute_time()
+        let afterInfo = try #require(Self.usage(of: busy.pid))
+        let beforeCPU = beforeInfo.ri_user_time + beforeInfo.ri_system_time
+        let afterCPU = afterInfo.ri_user_time + afterInfo.ri_system_time
+        let elapsed = afterTime > beforeTime ? afterTime - beforeTime : 1
+        let expectedCPU = Double(afterCPU > beforeCPU ? afterCPU - beforeCPU : 0) / Double(elapsed) * 100
+        #expect(found.cpu > 10 && abs(found.cpu - expectedCPU) < 15, "\(found.cpu) vs expected \(expectedCPU)")
         #expect(found.kind == .process(ProcessKey(pid: busy.pid, start: try #require(Self.start(of: busy.pid))), executable: "/usr/bin/yes"))
     }
 

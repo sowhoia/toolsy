@@ -134,6 +134,7 @@ struct GridPackingTests {
         // Far below the grid: the nearest slot, the end.
         #expect(GridPacking.dropIndex(of: 1, spans: spans, at: CGPoint(x: 300, y: 900), in: geometry) == 4)
     }
+
 }
 
 // MARK: - Store
@@ -367,13 +368,13 @@ struct GPUAndDiskReadingTests {
         #expect(reader.model?.isEmpty == false)
     }
 
-    @Test func diskRatesNeedABaselineAndAreSane() throws {
+    @Test func diskRatesNeedABaselineAndAreSane() async throws {
         let counters = DiskActivitySampler.readCounters()
         #expect(!counters.isEmpty, "the internal disk reports its statistics")
         #expect(counters.values.contains { $0.read > 0 }, "the system has read from its disk since startup")
         let sampler = DiskActivitySampler()
         #expect(sampler.sample() == nil)
-        Thread.sleep(forTimeInterval: 0.2)
+        try await Task.sleep(for: .milliseconds(200))
         let activity = try #require(sampler.sample())
         #expect(activity.readRate >= 0 && activity.readRate < 20e9)
         #expect(activity.writeRate >= 0 && activity.writeRate < 20e9)
@@ -403,5 +404,22 @@ struct GPUAndDiskReadingTests {
         #expect(Format.rate(0) == Format.rate(300), "below half a kilobyte a second a rate reads as nothing")
         #expect(Format.rate(700) == Format.rate(1_000))
         #expect(Format.rate(1_000) != Format.rate(2_000))
+    }
+
+    @Test func nonFiniteNegativeAndExtremeRatesNeverTrap() {
+        for value in [Double.nan, .infinity, -.infinity] {
+            #expect(Format.rate(value) == "—")
+            #expect(Format.bitRate(value) == "—")
+            #expect(Format.rate(value, in: .bytes) == "—")
+            #expect(Format.rate(value, in: .bits) == "—")
+        }
+        #expect(Format.rate(-500) == Format.rate(0))
+        #expect(Format.bitRate(-500) == Format.bitRate(0))
+
+        let cap = Double(Int64.max / 2)
+        for extreme in [Double(Int64.max) * 10, Double.greatestFiniteMagnitude] {
+            #expect(Format.rate(extreme) == Format.rate(cap))
+            #expect(Format.bitRate(extreme) == Format.bitRate(cap))
+        }
     }
 }

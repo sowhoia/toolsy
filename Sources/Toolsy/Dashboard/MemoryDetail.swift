@@ -106,6 +106,7 @@ private struct MemoryMetricsHeader: View {
             // ring every second for a change nobody can see.
             RingGauge(value: (used * 100).rounded(), text: memory != nil ? Format.percent(used) : "—",
                       tint: memoryTint(memory?.pressure), size: 56, updatesOften: true)
+                .accessibilityLabel(String(localized: "Used"))
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Text(memory.map { String(localized: "\(Format.memory($0.used)) of \(Format.memory($0.total))") } ?? "—")

@@ -46,11 +46,11 @@ nonisolated final class BatteryReader {
     init() {
         service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"))
         if service != 0 {
-            if let topDesign = IOKitHelpers.int64Property(service, Self.designCapacityKey) {
+            if let topDesign = IOKitHelpers.int64Property(service, Self.designCapacityKey), topDesign > 0 {
                 designCapacity = topDesign
                 capacitiesInBatteryData = false
             } else if let data = IOKitHelpers.dictionaryProperty(service, Self.batteryDataKey),
-                      let nestedDesign = IOKitHelpers.int64(in: data, key: Self.designCapacityKey) {
+                      let nestedDesign = IOKitHelpers.int64(in: data, key: Self.designCapacityKey), nestedDesign > 0 {
                 designCapacity = nestedDesign
                 capacitiesInBatteryData = true
             } else {

@@ -19,18 +19,24 @@ struct CoreBars: View {
         }
     }
 
+    @ViewBuilder
     private func group(_ label: String?, help: String, loads: [Double]) -> some View {
-        HStack(alignment: .bottom, spacing: 3) {
-            if let label {
-                Text(label)
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(.tertiary)
-                    .padding(.trailing, 1)
+        if !loads.isEmpty {
+            let average = loads.reduce(0.0) { $0 + ($1.isFinite ? min(max($1, 0), 1) : 0) } / Double(loads.count)
+            HStack(alignment: .bottom, spacing: 3) {
+                if let label {
+                    Text(label)
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                        .padding(.trailing, 1)
+                }
+                CoreBarsCanvas(loads: loads, tint: Color.blue.opacity(0.85))
             }
-            CoreBarsCanvas(loads: loads, tint: Color.blue.opacity(0.85))
+            .help(help)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(help)
+            .accessibilityValue(Format.percent(average))
         }
-        .help(help)
-        .opacity(loads.isEmpty ? 0 : 1)
     }
 }
 

@@ -47,7 +47,13 @@ final class PanelState {
     private(set) var dialog: ConfirmationRequest?
     /// Drives the open/close animation of the content; the window itself is shown before it
     /// becomes true and ordered out after it becomes false.
-    var isPresented = false
+    var isPresented = false {
+        didSet {
+            guard isPresented != oldValue else { return }
+            let presented = isPresented
+            for handler in presentationHandlers { handler(presented) }
+        }
+    }
     /// The tallest the panel's content may be on the current screen.
     var maxHeight: CGFloat = 600
     private(set) var isVisible = false
@@ -61,6 +67,7 @@ final class PanelState {
     @ObservationIgnored var glassFrame: CGRect = .zero
 
     @ObservationIgnored private var visibilityHandlers: [(Bool) -> Void] = []
+    @ObservationIgnored private var presentationHandlers: [(Bool) -> Void] = []
     /// Greater than zero while something outside the panel needs the user (the administrator
     /// prompt); losing focus to it must not close the panel.
     @ObservationIgnored private(set) var holdCount = 0
@@ -154,5 +161,10 @@ final class PanelState {
         // A scroll asked for just before the panel closed belongs to that opening.
         if !visible { scrollTarget = nil }
         for handler in visibilityHandlers { handler(visible) }
+    }
+
+    /// Runs synchronously when `isPresented` changes (e.g. when an animated hide begins).
+    func addPresentationHandler(_ handler: @escaping (_ isPresented: Bool) -> Void) {
+        presentationHandlers.append(handler)
     }
 }

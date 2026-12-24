@@ -71,7 +71,7 @@ struct NetworkFace: View {
     @Environment(SystemMonitor.self) private var monitor
 
     var body: some View {
-        TileFace(title: String(localized: "Network"), symbol: monitor.interface?.displayName == "Wi-Fi" ? "wifi" : "network",
+        TileFace(title: String(localized: "Network"), symbol: monitor.interface?.isWiFi == true ? "wifi" : "network",
                  value: value) {
             Sparkline(series: [ChartSeries(tint: .cyan, values: monitor.downloadHistory.values),
                                ChartSeries(tint: .orange, values: monitor.uploadHistory.values)],

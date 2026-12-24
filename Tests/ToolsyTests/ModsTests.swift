@@ -1,4 +1,6 @@
 import Foundation
+import Observation
+import os
 import Testing
 import ToolsyEngine
 import ToolsyShared
@@ -244,6 +246,7 @@ private final class Fixture {
         model = ModsModel(store: ModStore(directories: directories, privileged: helper), directories: directories, panel: panel,
                           dashboard: dashboard)
         panel.setVisible(true)
+        panel.isPresented = true
         model.start()
     }
 
@@ -314,8 +317,10 @@ struct InstallQueueTests {
         #expect(firstDialog.warning?.contains("with your permissions") == true)
         fixture.panel.dismissDialog(confirmed: true)
 
-        try await fixture.waitUntil("the first mod") { fixture.model.mod(id: "first") != nil }
-        #expect(fixture.panel.currentPage == .mod("first"))
+        // The mod is listed before its install returns, and its page opens after that.
+        try await fixture.waitUntil("the first mod's page") {
+            fixture.model.mod(id: "first") != nil && fixture.panel.currentPage == .mod("first")
+        }
 
         let secondDialog = try await fixture.waitForDialog()
         #expect(secondDialog.title.contains("Mod second"))
@@ -395,6 +400,76 @@ struct InstallQueueTests {
         try await Task.sleep(for: .milliseconds(200))
         #expect(fixture.panel.dialog == nil)
         #expect(fixture.model.store.mods.isEmpty)
+        await fixture.cleanUp()
+    }
+
+    /// During an animated close (`PanelController.hide(animated: true)`), `isPresented` flips to false
+    /// and the current dialog is dismissed before the fade-out finishes and sets `isVisible = false`.
+    /// Remaining queued installs must not prompt while the panel is fading out.
+    @Test func animatedCloseDropsTheRestOfTheQueueWhilePanelIsStillVisible() async throws {
+        let fixture = try Fixture()
+        fixture.model.install([try fixture.modFolder("a", plainManifest("a")), try fixture.modFolder("b", plainManifest("b"))])
+        _ = try await fixture.waitForDialog()
+        // Wave 2C PanelController.hide(animated: true) order: isPresented = false, then dismissDialog, while isVisible stays true.
+        fixture.panel.isPresented = false
+        fixture.panel.dismissDialog(confirmed: false)
+        #expect(fixture.panel.isVisible)
+        try await fixture.waitUntil("the queue to stop") { !fixture.model.isInstalling }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(fixture.panel.dialog == nil)
+        #expect(fixture.model.pendingInstalls.isEmpty)
+        #expect(fixture.model.store.mods.isEmpty)
+        await fixture.cleanUp()
+    }
+
+    /// Double-clicking a package in Finder can resign the panel's focus (starting an animated close) right
+    /// before `application(_:open:)` queues the new file. Synchronous presentation handling keeps the new file.
+    @Test func openingAFileRightAsThePanelStartsClosingInstallsIt() async throws {
+        let fixture = try Fixture()
+        await fixture.model.waitUntilStarted()
+        fixture.model.presentPanel = { [panel = fixture.panel] in
+            panel.setVisible(true)
+            panel.isPresented = true
+        }
+        fixture.panel.isPresented = false
+        fixture.model.install([try fixture.modFolder("opened", plainManifest("opened"))])
+        let dialog = try await fixture.waitForDialog()
+        #expect(dialog.title.contains("Mod opened"))
+        fixture.panel.dismissDialog(confirmed: true)
+        try await fixture.waitUntil("the opened mod") { fixture.model.mod(id: "opened") != nil }
+        await fixture.cleanUp()
+    }
+
+    @Test func modLookupInvalidatesObservableObserversWhenModsChange() async throws {
+        let fixture = try Fixture()
+        await fixture.model.waitUntilStarted()
+
+        let installedFlag = OSAllocatedUnfairLock(initialState: false)
+        let before = withObservationTracking {
+            fixture.model.store.mod(id: "tracked")
+        } onChange: {
+            installedFlag.withLock { $0 = true }
+        }
+        #expect(before == nil)
+        #expect(!installedFlag.withLock { $0 })
+
+        let mod = try await fixture.installConfirmed(try fixture.modFolder("tracked", plainManifest("tracked")), id: "tracked")
+        #expect(installedFlag.withLock { $0 }, "installing a mod notifies observers of ModStore.mod(id:)")
+
+        let removedFlag = OSAllocatedUnfairLock(initialState: false)
+        let during = withObservationTracking {
+            fixture.model.store.mod(id: "tracked")
+        } onChange: {
+            removedFlag.withLock { $0 = true }
+        }
+        #expect(during?.id == mod.id)
+        #expect(!removedFlag.withLock { $0 })
+
+        fixture.model.remove(mod)
+        _ = try await fixture.waitForDialog()
+        fixture.panel.dismissDialog(confirmed: true)
+        try await fixture.waitUntil("the mod to be removed") { fixture.model.store.mod(id: "tracked") == nil }
+        #expect(removedFlag.withLock { $0 }, "removing a mod notifies observers of ModStore.mod(id:)")
         await fixture.cleanUp()
     }
 }
@@ -484,6 +559,7 @@ struct AdministratorAccessTests {
         await fixture.model.waitUntilStarted()
         let mod = try #require(fixture.model.mod(id: "root"))
         // Still visible but no longer presented: the panel fading out after the right click that opened the menu.
+        fixture.panel.isPresented = false
         #expect(fixture.panel.isVisible && !fixture.panel.isPresented)
         var presented = false
         fixture.model.presentPanel = {
@@ -607,8 +683,10 @@ struct DeveloperModeTests {
 
         try Data(plainManifest("tool", version: "2.0").utf8).write(to: manifestFile)
         fixture.model.reload(mod)
-        try await fixture.waitUntil("version 2") { fixture.model.mod(id: "tool")?.manifest.version == "2.0" }
-        #expect(!fixture.model.reloading.contains("tool"))
+        // The engine lists the new version before the reload returns, and a second reload is ignored until then.
+        try await fixture.waitUntil("version 2") {
+            fixture.model.mod(id: "tool")?.manifest.version == "2.0" && !fixture.model.reloading.contains("tool")
+        }
 
         // A mistake: the failure is shown, and the folder is listed with the load problems.
         try Data(#"{"schema": 1, "id": "tool"}"#.utf8).write(to: manifestFile)
@@ -815,6 +893,7 @@ struct ModPreferencesOfInstalledModsTests {
             + #""quick": [{"type": "button", "label": "Wipe", "command": "wipe", "style": "destructive", "confirm": "Wipe it all?"}]}"#
         let mod = try await fixture.installConfirmed(try fixture.modFolder("c", manifest), id: "c")
         fixture.panel.show(.root)
+        fixture.panel.isPresented = false
         var presented = false
         fixture.model.presentPanel = {
             presented = true

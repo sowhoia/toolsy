@@ -53,6 +53,14 @@ final class ModsModel {
             // Closing the panel answers the open confirmation with Cancel; the rest of the queue goes too.
             if !visible { self?.pendingInstalls.removeAll() }
         }
+        panel.addPresentationHandler { [weak self] presented in
+            guard let self else { return }
+            // Clear the active queue synchronously when an animated close begins so the next queued mod
+            // never prompts onto a closing panel, without dropping newly opened files queued outside a loop.
+            if !presented, self.installLoop != nil {
+                self.pendingInstalls.removeAll()
+            }
+        }
     }
 
     // MARK: Lifecycle
@@ -312,7 +320,7 @@ final class ModsModel {
 
     /// Shows a failure in the panel. With the panel closed meanwhile there is no one to tell; the log keeps it.
     func notify(_ title: String, _ message: String) async {
-        guard panel.isVisible else {
+        guard panel.isVisible && panel.isPresented else {
             Self.logger.error("\(title, privacy: .public): \(message, privacy: .public)")
             return
         }

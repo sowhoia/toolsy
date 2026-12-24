@@ -4,6 +4,18 @@ import SwiftUI
 
 struct CPUDetail: View {
     let style: ChartStyle
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            CPUMetricsBody(style: style)
+            ProcessList(title: String(localized: "Using the most CPU"), measure: .cpu, count: 4)
+        }
+    }
+}
+
+/// Observes only 1 Hz CPU samples and history so `ProcessList` is not re-evaluated every second.
+private struct CPUMetricsBody: View {
+    let style: ChartStyle
     @Environment(SystemMonitor.self) private var monitor
 
     var body: some View {
@@ -24,7 +36,6 @@ struct CPUDetail: View {
                         .tickingValue()
                 }
             }
-            ProcessList(title: String(localized: "Using the most CPU"), measure: .cpu, count: 4)
         }
     }
 }
@@ -127,7 +138,7 @@ private struct NetworkInterfaceRow: View {
     var body: some View {
         if let interface = monitor.interface {
             ValueRow(interface.displayName, value: interface.address ?? interface.bsdName,
-                     icon: interface.displayName == "Wi-Fi" ? "wifi" : "network", copyable: interface.address != nil)
+                     icon: interface.isWiFi ? "wifi" : "network", copyable: interface.address != nil)
         } else {
             ValueRow(String(localized: "Network"), value: String(localized: "Not connected"), icon: "network.slash")
         }
@@ -144,6 +155,7 @@ struct StorageDetail: View {
             let used = Double(storage.used) / Double(max(storage.total, 1))
             HStack(spacing: 14) {
                 RingGauge(value: used * 100, text: Format.percent(used), tint: storageTint(storage), size: 56)
+                    .accessibilityLabel(String(localized: "Used"))
                 VStack(alignment: .leading, spacing: 8) {
                     Text(storage.volumeName).font(.system(size: 13, weight: .semibold)).lineLimit(1)
                     HStack(spacing: 12) {

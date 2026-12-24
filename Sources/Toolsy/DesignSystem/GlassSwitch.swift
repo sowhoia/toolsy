@@ -93,8 +93,8 @@ struct GlassSwitch: View {
         .accessibilityRepresentation {
             Toggle(label, isOn: Binding(get: { isOn }, set: { if $0 != isOn { toggle() } }))
                 .disabled(!interactive)
+                .accessibilityHint(isBusy ? String(localized: "In progress") : "")
         }
-        .accessibilityValue(isBusy ? String(localized: "In progress") : "")
     }
 
     /// The track turns to the tint over the middle of the travel, so a slow drag is never a long
@@ -170,6 +170,8 @@ struct GlassSwitch: View {
         }
         set(target)
         settling?.cancel()
+        settling = nil
+        guard isLifted || stretch != 0 else { return }
         settling = Task {
             do { try await Task.sleep(for: .milliseconds(moves ? 190 : 40)) } catch { return }  // a newer press took over
             withAnimation(Motion.liquid) {
@@ -205,6 +207,7 @@ struct SwitchRow: View {
     var body: some View {
         HStack(spacing: 10) {
             ControlLabel(label, icon: icon)
+                .accessibilityHidden(true)
             Spacer(minLength: 8)
             GlassSwitch(isOn: $isOn, isBusy: isBusy, tint: tint, label: label)
         }

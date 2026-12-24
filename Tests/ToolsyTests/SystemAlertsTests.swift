@@ -242,6 +242,30 @@ struct SystemAlertsTests {
         fixture.cleanUp()
     }
 
+    @Test func reclaimResolvingActiveWarningRearmsMemoryPressureAlert() {
+        let fixture = AlertsFixture()
+        fixture.recorder.initial[.memoryPressure] = .memoryPressure(.normal)
+        fixture.alerts.start()
+        fixture.alerts.set(.memoryPressure, on: true)
+        let pressure = try! #require(fixture.made[.memoryPressure])
+
+        // Real warning triggers the first notification.
+        pressure.report(.memoryPressure(.warning))
+        #expect(fixture.postedAlerts == [.memoryPressure])
+
+        // Toolsy reclaims memory: alarming spikes stay suppressed, while clearing to normal re-arms the alert.
+        fixture.recorder.isReclaiming = true
+        pressure.report(.memoryPressure(.critical))
+        pressure.report(.memoryPressure(.normal))
+        fixture.recorder.isReclaiming = false
+        #expect(fixture.postedAlerts == [.memoryPressure])
+
+        // A subsequent real warning starts a new episode and notifies again.
+        pressure.report(.memoryPressure(.warning))
+        #expect(fixture.postedAlerts == [.memoryPressure, .memoryPressure])
+        fixture.cleanUp()
+    }
+
     @Test func switchingAnAlertOnAsksForPermissionAndSettingsOnlyLooks() async throws {
         let fixture = AlertsFixture()
         fixture.recorder.refused = true
