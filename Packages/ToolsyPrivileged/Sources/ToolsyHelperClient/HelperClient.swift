@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import Foundation
 import os
@@ -89,11 +90,11 @@ public struct HelperClient: PrivilegedExecuting, SystemMaintaining {
         return (try? await hello()) == HelperConstants.protocolVersion ? .ready : .needsUpdate
     }
 
-    private static func filesEqual(_ a: URL, _ b: URL) throws -> Bool {
-        let fdA = open(a.path(percentEncoded: false), O_RDONLY | O_CLOEXEC)
+    static func filesEqual(_ installed: URL, _ bundled: URL) throws -> Bool {
+        let fdA = open(installed.path(percentEncoded: false), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard fdA >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
         defer { close(fdA) }
-        let fdB = open(b.path(percentEncoded: false), O_RDONLY | O_CLOEXEC)
+        let fdB = open(bundled.path(percentEncoded: false), O_RDONLY | O_NONBLOCK | O_CLOEXEC)
         guard fdB >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
         defer { close(fdB) }
 
@@ -104,6 +105,12 @@ public struct HelperClient: PrivilegedExecuting, SystemMaintaining {
 
         guard statA.st_mode & S_IFMT == S_IFREG, statB.st_mode & S_IFMT == S_IFREG else {
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(EISDIR))
+        }
+        for descriptor in [fdA, fdB] {
+            let flags = fcntl(descriptor, F_GETFL)
+            if flags >= 0, (flags & O_NONBLOCK) != 0 {
+                _ = fcntl(descriptor, F_SETFL, flags & ~O_NONBLOCK)
+            }
         }
         if statA.st_dev == statB.st_dev && statA.st_ino == statB.st_ino {
             return true
@@ -142,10 +149,50 @@ public struct HelperClient: PrivilegedExecuting, SystemMaintaining {
         }
     }
 
+    static func sha256(of url: URL) throws -> String {
+        let path = url.path(percentEncoded: false)
+        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else {
+            throw PrivilegedError.rejected("Cannot read the bundled helper \(path): \(String(cString: strerror(errno)))")
+        }
+        defer { close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0 else {
+            throw PrivilegedError.rejected("Cannot inspect the bundled helper \(path): \(String(cString: strerror(errno)))")
+        }
+        guard info.st_mode & S_IFMT == S_IFREG else {
+            throw PrivilegedError.rejected("The bundled helper is not a regular file: \(path)")
+        }
+        let flags = fcntl(fd, F_GETFL)
+        if flags >= 0, (flags & O_NONBLOCK) != 0 {
+            _ = fcntl(fd, F_SETFL, flags & ~O_NONBLOCK)
+        }
+        var hasher = SHA256()
+        try withUnsafeTemporaryAllocation(of: UInt8.self, capacity: 64 * 1024) { buffer in
+            guard let base = buffer.baseAddress else { return }
+            while true {
+                let count = Darwin.read(fd, base, buffer.count)
+                if count > 0 {
+                    hasher.update(bufferPointer: UnsafeRawBufferPointer(start: base, count: count))
+                } else if count == 0 {
+                    break
+                } else if errno != EINTR {
+                    throw PrivilegedError.rejected("Cannot read the bundled helper \(path): \(String(cString: strerror(errno)))")
+                }
+            }
+        }
+        return Hex.encode(hasher.finalize())
+    }
+
     public func install() async throws {
+        let bundledHelper = configuration.bundledHelper
+        let helperSHA256 = try await Task.detached(priority: .utility) {
+            try Self.sha256(of: bundledHelper)
+        }.value
         let command = try InstallScript.installCommand(
             layout: configuration.installLayout,
-            bundledHelper: configuration.bundledHelper,
+            bundledHelper: bundledHelper,
+            helperSHA256: helperSHA256,
             cdhash: CodeIdentity.currentCDHash(),
             clientUID: getuid()
         )
@@ -184,14 +231,28 @@ public struct HelperClient: PrivilegedExecuting, SystemMaintaining {
     public func approvedMods() async throws -> [String: String] {
         try await perform(timeout: configuration.timeouts.operation) { helper, finish in
             helper.approvedMods { digests, error in
-                finish(Self.completion(error).map { digests })
+                let result = Self.completion(error).flatMap { () -> Result<[String: String], PrivilegedError> in
+                    guard let digests else {
+                        return .failure(.rejected("the helper returned a malformed list of approved mods"))
+                    }
+                    var converted: [String: String] = [:]
+                    converted.reserveCapacity(digests.count)
+                    for (rawKey, rawValue) in digests {
+                        guard let key = rawKey as? String, let value = rawValue as? String else {
+                            return .failure(.rejected("the helper returned a malformed list of approved mods"))
+                        }
+                        converted[key] = value
+                    }
+                    return .success(converted)
+                }
+                finish(result)
             }
         }
     }
 
     public func approve(modID: String, payload: ModPayload) async throws {
         try await perform(timeout: configuration.timeouts.approve) { helper, finish in
-            helper.approve(modID: modID, files: payload.files, executables: payload.executables.sorted()) {
+            helper.approve(modID: modID, files: payload.files as NSDictionary, executables: payload.executables.sorted() as NSArray) {
                 finish(Self.completion($0, modID: modID))
             }
         }

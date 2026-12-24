@@ -137,6 +137,17 @@ private let backToNormal = "memory_pressure -S -l normal -s 0"
         #expect(standIns.calls == ["purge ", warn, backToNormal])
     }
 
+    @Test func aCancelledReclaimStillRestoresNormalPressure() async throws {
+        let standIns = try await StandInTools(warn: "sleep 30", pressureTimeout: 10)
+        let service = try standIns.service()
+        let task = Task { try await service.reclaimMemory() }
+        #expect(try await eventually { standIns.calls.contains(warn) })
+        task.cancel()
+        let report = try await task.value
+        #expect(report == MemoryReclaimReport(diskCacheFlushed: true, pressureWarningSent: false))
+        #expect(standIns.calls == ["purge ", warn, backToNormal])
+    }
+
     @Test func aPurgeCutShortByItsTimeoutStillLetsTheWarningRun() async throws {
         let standIns = try await StandInTools(purge: "sleep 30", purgeTimeout: 0.5)
         let report = try await standIns.service().reclaimMemory()

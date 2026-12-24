@@ -40,7 +40,7 @@ final class HelperServer: NSObject, NSXPCListenerDelegate, Sendable {
         // The requirement says which program may connect; this says on whose behalf. The helper was paid for
         // with one user's administrator password and must not hand root to every account that can start the app.
         guard connection.effectiveUserIdentifier == clientUID else { return false }
-        let id = activity.openConnection()
+        guard let id = activity.openConnection() else { return false }
         connection.exportedInterface = HelperInterface.shared
         connection.exportedObject = HelperConnection(server: self)
         // Only the connection is forgotten: what it started keeps running (see `Activity`).
@@ -64,15 +64,45 @@ private final class HelperConnection: NSObject, HelperXPCProtocol, Sendable {
         reply(HelperConstants.protocolVersion)
     }
 
-    func approvedMods(reply: @escaping @Sendable ([String: String], NSError?) -> Void) {
-        perform("approvedMods", fail: { reply([:], $0) }, succeed: { reply($0, nil) }) { service in
+    func approvedMods(reply: @escaping @Sendable (NSDictionary?, NSError?) -> Void) {
+        perform("approvedMods", fail: { reply(NSDictionary(), $0) }, succeed: { reply($0 as NSDictionary, nil) }) { service in
             try service.approvedMods()
         }
     }
 
-    func approve(modID: String, files: [String: Data], executables: [String], reply: @escaping @Sendable (NSError?) -> Void) {
+    func approve(modID: String, files: NSDictionary?, executables: NSArray?, reply: @escaping @Sendable (NSError?) -> Void) {
+        guard let files, let executables else {
+            let error = HelperError.failed("invalid approval payload")
+            server.service.logRefusal("approve", error)
+            reply(HelperFailure.rejected.error(error.localizedDescription))
+            return
+        }
+        var validatedFiles: [String: Data] = [:]
+        validatedFiles.reserveCapacity(min(files.count, ModPayload.maxFileCount))
+        for (rawKey, rawValue) in files {
+            guard let key = rawKey as? String, let value = rawValue as? Data else {
+                let error = HelperError.failed("invalid approval files")
+                server.service.logRefusal("approve", error)
+                reply(HelperFailure.rejected.error(error.localizedDescription))
+                return
+            }
+            validatedFiles[key] = value
+        }
+        var validatedExecutables: [String] = []
+        validatedExecutables.reserveCapacity(min(executables.count, ModPayload.maxFileCount))
+        for rawItem in executables {
+            guard let item = rawItem as? String else {
+                let error = HelperError.failed("invalid approval executables")
+                server.service.logRefusal("approve", error)
+                reply(HelperFailure.rejected.error(error.localizedDescription))
+                return
+            }
+            validatedExecutables.append(item)
+        }
+        let filesToApprove = validatedFiles
+        let executablesToApprove = validatedExecutables
         perform("approve", fail: reply, succeed: { reply(nil) }) { service in
-            try await service.approve(modID: modID, files: files, executables: executables)
+            try await service.approve(modID: modID, files: filesToApprove, executables: executablesToApprove)
         }
     }
 

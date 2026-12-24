@@ -143,17 +143,8 @@ import ToolsyShared
         #expect(result.exitCode == 0 && !result.timedOut)
         #expect(try await client.approvedMods()[ProbeMod.id] == (try ProbeMod.payload().digest))
 
-        // The reply to `run` leaves a moment before the helper stops counting the command.
-        var removed = false
-        for _ in 0..<100 where !removed {
-            do {
-                try await client.uninstall()
-                removed = true
-            } catch PrivilegedError.busy {
-                try await Task.sleep(for: .milliseconds(10))
-            }
-        }
-        #expect(removed)
+        // Activity stops counting the command before sending the `run` reply, so uninstall succeeds immediately.
+        try await client.uninstall()
         #expect(!FileManager.default.fileExists(atPath: helper.store.root.path(percentEncoded: false)))
         #expect(try await eventually { helper.removedJob.withLock { $0 } == 1 })
         // A closed helper refuses further work instead of recreating the store.
@@ -197,6 +188,98 @@ import ToolsyShared
                 }
             }
             try await group.waitForAll()
+        }
+    }
+
+    @Test func alreadyCancelledClientCallThrowsWithoutContactingHelper() async throws {
+        let fake = try FakeHelper(SilentHelper(version: HelperConstants.protocolVersion))
+        var configuration = fake.client(timeouts: .short).configuration
+        let connected = Locked(false)
+        let originalConnect = configuration.connect
+        configuration.connect = {
+            connected.withLock { $0 = true }
+            return originalConnect()
+        }
+        let client = HelperClient(configuration: configuration)
+        let gate = AsyncStream.makeStream(of: Void.self)
+        let task = Task {
+            for await _ in gate.stream {}
+            #expect(Task.isCancelled)
+            return try await client.approvedMods()
+        }
+        task.cancel()
+        gate.continuation.finish()
+        await #expect(throws: CancellationError.self) { try await task.value }
+    }
+
+    @Test func idleExitingHelperRejectsNewConnectionsCleanly() async throws {
+        let helper = try InProcessHelper(clientRequirement: try ownRequirement(), idleInterval: 0.1)
+        #expect(try await eventually(within: .seconds(2)) { helper.exited.withLock { $0 } == 1 })
+        let client = helper.client(timeouts: .short)
+        // New connections are rejected by the listener rather than falsely claiming the helper is being removed.
+        let error = await #expect(throws: PrivilegedError.self) {
+            try await client.revoke(modID: ProbeMod.id, keepingData: false)
+        }
+        #expect(error != .rejected("the helper is being removed"))
+        #expect(error == .helperUnavailable(.needsUpdate))
+    }
+
+    @Test func malformedXPCCollectionsAreRejectedWithoutCrashing() async throws {
+        let helper = try InProcessHelper(clientRequirement: try ownRequirement())
+        let endpoint = helper.listener.endpoint
+
+        func rawApprove(files: NSDictionary?, executables: NSArray?) async throws -> NSError? {
+            let connection = NSXPCConnection(listenerEndpoint: endpoint)
+            connection.remoteObjectInterface = HelperInterface.shared
+            connection.resume()
+            defer { connection.invalidate() }
+            return try await withCheckedThrowingContinuation { continuation in
+                let proxy = connection.remoteObjectProxyWithErrorHandler { error in
+                    continuation.resume(throwing: error)
+                } as! any HelperXPCProtocol
+                proxy.approve(modID: ProbeMod.id, files: files, executables: executables) { error in
+                    continuation.resume(returning: error)
+                }
+            }
+        }
+
+        // Wrong value type (NSString instead of NSData) inside NSDictionary.
+        let wrongValue = try await rawApprove(files: ["mod.json": "not-data" as NSString] as NSDictionary, executables: [] as NSArray)
+        #expect(wrongValue?.domain == HelperFailure.domain)
+        #expect(wrongValue?.code == HelperFailure.rejected.rawValue)
+
+        // Wrong key type (NSData instead of NSString) inside NSDictionary.
+        let wrongKey = try await rawApprove(
+            files: NSDictionary(object: Data("x".utf8), forKey: Data("mod.json".utf8) as NSData),
+            executables: [] as NSArray
+        )
+        #expect(wrongKey?.domain == HelperFailure.domain)
+        #expect(wrongKey?.code == HelperFailure.rejected.rawValue)
+
+        // Nested NSArray inside executables NSArray.
+        let nestedExec = try await rawApprove(
+            files: ProbeMod.files() as NSDictionary,
+            executables: [["bin/probe.sh"] as NSArray] as NSArray
+        )
+        #expect(nestedExec?.domain == HelperFailure.domain)
+        #expect(nestedExec?.code == HelperFailure.rejected.rawValue)
+
+        // Nil collections.
+        let nilPayload = try await rawApprove(files: nil, executables: nil)
+        #expect(nilPayload?.domain == HelperFailure.domain)
+        #expect(nilPayload?.code == HelperFailure.rejected.rawValue)
+
+        // Helper is still healthy after malformed calls.
+        #expect(try await helper.client().approvedMods().isEmpty)
+
+        // Client also safely rejects a malformed `approvedMods` reply from a misbehaving peer.
+        let badReplyHelper = try FakeHelper(MalformedReplyHelper())
+        let clientError = await #expect(throws: PrivilegedError.self) {
+            try await badReplyHelper.client(timeouts: .short).approvedMods()
+        }
+        guard case .rejected = clientError else {
+            Issue.record("expected .rejected, got \(String(describing: clientError))")
+            return
         }
     }
 }
@@ -251,8 +334,8 @@ final class SilentHelper: NSObject, HelperXPCProtocol, Sendable {
         if let version { reply(version) } else { keep(reply) }
     }
 
-    func approvedMods(reply: @escaping @Sendable ([String: String], NSError?) -> Void) { keep(reply) }
-    func approve(modID: String, files: [String: Data], executables: [String], reply: @escaping @Sendable (NSError?) -> Void) { keep(reply) }
+    func approvedMods(reply: @escaping @Sendable (NSDictionary?, NSError?) -> Void) { keep(reply) }
+    func approve(modID: String, files: NSDictionary?, executables: NSArray?, reply: @escaping @Sendable (NSError?) -> Void) { keep(reply) }
     func revoke(modID: String, keepingData: Bool, reply: @escaping @Sendable (NSError?) -> Void) { keep(reply) }
     func run(modID: String, command: String, input: Data, reply: @escaping @Sendable (Int32, Data, Data, Bool, NSError?) -> Void) { keep(reply) }
     func reclaimMemory(reply: @escaping @Sendable (Bool, Bool, NSError?) -> Void) { keep(reply) }
@@ -266,8 +349,8 @@ final class SilentHelper: NSObject, HelperXPCProtocol, Sendable {
 /// Answers `hello`, then drops the connection in the middle of any other request.
 final class HangingUpHelper: NSObject, HelperXPCProtocol, Sendable {
     func hello(reply: @escaping @Sendable (Int) -> Void) { reply(HelperConstants.protocolVersion) }
-    func approvedMods(reply: @escaping @Sendable ([String: String], NSError?) -> Void) { hangUp() }
-    func approve(modID: String, files: [String: Data], executables: [String], reply: @escaping @Sendable (NSError?) -> Void) { hangUp() }
+    func approvedMods(reply: @escaping @Sendable (NSDictionary?, NSError?) -> Void) { hangUp() }
+    func approve(modID: String, files: NSDictionary?, executables: NSArray?, reply: @escaping @Sendable (NSError?) -> Void) { hangUp() }
     func revoke(modID: String, keepingData: Bool, reply: @escaping @Sendable (NSError?) -> Void) { hangUp() }
     func run(modID: String, command: String, input: Data, reply: @escaping @Sendable (Int32, Data, Data, Bool, NSError?) -> Void) { hangUp() }
     func reclaimMemory(reply: @escaping @Sendable (Bool, Bool, NSError?) -> Void) { hangUp() }
@@ -276,4 +359,19 @@ final class HangingUpHelper: NSObject, HelperXPCProtocol, Sendable {
     private func hangUp() {
         NSXPCConnection.current()?.invalidate()
     }
+}
+
+/// Returns a dictionary with an unexpected nested dictionary value in `approvedMods`.
+final class MalformedReplyHelper: NSObject, HelperXPCProtocol, Sendable {
+    func hello(reply: @escaping @Sendable (Int) -> Void) { reply(HelperConstants.protocolVersion) }
+    func approvedMods(reply: @escaping @Sendable (NSDictionary?, NSError?) -> Void) {
+        reply(["probe": ["nested": "value"] as NSDictionary] as NSDictionary, nil)
+    }
+    func approve(modID: String, files: NSDictionary?, executables: NSArray?, reply: @escaping @Sendable (NSError?) -> Void) { reply(nil) }
+    func revoke(modID: String, keepingData: Bool, reply: @escaping @Sendable (NSError?) -> Void) { reply(nil) }
+    func run(modID: String, command: String, input: Data, reply: @escaping @Sendable (Int32, Data, Data, Bool, NSError?) -> Void) {
+        reply(0, Data(), Data(), false, nil)
+    }
+    func reclaimMemory(reply: @escaping @Sendable (Bool, Bool, NSError?) -> Void) { reply(true, true, nil) }
+    func uninstall(reply: @escaping @Sendable (NSError?) -> Void) { reply(nil) }
 }

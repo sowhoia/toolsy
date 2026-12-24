@@ -21,11 +21,11 @@ public enum HelperConstants {
     func hello(reply: @escaping @Sendable (_ protocolVersion: Int) -> Void)
 
     /// Mod id → digest of the stored snapshot.
-    func approvedMods(reply: @escaping @Sendable (_ digests: [String: String], _ error: NSError?) -> Void)
+    func approvedMods(reply: @escaping @Sendable (_ digests: NSDictionary?, _ error: NSError?) -> Void)
 
     /// `files` maps relative paths to contents; `executables` lists the paths that carry the executable bit.
     func approve(
-        modID: String, files: [String: Data], executables: [String],
+        modID: String, files: NSDictionary?, executables: NSArray?,
         reply: @escaping @Sendable (_ error: NSError?) -> Void
     )
 

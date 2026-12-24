@@ -50,11 +50,27 @@ import ToolsyShared
         }
     }
 
+    /// Copies the built test daemon into `directory` (on the boot volume's temporary folder) so launchd
+    /// can start it even when the repository lives on an external volume where TCC blocks launchd agents.
+    private func stageDaemon(in directory: TemporaryDirectory) throws -> URL {
+        let built = productsDirectory.appending(path: "ToolsyHelperTestDaemon")
+        #expect(FileManager.default.isExecutableFile(atPath: built.path(percentEncoded: false)), "build the test daemon first")
+        let staged = directory.path("ToolsyHelperTestDaemon")
+        try FileManager.default.copyItem(at: built, to: staged)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: staged.path(percentEncoded: false))
+        return staged
+    }
+
+    /// `launchctl bootout` returns before launchd has let go of the job, and a bootstrap meanwhile fails.
+    private func bootout() async throws {
+        try launchctl("bootout", service)
+        #expect(try await eventually(within: .seconds(10)) { (try? launchctl("print", service).status) != 0 })
+    }
+
     @Test func daemonServesTheClientThroughLaunchd() async throws {
         #expect(label != HelperConstants.label)
-        let daemon = productsDirectory.appending(path: "ToolsyHelperTestDaemon")
-        #expect(FileManager.default.isExecutableFile(atPath: daemon.path(percentEncoded: false)), "build the test daemon first")
         let directory = try TemporaryDirectory()
+        let daemon = try stageDaemon(in: directory)
         let store = directory.path("store")
         let plist = directory.path("\(label).plist")
         let log = directory.path("daemon.log")
@@ -99,13 +115,13 @@ import ToolsyShared
         let started = ContinuousClock.now
         #expect(await client.status() == .needsUpdate)
         #expect(ContinuousClock.now - started < .seconds(4))
-        try launchctl("bootout", service)
+        try await bootout()
 
         // So does one installed by another user, although this is the right build.
         try prepareStore(store, requirement: try ownRequirement(), user: uid + 1)
         try #require(try launchctl("bootstrap", "gui/\(uid)", plist.path(percentEncoded: false)).status == 0)
         #expect(await client.status() == .needsUpdate)
-        try launchctl("bootout", service)
+        try await bootout()
 
         // Without a client requirement the daemon exits instead of serving anyone.
         try FileManager.default.removeItem(at: store.appending(path: HelperConstants.clientRequirementFileName))
@@ -117,8 +133,8 @@ import ToolsyShared
     /// The installed daemon's memory reclaim, through launchd, runs the real system tools. As the
     /// current user they are refused by the kernel, so this proves the wiring and changes nothing.
     @Test func daemonReclaimsMemoryWithTheSystemTools() async throws {
-        let daemon = productsDirectory.appending(path: "ToolsyHelperTestDaemon")
         let directory = try TemporaryDirectory()
+        let daemon = try stageDaemon(in: directory)
         let store = directory.path("store")
         let plist = directory.path("\(label).plist")
         let log = directory.path("daemon.log")

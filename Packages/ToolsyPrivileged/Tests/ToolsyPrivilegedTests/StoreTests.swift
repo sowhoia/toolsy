@@ -178,6 +178,46 @@ import ToolsyShared
         #expect(throws: HelperError.self) { try ModStore(root: link, ownerUID: getuid()) }
     }
 
+    @Test func tightensPreExistingModsAndDataDirectoriesToOwnerOnly() throws {
+        let directory = try TemporaryDirectory()
+        let root = directory.path("store")
+        let mods = root.appending(path: "Mods", directoryHint: .isDirectory)
+        let data = root.appending(path: "Data", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: mods, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+        try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.path(percentEncoded: false))
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: mods.path(percentEncoded: false))
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: data.path(percentEncoded: false))
+
+        let store = try ModStore(root: root, ownerUID: getuid())
+        #expect(try mode(of: store.mods) == 0o700)
+        #expect(try mode(of: store.data) == 0o700)
+
+        // Group/other writable Mods directory is refused rather than silently accepted.
+        try FileManager.default.setAttributes([.posixPermissions: 0o777], ofItemAtPath: mods.path(percentEncoded: false))
+        #expect(throws: HelperError.self) { try ModStore(root: root, ownerUID: getuid()) }
+    }
+
+    @Test func protectedTextRefusesSymlinksFifosAndOversizedFiles() throws {
+        let directory = try TemporaryDirectory()
+        let real = try directory.write("ok", to: "real.txt")
+        #expect(try FileChecks.protectedText(of: real, ownerUID: getuid()) == "ok")
+
+        let link = directory.path("link.txt")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+        #expect(throws: HelperError.self) { try FileChecks.protectedText(of: link, ownerUID: getuid()) }
+
+        let fifo = directory.path("pipe")
+        #expect(mkfifo(fifo.path(percentEncoded: false), 0o600) == 0)
+        #expect(throws: HelperError.self) { try FileChecks.protectedText(of: fifo, ownerUID: getuid()) }
+
+        let exact = try directory.write(String(repeating: "a", count: 4096), to: "exact.txt")
+        #expect(try FileChecks.protectedText(of: exact, ownerUID: getuid())?.utf8.count == 4096)
+
+        let oversized = try directory.write(String(repeating: "a", count: 4097), to: "oversized.txt")
+        #expect(throws: HelperError.self) { try FileChecks.protectedText(of: oversized, ownerUID: getuid()) }
+    }
+
     @Test func loadsOnlyAProtectedWellFormedRequirement() throws {
         let directory = try TemporaryDirectory()
         let hash = String(repeating: "ab", count: 20)

@@ -21,7 +21,7 @@ import Testing
 
     @Test func anOpenConnectionKeepsItAlive() async throws {
         let activity = makeActivity()
-        let connection = activity.openConnection()
+        let connection = try #require(activity.openConnection())
         try await Task.sleep(for: .milliseconds(600))
         #expect(idleCount == 0)
         activity.closeConnection(connection)
@@ -30,7 +30,7 @@ import Testing
 
     @Test func anOperationInProgressKeepsItAlive() async throws {
         let activity = makeActivity()
-        let connection = activity.openConnection()
+        let connection = try #require(activity.openConnection())
         let release = Locked<CheckedContinuation<Void, Never>?>(nil)
         #expect(activity.perform {
             await withCheckedContinuation { continuation in release.withLock { $0 = continuation } }
@@ -45,7 +45,7 @@ import Testing
 
     @Test func closingAConnectionLetsItsOperationsFinish() async throws {
         let activity = makeActivity(interval: 0.2)
-        let connection = activity.openConnection()
+        let connection = try #require(activity.openConnection())
         let outcome = Locked<String?>(nil)
         #expect(activity.perform {
             do {
@@ -79,8 +79,18 @@ import Testing
         // Only that one call may go on to uninstall.
         #expect(activity.close() == .alreadyClosed)
         #expect(!activity.perform { Issue.record("ran after closing") })
+        // While uninstalling, connections are still accepted so callers receive the removal refusal.
+        #expect(activity.openConnection() != nil)
         // The helper is uninstalling; it must not exit on its own meanwhile.
         try await Task.sleep(for: .milliseconds(600))
         #expect(idleCount == 0)
+    }
+
+    @Test func rejectsNewConnectionsOnceIdleExiting() async throws {
+        let activity = makeActivity(interval: 0.1)
+        #expect(try await eventually(within: .seconds(2)) { idleCount == 1 })
+        #expect(activity.openConnection() == nil)
+        #expect(!activity.perform { Issue.record("ran after idle exit") })
+        #expect(activity.close() == .alreadyClosed)
     }
 }

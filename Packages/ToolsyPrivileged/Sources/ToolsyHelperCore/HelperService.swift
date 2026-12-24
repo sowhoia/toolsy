@@ -72,9 +72,10 @@ final class HelperService: Sendable {
                 throw HelperError.failed("\(modID)/\(name) is not a privileged command")
             }
             let dataDirectory = try store.prepareDataDirectory(modID)
-            let environment = CommandEnvironment.variables(
+            var environment = CommandEnvironment.variables(
                 modID: modID, modDirectory: snapshot, dataDirectory: dataDirectory, input: input, privileged: true
             )
+            environment["TMPDIR"] = try privilegedTemporaryDirectory()
             // Foundation cuts C strings at NUL; refuse rather than hand root a silently altered value.
             guard !environment.contains(where: { $0.key.utf8.contains(0) || $0.value.utf8.contains(0) }) else {
                 throw HelperError.failed("the command input contains NUL characters")
@@ -143,7 +144,11 @@ final class HelperService: Sendable {
             // signal handler, so one that was killed by the timeout or failed after setting the level
             // leaves the system at "warn". Setting "normal" the same way it does ends every path there.
             // Its exit status 0 means it reset the level itself, so a successful run needs no extra step.
-            if !(await runTool(tools.memoryPressure, MemoryTools.normalArguments, timeout: tools.restoreTimeout)) {
+            // Run detached so cancellation of the caller's task cannot abort restoring normal pressure.
+            let restored = await Task.detached {
+                await self.runTool(tools.memoryPressure, MemoryTools.normalArguments, timeout: tools.restoreTimeout)
+            }.value
+            if !restored {
                 logger.fault("the memory-pressure level could not be set back to normal")
             }
         }
@@ -251,12 +256,23 @@ final class HelperService: Sendable {
         return input
     }
 
+    /// Returns `NSTemporaryDirectory()` when it is owned by `store.ownerUID` and not writable by
+    /// others; otherwise falls back to a `0o700` temporary directory inside `store.root`.
+    private func privilegedTemporaryDirectory() throws -> String {
+        let systemTemporary = NSTemporaryDirectory()
+        let systemURL = URL(filePath: systemTemporary, directoryHint: .isDirectory)
+        if (try? FileChecks.requireProtected(systemURL, ownerUID: store.ownerUID, type: S_IFDIR)) != nil {
+            return systemTemporary
+        }
+        return try store.prepareTemporaryDirectory().path(percentEncoded: false)
+    }
+
     // MARK: Serialisation
 
     /// Runs `body` while holding the mod's lock: a run never sees a snapshot being replaced or
     /// deleted, and two operations on one mod happen one after the other.
     private func exclusively<T>(_ modID: String, _ body: () async throws -> T) async throws -> T {
-        await locks.acquire(modID)
+        try await locks.acquire(modID)
         defer { locks.release(modID) }
         return try await body()
     }
@@ -271,24 +287,39 @@ final class HelperService: Sendable {
     }
 }
 
-/// One FIFO lock per mod id.
+/// One FIFO lock per mod id, with a bounded waiter queue.
 private final class ModLocks: Sendable {
-    /// A key is present while its lock is held; the array holds the waiters in arrival order.
-    private let waiters = Mutex<[String: [CheckedContinuation<Void, Never>]]>([:])
+    static let maxWaitersPerMod = 32
 
-    func acquire(_ id: String) async {
+    /// A key is present while its lock is held; the array holds the waiters in arrival order.
+    private let waiters = Mutex<[String: [CheckedContinuation<Void, any Error>]]>([:])
+
+    func acquire(_ id: String) async throws {
         guard !acquireIfFree(id) else { return }
-        await withCheckedContinuation { continuation in
-            let acquiredImmediately = waiters.withLock { waiters -> Bool in
+        enum Action {
+            case acquired
+            case queued
+            case full
+        }
+        try await withCheckedThrowingContinuation { continuation in
+            let action = waiters.withLock { waiters -> Action in
                 if waiters[id] == nil {
                     waiters[id] = []
-                    return true
+                    return .acquired
+                }
+                guard waiters[id]!.count < Self.maxWaitersPerMod else {
+                    return .full
                 }
                 waiters[id]!.append(continuation)
-                return false
+                return .queued
             }
-            if acquiredImmediately {
+            switch action {
+            case .acquired:
                 continuation.resume()
+            case .full:
+                continuation.resume(throwing: HelperError.busy)
+            case .queued:
+                break
             }
         }
     }
@@ -302,7 +333,7 @@ private final class ModLocks: Sendable {
     }
 
     func release(_ id: String) {
-        let next = waiters.withLock { waiters -> CheckedContinuation<Void, Never>? in
+        let next = waiters.withLock { waiters -> CheckedContinuation<Void, any Error>? in
             guard var queue = waiters[id] else {
                 preconditionFailure("released the lock of \(id) without holding it")
             }

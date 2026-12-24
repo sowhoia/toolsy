@@ -38,10 +38,14 @@ enum InstallScript {
         source_helper=$1
         cdhash=$2
         client_uid=$3
-        # The app validated both already; this script runs as root, so check again.
+        helper_sha256=$4
+        # The app validated all inputs already; this script runs as root, so check again.
         case $cdhash in *[!0-9a-f]*) echo "invalid code hash" >&2; exit 64 ;; esac
         [ ${#cdhash} -eq 40 ] || { echo "invalid code hash" >&2; exit 64; }
         case $client_uid in ''|*[!0-9]*) echo "invalid user id" >&2; exit 64 ;; esac
+        case $helper_sha256 in *[!0-9a-f]*) echo "invalid helper hash" >&2; exit 64 ;; esac
+        [ ${#helper_sha256} -eq 64 ] || { echo "invalid helper hash" >&2; exit 64; }
+        [ ! -L "$source_helper" ] && [ -f "$source_helper" ] || { echo "invalid helper binary" >&2; exit 64; }
 
         # Every file is written next to its final path and renamed into place: a running helper is
         # never overwritten in place and nobody reads half a file.
@@ -52,8 +56,19 @@ enum InstallScript {
         }
 
         /bin/mkdir -p "${helper%/*}" "${plist%/*}"
+        /bin/rm -f "$helper.new"
         /bin/cp "$source_helper" "$helper.new"
-        place 0755 "$helper.new" "$helper"
+        "$chown" root:wheel "$helper.new"
+        /bin/chmod 0755 "$helper.new"
+        actual_sha256=$(/usr/bin/shasum -a 256 "$helper.new")
+        actual_sha256=${actual_sha256%% *}
+        actual_sha256=${actual_sha256#\\}
+        if [ "$actual_sha256" != "$helper_sha256" ]; then
+            /bin/rm -f "$helper.new"
+            echo "helper binary hash mismatch" >&2
+            exit 65
+        fi
+        /bin/mv -f "$helper.new" "$helper"
 
         /bin/mkdir -p "$store"
         "$chown" root:wheel "$store"
@@ -108,15 +123,24 @@ enum InstallScript {
 
     /// Installs or updates the helper for the app with `cdhash` run by the user `clientUID`; running it
     /// again is harmless.
-    static func installCommand(layout: InstallLayout, bundledHelper: URL, cdhash: String, clientUID: uid_t) throws -> String {
+    static func installCommand(
+        layout: InstallLayout,
+        bundledHelper: URL,
+        helperSHA256: String,
+        cdhash: String,
+        clientUID: uid_t
+    ) throws -> String {
         let source = bundledHelper.path(percentEncoded: false)
         guard source.hasPrefix("/"), !containsControlCharacters(source) else {
             throw PrivilegedError.rejected("The bundled helper path is not usable: \(source)")
         }
+        guard helperSHA256.wholeMatch(of: /[0-9a-f]{64}/) != nil else {
+            throw PrivilegedError.rejected("Invalid helper SHA-256 hash: \(helperSHA256)")
+        }
         guard cdhash.wholeMatch(of: /[0-9a-f]{40}/) != nil else {
             throw PrivilegedError.rejected("Invalid code directory hash: \(cdhash)")
         }
-        return try command(installBody, layout: layout, arguments: [source, cdhash, String(clientUID)])
+        return try command(installBody, layout: layout, arguments: [source, cdhash, String(clientUID), helperSHA256])
     }
 
     /// Removes everything `installCommand` creates, for when the helper cannot remove itself.

@@ -41,6 +41,7 @@ struct ModStore: Sendable {
 
     var mods: URL { root.appending(path: "Mods", directoryHint: .isDirectory) }
     var data: URL { root.appending(path: "Data", directoryHint: .isDirectory) }
+    var temporary: URL { root.appending(path: "Tmp", directoryHint: .isDirectory) }
     var clientRequirement: URL { root.appending(path: HelperConstants.clientRequirementFileName) }
     var clientUser: URL { root.appending(path: HelperConstants.clientUserFileName) }
 
@@ -55,7 +56,7 @@ struct ModStore: Sendable {
         try FileChecks.requireProtected(root, ownerUID: ownerUID, type: S_IFDIR)
         for directory in [mods, data] {
             try FileChecks.makeDirectory(directory, mode: 0o700, allowExisting: true)
-            try FileChecks.requireProtected(directory, ownerUID: ownerUID, type: S_IFDIR)
+            try FileChecks.requirePrivateDirectory(directory, ownerUID: ownerUID)
         }
     }
 
@@ -168,6 +169,7 @@ struct ModStore: Sendable {
             guard rename(snapshot.path(percentEncoded: false), staging.path(percentEncoded: false)) == 0 else {
                 throw HelperError.posix("revoke", snapshot)
             }
+            try FileChecks.flushToDisk(mods)
             try FileChecks.removeIfPresent(staging)
         }
         if !keepingData {
@@ -179,6 +181,14 @@ struct ModStore: Sendable {
     func prepareDataDirectory(_ id: String) throws -> URL {
         let directory = dataDirectory(id)
         try FileChecks.makeDirectory(directory, mode: 0o700, allowExisting: true)
+        return directory
+    }
+
+    /// A `0o700` temporary directory inside the store, used if `NSTemporaryDirectory()` is not protected.
+    func prepareTemporaryDirectory() throws -> URL {
+        let directory = temporary
+        try FileChecks.makeDirectory(directory, mode: 0o700, allowExisting: true)
+        try FileChecks.requirePrivateDirectory(directory, ownerUID: ownerUID)
         return directory
     }
 
@@ -230,16 +240,24 @@ enum ClientUser {
 
 /// POSIX file operations with explicit modes and no symbolic-link following.
 enum FileChecks {
+    private static func normalizedPath(_ url: URL) -> String {
+        var path = url.path(percentEncoded: false)
+        while path.count > 1 && path.hasSuffix("/") {
+            path.removeLast()
+        }
+        return path
+    }
+
     /// The file type bits of `url` without following a final symbolic link, or nil if nothing is there.
     static func type(of url: URL) -> mode_t? {
         var info = stat()
-        guard lstat(url.path(percentEncoded: false), &info) == 0 else { return nil }
+        guard lstat(normalizedPath(url), &info) == 0 else { return nil }
         return info.st_mode & S_IFMT
     }
 
     /// `url` must be of `type`, owned by `ownerUID` and writable by nobody else.
     static func requireProtected(_ url: URL, ownerUID: uid_t, type: mode_t) throws {
-        let path = url.path(percentEncoded: false)
+        let path = normalizedPath(url)
         var info = stat()
         guard lstat(path, &info) == 0 else {
             throw HelperError.posix("inspect", url)
@@ -255,10 +273,42 @@ enum FileChecks {
         }
     }
 
+    /// `url` must be a real directory owned by `ownerUID`, writable by nobody else, and restricted to `0o700`.
+    static func requirePrivateDirectory(_ url: URL, ownerUID: uid_t) throws {
+        let path = normalizedPath(url)
+        let descriptor = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard descriptor >= 0 else {
+            let err = errno
+            if err == ELOOP || err == ENOTDIR {
+                throw HelperError.failed("\(path) is not a directory")
+            }
+            throw HelperError.posix("inspect", url, code: err)
+        }
+        defer { close(descriptor) }
+        var info = stat()
+        guard fstat(descriptor, &info) == 0 else {
+            throw HelperError.posix("inspect", url)
+        }
+        guard info.st_mode & S_IFMT == S_IFDIR else {
+            throw HelperError.failed("\(path) is not a directory")
+        }
+        guard info.st_uid == ownerUID else {
+            throw HelperError.failed("\(path) is owned by uid \(info.st_uid), expected \(ownerUID)")
+        }
+        guard info.st_mode & (S_IWGRP | S_IWOTH) == 0 else {
+            throw HelperError.failed("\(path) is writable by group or others")
+        }
+        if info.st_mode & 0o077 != 0 {
+            guard fchmod(descriptor, 0o700) == 0 else {
+                throw HelperError.posix("set the mode of", url)
+            }
+        }
+    }
+
     /// The contents of a file only `ownerUID` could have written, or nil when they are not UTF-8.
     static func protectedText(of url: URL, ownerUID: uid_t) throws -> String? {
-        let path = url.path(percentEncoded: false)
-        let descriptor = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        let path = normalizedPath(url)
+        let descriptor = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard descriptor >= 0 else {
             throw HelperError.posix("inspect", url)
         }
@@ -269,6 +319,10 @@ enum FileChecks {
         }
         guard info.st_mode & S_IFMT == S_IFREG else {
             throw HelperError.failed("\(path) is not a regular file")
+        }
+        let flags = fcntl(descriptor, F_GETFL)
+        if flags >= 0, (flags & O_NONBLOCK) != 0 {
+            _ = fcntl(descriptor, F_SETFL, flags & ~O_NONBLOCK)
         }
         guard info.st_uid == ownerUID else {
             throw HelperError.failed("\(path) is owned by uid \(info.st_uid), expected \(ownerUID)")

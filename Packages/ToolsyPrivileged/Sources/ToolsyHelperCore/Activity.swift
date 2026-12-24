@@ -12,16 +12,22 @@ final class Activity: Sendable {
     typealias ConnectionID = Int
 
     private struct State {
+        enum Lifecycle {
+            case open
+            case idleExiting
+            case uninstalling
+        }
+
         var nextConnection = 0
         /// A set rather than a count, so that closing a connection twice is harmless.
         var connections: Set<ConnectionID> = []
         var operations = 0
-        var closed = false
+        var lifecycle: Lifecycle = .open
         /// Bumped on every change, so a pending idle check knows whether anything happened meanwhile.
         var generation = 0
         var idleWorkItem: DispatchWorkItem?
 
-        var isIdle: Bool { connections.isEmpty && operations == 0 && !closed }
+        var isIdle: Bool { connections.isEmpty && operations == 0 && lifecycle == .open }
     }
 
     private let state = Mutex(State())
@@ -35,8 +41,11 @@ final class Activity: Sendable {
         scheduleIdleCheck(generation: 0)
     }
 
-    func openConnection() -> ConnectionID {
+    /// Returns nil when the helper is already exiting for idleness so the listener can reject the
+    /// connection cleanly rather than accepting it only to refuse every operation.
+    func openConnection() -> ConnectionID? {
         state.withLock { state in
+            guard state.lifecycle != .idleExiting else { return nil }
             state.idleWorkItem?.cancel()
             state.idleWorkItem = nil
             state.generation += 1
@@ -67,7 +76,7 @@ final class Activity: Sendable {
         then completion: @escaping @Sendable (Value) -> Void
     ) -> Bool {
         let accepted = state.withLock { state in
-            guard !state.closed else { return false }
+            guard state.lifecycle == .open else { return false }
             state.idleWorkItem?.cancel()
             state.idleWorkItem = nil
             state.generation += 1
@@ -97,11 +106,11 @@ final class Activity: Sendable {
     /// would outlast the client's patience, which would then take the silence for a dead helper.
     func close() -> Closing {
         state.withLock { state in
-            guard !state.closed else { return .alreadyClosed }
+            guard state.lifecycle == .open else { return .alreadyClosed }
             guard state.operations == 0 else { return .busy }
             state.idleWorkItem?.cancel()
             state.idleWorkItem = nil
-            state.closed = true
+            state.lifecycle = .uninstalling
             state.generation += 1
             return .closed
         }
@@ -124,7 +133,7 @@ final class Activity: Sendable {
                 let shouldExit = self.state.withLock { state -> Bool in
                     guard state.generation == generation && state.isIdle else { return false }
                     state.idleWorkItem = nil
-                    state.closed = true
+                    state.lifecycle = .idleExiting
                     return true
                 }
                 if shouldExit { onIdle() }

@@ -6,6 +6,7 @@ import ToolsyHelperXPC
 import ToolsyShared
 
 private let validHash = "0123456789abcdef0123456789abcdef01234567"
+private let validHelperSHA256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
 /// A scratch root for the installer with `launchctl` and `chown` replaced by stubs that log their arguments.
 private final class ScratchInstall {
@@ -57,8 +58,19 @@ private final class ScratchInstall {
         )
     }
 
-    func installCommand(cdhash: String = validHash, clientUID: uid_t = 501) throws -> String {
-        try InstallScript.installCommand(layout: layout, bundledHelper: bundledHelper, cdhash: cdhash, clientUID: clientUID)
+    func installCommand(
+        helperSHA256: String? = nil,
+        cdhash: String = validHash,
+        clientUID: uid_t = 501
+    ) throws -> String {
+        let sha256 = try helperSHA256 ?? HelperClient.sha256(of: bundledHelper)
+        return try InstallScript.installCommand(
+            layout: layout,
+            bundledHelper: bundledHelper,
+            helperSHA256: sha256,
+            cdhash: cdhash,
+            clientUID: clientUID
+        )
     }
 
     var calls: [String] {
@@ -107,9 +119,15 @@ private func shell(_ command: String) throws -> (status: Int32, stderr: String) 
 @Suite struct InstallerTests {
     @Test func productionCommandIsTheFixedScriptWithQuotedInputs() throws {
         let helper = URL(filePath: "/Applications/Toolsy's \"Best\" App.app/Contents/Helpers/ToolsyHelper")
-        let command = try InstallScript.installCommand(layout: .production, bundledHelper: helper, cdhash: validHash, clientUID: 501)
+        let command = try InstallScript.installCommand(
+            layout: .production,
+            bundledHelper: helper,
+            helperSHA256: validHelperSHA256,
+            cdhash: validHash,
+            clientUID: 501
+        )
         #expect(command.hasPrefix("/bin/sh -c '"))
-        #expect(command.hasSuffix(#" toolsy-installer '/Applications/Toolsy'\''s "Best" App.app/Contents/Helpers/ToolsyHelper' '\#(validHash)' '501'"#))
+        #expect(command.hasSuffix(#" toolsy-installer '/Applications/Toolsy'\''s "Best" App.app/Contents/Helpers/ToolsyHelper' '\#(validHash)' '501' '\#(validHelperSHA256)'"#))
         for assignment in [
             "helper='/Library/PrivilegedHelperTools/app.toolsy.helper'",
             "plist='/Library/LaunchDaemons/app.toolsy.helper.plist'",
@@ -142,16 +160,21 @@ private func shell(_ command: String) throws -> (status: Int32, stderr: String) 
         let helper = URL(filePath: "/Applications/Toolsy.app/Contents/Helpers/ToolsyHelper")
         for hash in ["", String(validHash.dropLast()), validHash + "0", validHash.uppercased(), "$(id)" + validHash.dropFirst(5), validHash.dropLast() + "'"] {
             #expect(throws: PrivilegedError.self, "\(hash)") {
-                try InstallScript.installCommand(layout: .production, bundledHelper: helper, cdhash: hash, clientUID: 501)
+                try InstallScript.installCommand(layout: .production, bundledHelper: helper, helperSHA256: validHelperSHA256, cdhash: hash, clientUID: 501)
+            }
+        }
+        for badSHA in ["", String(validHelperSHA256.dropLast()), validHelperSHA256 + "0", validHelperSHA256.uppercased(), validHelperSHA256.dropLast() + "g"] {
+            #expect(throws: PrivilegedError.self, "\(badSHA)") {
+                try InstallScript.installCommand(layout: .production, bundledHelper: helper, helperSHA256: badSHA, cdhash: validHash, clientUID: 501)
             }
         }
         #expect(throws: PrivilegedError.self) {
-            try InstallScript.installCommand(layout: .production, bundledHelper: URL(filePath: "/Apps/a\nb/ToolsyHelper"), cdhash: validHash, clientUID: 501)
+            try InstallScript.installCommand(layout: .production, bundledHelper: URL(filePath: "/Apps/a\nb/ToolsyHelper"), helperSHA256: validHelperSHA256, cdhash: validHash, clientUID: 501)
         }
         var layout = InstallLayout.production
         layout.label = "a<b"
         #expect(throws: PrivilegedError.self) {
-            try InstallScript.installCommand(layout: layout, bundledHelper: helper, cdhash: validHash, clientUID: 501)
+            try InstallScript.installCommand(layout: layout, bundledHelper: helper, helperSHA256: validHelperSHA256, cdhash: validHash, clientUID: 501)
         }
     }
 
@@ -227,6 +250,34 @@ private func shell(_ command: String) throws -> (status: Int32, stderr: String) 
         let result = try shell(forged)
         #expect(result.status == 64)
         #expect(result.stderr == "invalid code hash\n")
+        #expect(!FileManager.default.fileExists(atPath: scratch.layout.helper))
+    }
+
+    @Test func rejectsTamperedHelperBinaryBeforeInstalling() throws {
+        let scratch = try ScratchInstall()
+        let wrongSHA256 = String(repeating: "a", count: 64)
+        let command = try scratch.installCommand(helperSHA256: wrongSHA256)
+        let result = try shell(command)
+        #expect(result.status == 65)
+        #expect(result.stderr == "helper binary hash mismatch\n")
+        #expect(!FileManager.default.fileExists(atPath: scratch.layout.helper))
+        #expect(!FileManager.default.fileExists(atPath: scratch.layout.helper + ".new"))
+        #expect(!FileManager.default.fileExists(atPath: scratch.layout.plist))
+        #expect(scratch.calls.filter { $0.hasPrefix("launchctl") }.isEmpty)
+
+        // Also rejects a symlinked source helper before copying.
+        let symlink = scratch.directory.path("Apps/symlink-helper")
+        try FileManager.default.createSymbolicLink(at: symlink, withDestinationURL: scratch.bundledHelper)
+        let symlinkCommand = try InstallScript.installCommand(
+            layout: scratch.layout,
+            bundledHelper: symlink,
+            helperSHA256: try HelperClient.sha256(of: scratch.bundledHelper),
+            cdhash: validHash,
+            clientUID: 501
+        )
+        let symlinkResult = try shell(symlinkCommand)
+        #expect(symlinkResult.status == 64)
+        #expect(symlinkResult.stderr == "invalid helper binary\n")
         #expect(!FileManager.default.fileExists(atPath: scratch.layout.helper))
     }
 
@@ -365,6 +416,31 @@ private func shell(_ command: String) throws -> (status: Int32, stderr: String) 
     @Test func aMatchingBinaryThatAnswersIsReady() async throws {
         let fake = try FakeHelper(SilentHelper(version: HelperConstants.protocolVersion))
         #expect(await fake.client(timeouts: .short).status() == .ready)
+    }
+
+    @Test func rejectsSymlinkedInstalledHelper() async throws {
+        let directory = try TemporaryDirectory()
+        let bundled = try directory.write("helper binary", to: "bundled")
+        let installedLink = directory.path("installed")
+        try FileManager.default.createSymbolicLink(at: installedLink, withDestinationURL: bundled)
+        let plist = try directory.write("plist", to: "job.plist")
+
+        #expect(throws: NSError.self) {
+            _ = try HelperClient.filesEqual(installedLink, bundled)
+        }
+        let client = HelperClient(configuration: HelperClient.Configuration(
+            installedHelper: installedLink,
+            launchdPlist: plist,
+            bundledHelper: bundled,
+            connect: {
+                Issue.record("status must not connect when installedHelper is a symlink")
+                return NSXPCConnection(machServiceName: "app.toolsy.tests.unused", options: [])
+            },
+            installLayout: .production,
+            runAsAdministrator: { _ in Issue.record("unexpected administrator prompt") },
+            timeouts: .short
+        ))
+        #expect(await client.status() == .needsUpdate)
     }
 
     @Test func uninstallFallsBackToTheAdministratorScriptWhenTheHelperIsGone() async throws {

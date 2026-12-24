@@ -111,4 +111,34 @@ import ToolsyShared
         try await service.revoke(modID: ProbeMod.id, keepingData: false)
         #expect(await failure("env") == HelperError.notApproved.localizedDescription)
     }
+
+    @Test func rejectsExcessQueuedWaitersWithBusy() async throws {
+        let service = self.service
+        let started = service.store.dataDirectory(ProbeMod.id).appending(path: "started").path(percentEncoded: false)
+        let inputSettle = try ProbeMod.encoded(ProbeMod.input("settle"))
+        let inputEnv = try ProbeMod.encoded(ProbeMod.input("env"))
+        let holder = Task { try await service.run(modID: ProbeMod.id, command: "settle", input: inputSettle) }
+        #expect(try await eventually { FileManager.default.fileExists(atPath: started) })
+
+        // Queue 32 waiters + 4 extra beyond the 32-waiter cap.
+        let busyCount = try await withThrowingTaskGroup(of: Bool.self) { group in
+            for _ in 0..<36 {
+                group.addTask {
+                    do {
+                        _ = try await service.run(modID: ProbeMod.id, command: "env", input: inputEnv)
+                        return false
+                    } catch HelperError.busy {
+                        return true
+                    }
+                }
+            }
+            var count = 0
+            for try await wasBusy in group where wasBusy {
+                count += 1
+            }
+            return count
+        }
+        _ = try await holder.value
+        #expect(busyCount > 0)
+    }
 }
