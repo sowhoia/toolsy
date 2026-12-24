@@ -8,7 +8,7 @@ final class FolderWatcher {
     /// The watched directory with symbolic links resolved, as FSEvents reports paths.
     private let root: String
     private let onChange: @MainActor ([String]) -> Void
-    private nonisolated(unsafe) var stream: FSEventStreamRef?
+    private var stream: FSEventStreamRef?
 
     /// `onChange` receives the changed paths relative to `directory`; "" stands for the directory itself,
     /// and for everything below it when FSEvents could not tell what changed.
@@ -64,11 +64,8 @@ final class FolderWatcher {
         FSEventStreamRelease(stream)
     }
 
-    deinit {
-        guard let stream else { return }
-        FSEventStreamStop(stream)
-        FSEventStreamInvalidate(stream)
-        FSEventStreamRelease(stream)
+    isolated deinit {
+        stop()
     }
 
     private func deliver(_ paths: [String], needsRescan: Bool) {

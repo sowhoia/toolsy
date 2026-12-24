@@ -201,6 +201,71 @@ private func rejection(_ package: URL, in store: ModStore) async -> String {
         }
     }
 
+    @Test func rejectsZipSlipSymlinksSpecialFilesAndDirectoryFloodBeforeUnpacking() async throws {
+        let directory = try TemporaryDirectory()
+        let manifestBytes = Data(manifest().utf8)
+
+        // Zip-slip relative traversal (`../evil.txt`).
+        let slip = directory.url.appending(path: "slip.toolsymod")
+        try writeStoredZip([
+            (name: "mod.json", data: manifestBytes, unixMode: 0o100644),
+            (name: "../evil.txt", data: Data("pwned".utf8), unixMode: 0o100644),
+        ], to: slip)
+        #expect(await rejection(slip).contains("unsafe path in archive"))
+
+        // Absolute path (`/tmp/evil.txt`).
+        let absolutePath = directory.url.appending(path: "abs.toolsymod")
+        try writeStoredZip([
+            (name: "mod.json", data: manifestBytes, unixMode: 0o100644),
+            (name: "/tmp/evil.txt", data: Data("pwned".utf8), unixMode: 0o100644),
+        ], to: absolutePath)
+        #expect(await rejection(absolutePath).contains("unsafe path in archive"))
+
+        // Symlink entry (`S_IFLNK`).
+        let symlink = directory.url.appending(path: "symlink.toolsymod")
+        try writeStoredZip([
+            (name: "mod.json", data: manifestBytes, unixMode: 0o100644),
+            (name: "link", data: Data("/etc/passwd".utf8), unixMode: 0o120777),
+        ], to: symlink)
+        #expect(await rejection(symlink).contains("only regular files and folders"))
+
+        // Special file / FIFO entry (`S_IFIFO`).
+        let fifo = directory.url.appending(path: "fifo.toolsymod")
+        try writeStoredZip([
+            (name: "mod.json", data: manifestBytes, unixMode: 0o100644),
+            (name: "pipe", data: Data(), unixMode: 0o010644),
+        ], to: fifo)
+        #expect(await rejection(fifo).contains("only regular files and folders"))
+
+        // Directory-flood DoS: more than `ModPayload.maxFileCount * 2` empty directories.
+        let flood = directory.url.appending(path: "flood.toolsymod")
+        var floodEntries: [(name: String, data: Data, unixMode: UInt16)] = [
+            (name: "mod.json", data: manifestBytes, unixMode: 0o100644),
+        ]
+        for i in 0...(ModPayload.maxFileCount * 2) {
+            floodEntries.append((name: "d\(i)/", data: Data(), unixMode: 0o040755))
+        }
+        try writeStoredZip(floodEntries, to: flood)
+        #expect(await rejection(flood).contains("more than a mod may hold"))
+
+        // Glob wildcards in an archive's filename (`[1]`) must not let `zipinfo` match a benign sibling archive.
+        let benign = directory.url.appending(path: "demo 1.toolsymod")
+        try writeStoredZip([(name: "mod.json", data: manifestBytes, unixMode: 0o100644)], to: benign)
+        let wildcardEvil = directory.url.appending(path: "demo [1].toolsymod")
+        try writeStoredZip([
+            (name: "mod.json", data: manifestBytes, unixMode: 0o100644),
+            (name: "../evil.txt", data: Data("pwned".utf8), unixMode: 0o100644),
+        ], to: wildcardEvil)
+        #expect(await rejection(wildcardEvil).contains("unsafe path in archive"))
+
+        let wildcardGood = directory.url.appending(path: "good [1].toolsymod")
+        try writeStoredZip([(name: "mod.json", data: manifestBytes, unixMode: 0o100644)], to: wildcardGood)
+        try await withHarness { harness in
+            let prepared = try await harness.store.prepareInstall(from: wildcardGood)
+            harness.store.discardInstall(prepared)
+        }
+    }
+
     @Test func removesAModThatCannotBeLoaded() async throws {
         let helper = FakeHelper(status: .ready)
         try await withHarness(helper: helper) { harness in
@@ -295,4 +360,85 @@ private func rejection(_ package: URL, in store: ModStore) async -> String {
             #expect(harness.store.mods.map(\.id) == ["z", "n", "m", "a"])
         }
     }
+}
+
+/// Writes a minimal uncompressed (stored) ZIP archive with exact entry names and Unix file modes.
+private func writeStoredZip(_ entries: [(name: String, data: Data, unixMode: UInt16)], to url: URL) throws {
+    func appendLE16(_ value: UInt16, to data: inout Data) {
+        var le = value.littleEndian
+        withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+    }
+    func appendLE32(_ value: UInt32, to data: inout Data) {
+        var le = value.littleEndian
+        withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+    }
+    func crc32(_ bytes: Data) -> UInt32 {
+        var crc: UInt32 = 0xFFFF_FFFF
+        for byte in bytes {
+            crc ^= UInt32(byte)
+            for _ in 0..<8 {
+                crc = (crc & 1) != 0 ? (crc >> 1) ^ 0xEDB8_8320 : (crc >> 1)
+            }
+        }
+        return ~crc
+    }
+
+    var archive = Data()
+    var centralDirectory = Data()
+    for entry in entries {
+        let nameBytes = Data(entry.name.utf8)
+        let crc = crc32(entry.data)
+        let size = UInt32(entry.data.count)
+        let localOffset = UInt32(archive.count)
+
+        // Local file header
+        appendLE32(0x0403_4B50, to: &archive)
+        appendLE16(20, to: &archive) // version needed
+        appendLE16(0, to: &archive) // flags
+        appendLE16(0, to: &archive) // compression: stored
+        appendLE16(0, to: &archive) // mod time
+        appendLE16(0x0021, to: &archive) // mod date (1980-01-01)
+        appendLE32(crc, to: &archive)
+        appendLE32(size, to: &archive)
+        appendLE32(size, to: &archive)
+        appendLE16(UInt16(nameBytes.count), to: &archive)
+        appendLE16(0, to: &archive) // extra length
+        archive.append(nameBytes)
+        archive.append(entry.data)
+
+        // Central directory header
+        appendLE32(0x0201_4B50, to: &centralDirectory)
+        appendLE16((3 << 8) | 20, to: &centralDirectory) // Unix, version 2.0
+        appendLE16(20, to: &centralDirectory)
+        appendLE16(0, to: &centralDirectory)
+        appendLE16(0, to: &centralDirectory)
+        appendLE16(0, to: &centralDirectory)
+        appendLE16(0x0021, to: &centralDirectory)
+        appendLE32(crc, to: &centralDirectory)
+        appendLE32(size, to: &centralDirectory)
+        appendLE32(size, to: &centralDirectory)
+        appendLE16(UInt16(nameBytes.count), to: &centralDirectory)
+        appendLE16(0, to: &centralDirectory)
+        appendLE16(0, to: &centralDirectory)
+        appendLE16(0, to: &centralDirectory)
+        appendLE16(0, to: &centralDirectory)
+        appendLE32(UInt32(entry.unixMode) << 16, to: &centralDirectory)
+        appendLE32(localOffset, to: &centralDirectory)
+        centralDirectory.append(nameBytes)
+    }
+
+    let centralOffset = UInt32(archive.count)
+    let centralSize = UInt32(centralDirectory.count)
+    archive.append(centralDirectory)
+
+    // End of central directory record
+    appendLE32(0x0605_4B50, to: &archive)
+    appendLE16(0, to: &archive)
+    appendLE16(0, to: &archive)
+    appendLE16(UInt16(entries.count), to: &archive)
+    appendLE16(UInt16(entries.count), to: &archive)
+    appendLE32(centralSize, to: &archive)
+    appendLE32(centralOffset, to: &archive)
+    appendLE16(0, to: &archive)
+    try archive.write(to: url)
 }

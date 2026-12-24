@@ -29,9 +29,10 @@ private actor StartedTask {
     @Test func anEarlierRefreshDoesNotUndoALaterOne() async throws {
         let helper = FakeHelper(status: .needsUpdate)
         try await withHarness(helper: helper) { harness in
+            let baseline = await helper.statusCalls
             await helper.set(statusDelays: [.milliseconds(300)])
             let earlier = Task { await harness.store.refreshAccess() }
-            try await Task.sleep(for: .milliseconds(50))
+            try await eventually("earlier entered status") { await helper.statusCalls >= baseline + 1 }
             await helper.set(status: .ready)
             await harness.store.refreshAccess()
             #expect(harness.store.helperStatus == .ready)
@@ -182,8 +183,9 @@ private actor StartedTask {
     }
 
     @Test func anUpdateWaitsBrieflyForACommandThatIsStillFinishing() async throws {
+        let clock = ManualClock()
         let helper = FakeHelper(status: .ready)
-        try await withHarness(helper: helper) { harness in
+        try await withHarness(helper: helper, clock: clock, sleep: { clock.advance(by: $0) }) { harness in
             try await harness.install(privilegedMod, scripts: tool)
             let approved = await helper.approvals["demo"]
             // The helper replaces nothing under a running command; a short one is over after a retry or two.
@@ -289,7 +291,10 @@ private actor StartedTask {
             // held up revoking the orphan before it in the list for longer than the rest of the installation takes.
             await helper.set(afterApprove: {
                 await refresh.set(Task { await store.refreshAccess() })
-                try? await Task.sleep(for: .milliseconds(100))
+                let deadline = ContinuousClock.now + .seconds(5)
+                while await !helper.calls.contains("revoke aaa, data kept"), ContinuousClock.now < deadline {
+                    try? await Task.sleep(for: .milliseconds(5))
+                }
             })
             let mod = try await harness.install(privilegedMod, scripts: tool)
             await refresh.task?.value
@@ -306,13 +311,17 @@ private actor StartedTask {
             let store = harness.store
             let first = try await store.prepareInstall(from: writeMod(privilegedMod, scripts: tool, in: harness.temporary, folder: "a"))
             let second = try await store.prepareInstall(from: writeMod(privilegedMod, scripts: tool, in: harness.temporary, folder: "b"))
-            await helper.set(afterApprove: { try? await Task.sleep(for: .milliseconds(100)) })
+            let gate = AsyncStream<Void>.makeStream()
+            await helper.set(afterApprove: {
+                for await _ in gate.stream { break }
+            })
             async let installed = store.commitInstall(first)
-            // Give the first one time to reach the helper.
-            try await Task.sleep(for: .milliseconds(20))
+            try await waitUntil(helper, received: "approve demo")
             await #expect(throws: EngineError("Demo is already being installed.")) {
                 try await store.commitInstall(second)
             }
+            gate.continuation.yield()
+            gate.continuation.finish()
             #expect(try await installed.access == .granted)
             #expect(await helper.calls == ["approve demo"])
             store.discardInstall(second)
@@ -328,6 +337,91 @@ private actor StartedTask {
             let mod = try await harness.install(privilegedMod, scripts: tool)
             #expect(mod.access == .granted)
             #expect(await helper.calls == ["approve demo"])
+        }
+    }
+
+    @Test func grantingAccessClearsStaleAccessErrorsOnly() async throws {
+        let helper = FakeHelper(status: .ready)
+        try await withHarness(helper: helper) { harness in
+            let mod = try await harness.install(privilegedMod, scripts: tool)
+            // Transition .helperUnavailable(.notInstalled) -> .granted clears helper error.
+            try await harness.store.uninstallHelper()
+            await mod.run("repair")
+            #expect(mod.error == PrivilegedError.helperUnavailable(.notInstalled).localizedDescription)
+            mod.setAccess(.granted)
+            #expect(mod.error == nil)
+
+            // Transition .helperUnavailable(.needsUpdate) -> .granted clears needsUpdate error.
+            mod.setAccess(.helperUnavailable(.needsUpdate))
+            await mod.run("repair")
+            #expect(mod.error == PrivilegedError.helperUnavailable(.needsUpdate).localizedDescription)
+            mod.setAccess(.granted)
+            #expect(mod.error == nil)
+
+            // Transition .notApproved -> .granted clears notApproved error.
+            mod.setAccess(.notApproved(modified: false))
+            await mod.run("repair")
+            #expect(mod.error == PrivilegedError.notApproved(modID: "demo").localizedDescription)
+            mod.setAccess(.granted)
+            #expect(mod.error == nil)
+
+            // An unrelated error is preserved when access becomes granted.
+            mod.setAccess(.notApproved(modified: false))
+            mod.report("disk full", from: .user)
+            mod.setAccess(.granted)
+            #expect(mod.error == "disk full")
+        }
+    }
+
+    @Test func failedPlaceRollsBackNewApprovalWithoutLeavingOrphan() async throws {
+        let helper = FakeHelper(status: .ready)
+        try await withHarness(helper: helper) { harness in
+            let source = try writeMod(privilegedMod, scripts: tool, in: harness.temporary)
+            let prepared = try await harness.store.prepareInstall(from: source)
+            // Simulate ModPackage.place failing after approve succeeded by removing the staged mod directory.
+            let stagedMod = prepared.modDirectory
+            await helper.set(afterApprove: {
+                try? FileManager.default.removeItem(at: stagedMod)
+            })
+            await #expect(throws: (any Error).self) {
+                try await harness.store.commitInstall(prepared)
+            }
+            #expect(harness.store.mods.isEmpty)
+            #expect(await helper.approvals.isEmpty, "rolled-back install must not leave an orphaned approval")
+            #expect(await helper.calls == ["approve demo", "revoke demo, data kept"])
+        }
+    }
+
+    @Test func replacingABrokenFolderWithUnprivilegedModRevokesApproval() async throws {
+        let helper = FakeHelper(status: .ready)
+        try await withHarness(helper: helper) { harness in
+            try harness.temporary.write("{ not json", to: "Toolsy/Mods/demo/mod.json")
+            await helper.set(approval: "digest-of-previous-privileged-mod", for: "demo")
+            await harness.relaunch()
+            #expect(harness.store.mods.isEmpty && harness.store.loadProblems.map(\.folder) == ["demo"])
+            #expect(await helper.approvals["demo"] == "digest-of-previous-privileged-mod")
+
+            let installed = try await harness.install(manifest(version: "2.0"))
+            #expect(installed.access == .notNeeded)
+            #expect(await helper.approvals.isEmpty)
+            #expect(await helper.calls == ["revoke demo"])
+        }
+    }
+
+    @Test func developerModeDropRevokesOrphanedApproval() async throws {
+        let helper = FakeHelper(status: .ready)
+        try await withHarness(helper: helper) { harness in
+            harness.store.developerMode = true
+            let mod = try await harness.install(privilegedMod, scripts: tool)
+            let initialApproval = await helper.approvals["demo"]
+            #expect(mod.access == .granted && initialApproval != nil)
+
+            try FileManager.default.removeItem(at: mod.folder)
+            try await eventually("dropped and approval revoked") {
+                guard harness.store.mods.isEmpty else { return false }
+                return await helper.approvals.isEmpty
+            }
+            #expect(await helper.calls == ["approve demo", "revoke demo, data kept"])
         }
     }
 }

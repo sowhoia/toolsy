@@ -96,13 +96,13 @@ private let onScript = logLine + "; log enable"
         }
     }
 
-    /// Crashes on its first four starts unless `healthyRun` names a start that runs 0.5 s before crashing;
+    /// Crashes on its first four starts unless `healthyRun` names a start that runs `healthySleep` s before crashing;
     /// from the fifth start on it stays up.
-    private func crashingService(healthyRun: Int = 0) -> String {
+    private func crashingService(healthyRun: Int = 0, healthySleep: Double = 0.9) -> String {
         #"""
         n=$(cat "$TOOLSY_DATA_DIR/count" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$TOOLSY_DATA_DIR/count"
         if [ $n -ge 5 ]; then echo '{"status": "stable"}'; exec sleep 30; fi
-        if [ $n -eq \#(healthyRun) ]; then sleep 0.5; fi
+        if [ $n -eq \#(healthyRun) ]; then sleep \#(healthySleep); fi
         echo "crash $n" >&2; exit 3
         """#
     }
@@ -119,9 +119,9 @@ private let onScript = logLine + "; log enable"
     }
 
     @Test func aHealthyRunResetsTheBackoff() async throws {
-        // Scale 0.01: healthy after 0.3 s; the third start runs 0.5 s.
-        try await withHarness { harness in
-            let mod = try await harness.install(serviceMod(), scripts: ["off.sh": offScript, "svc.sh": crashingService(healthyRun: 3)])
+        // Scale 0.02: healthy after 0.6 s; the third start runs 0.9 s so fast crashes never race with healthyRun.
+        try await withHarness(scale: 0.02) { harness in
+            let mod = try await harness.install(serviceMod(), scripts: ["off.sh": offScript, "svc.sh": crashingService(healthyRun: 3, healthySleep: 0.9)])
             await mod.setEnabled(true)
             try await eventually("stable after four crashes") { mod.status == "stable" }
             #expect(mod.restartDelays == [1, 2, 1, 2])
@@ -136,7 +136,7 @@ private let onScript = logLine + "; log enable"
             await mod.setEnabled(true)
             try await eventually("the child is reported") { mod.state["child"] != nil }
             let child = try #require(mod.state["child"]?.numberValue).asPID
-            try await eventually("the child is killed", timeout: .seconds(3)) { !isAlive(child) }
+            try await eventually("the child is killed") { !isAlive(child) }
             await mod.setEnabled(false)
         }
     }
@@ -152,10 +152,11 @@ private let onScript = logLine + "; log enable"
             let child = try #require(mod.state["child"]?.numberValue).asPID
             let service = try #require(mod.state["pid"]?.numberValue).asPID
 
-            await harness.relaunch()
+            await harness.store.shutdown()
             #expect(!isAlive(child) && !isAlive(service), "shutdown leaves no processes behind")
             #expect(harness.log() == ["enable", "service"], "shutdown does not run disable")
 
+            await harness.relaunch()
             let restored = try harness.mod()
             #expect(restored.isEnabled)
             try await eventually("restored") { restored.state["child"] != nil }
@@ -179,6 +180,53 @@ private let onScript = logLine + "; log enable"
             await mod.setEnabled(false)
             #expect(!isAlive(service) && !isAlive(child))
             #expect(harness.log() == ["disable"], "the service is gone before disable runs")
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func serviceExitCleanupWithTermIgnoringChildWaitsForStopOrShutdown(useShutdown: Bool) async throws {
+        // Scale 0.15: killGrace = 0.3s, long enough that setEnabled(false) / shutdown() races with serviceExited's terminateGroup.
+        try await withHarness(scale: 0.15) { harness in
+            let mod = try await harness.install(serviceMod(), scripts: [
+                "off.sh": offScript,
+                "svc.sh": #"sh -c 'trap "" TERM; while :; do sleep 0.05; done' & echo "{\"child\": $!}"; exit 1"#,
+            ])
+            await mod.setEnabled(true)
+            try await eventually("service exited and left child running") {
+                mod.state["child"] != nil && mod.serviceTermination != nil
+            }
+            let child = try #require(mod.state["child"]?.numberValue).asPID
+            if useShutdown {
+                await harness.store.shutdown()
+            } else {
+                await mod.setEnabled(false)
+            }
+            #expect(!isAlive(child), "stop/shutdown must wait for serviceExited's process-group termination")
+            #expect(mod.service == nil && mod.pendingServiceStart == nil)
+        }
+    }
+
+    @Test func cancelledRestartDoesNotKillAReEnabledService() async throws {
+        // Scale 0.5: settingsDebounce = 0.15s.
+        try await withHarness(scale: 0.5) { harness in
+            let mod = try await harness.install(serviceMod(settings: #"{"host": "a"}"#), scripts: [
+                "off.sh": offScript,
+                "svc.sh": logLine + #"; log "start $TOOLSY_STATE_host"; echo "{\"pid\": $$, \"seen\": \"$TOOLSY_STATE_host\"}"; exec sleep 30"#,
+            ])
+            await mod.setEnabled(true)
+            try await eventually("first start") { mod.state["seen"] == "a" }
+            // Schedule a debounced restart, then immediately disable and re-enable before it fires.
+            mod.setValue("b", for: "host")
+            #expect(mod.pendingServiceStart != nil)
+            await mod.setEnabled(false)
+            await mod.setEnabled(true)
+            try await eventually("re-enabled") { mod.state["seen"] == "b" }
+            let freshPID = try #require(mod.state["pid"]?.numberValue).asPID
+            // Wait past the original debounce window: the cancelled restart must not kill or restart the fresh service.
+            try await Task.sleep(for: .milliseconds(250))
+            #expect(isAlive(freshPID))
+            #expect(mod.state["pid"] == .number(Double(freshPID)))
+            #expect(harness.log() == ["start a", "disable", "start b"])
         }
     }
 }
@@ -252,7 +300,8 @@ private let onScript = logLine + "; log enable"
             environment: ["PATH": "/usr/bin:/bin"], directory: URL(filePath: "/"), input: nil
         )
         // Nothing is read until the service has printed everything and exited.
-        try await Task.sleep(for: .seconds(1))
+        try await eventually("the service exited") { !isAlive(service.processIdentifier) }
+        try await Task.sleep(for: .milliseconds(50))
         var lines = 0
         var exited = false
         for await event in service.events {

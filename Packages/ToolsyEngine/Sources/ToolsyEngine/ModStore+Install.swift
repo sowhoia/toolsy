@@ -52,13 +52,15 @@ extension ModStore {
             throw EngineError("\(previous.manifest.name) is being removed.")
         }
         await previous?.close()
+        var didApprove = false
         do {
             if let payload = prepared.approval {
                 if await privileged.status() != .ready {
                     try await privileged.install()
                 }
                 try await whenNotBusy { try await self.privileged.approve(modID: id, payload: payload) }
-            } else if previous?.manifest.requiresPrivileges == true {
+                didApprove = true
+            } else if previous?.manifest.requiresPrivileges == true || (previous == nil && prepared.replacesInstalledMod) {
                 try await revokeApproval(of: id)
             }
             try FileManager.default.createDirectory(at: directories.mods, withIntermediateDirectories: true)
@@ -69,7 +71,11 @@ extension ModStore {
             if previous != nil {
                 _ = try? await replace(id, after: previous)
             } else {
-                // The helper may have been installed on the way.
+                installing.remove(id)
+                if didApprove, prepared.replacesInstalledMod {
+                    _ = try? await privileged.revoke(modID: id, keepingData: true)
+                }
+                // The helper may have been installed or an approval written on the way.
                 await refreshAccess()
             }
             throw error

@@ -85,12 +85,12 @@ extension ModStore {
     /// still be finishing: closing a mod stops waiting for it but cannot stop it, and the helper changes
     /// nothing under it. A short one, like a status refresh, is waited for.
     func whenNotBusy(_ request: () async throws -> Void) async throws {
-        let deadline = ContinuousClock.now + timing.busyPatience
+        let deadline = timing.now() + timing.busyPatience
         while true {
             do {
                 return try await request()
-            } catch PrivilegedError.busy where ContinuousClock.now < deadline {
-                try await Task.sleep(for: timing.duration(0.1))
+            } catch PrivilegedError.busy where timing.now() < deadline {
+                try await timing.sleep(timing.duration(0.1))
             }
         }
     }

@@ -206,7 +206,8 @@ public final class ModStore {
 
     /// The loaded mod with this id.
     public func mod(id: String) -> Mod? {
-        modsByID[id]
+        access(keyPath: \.mods)
+        return modsByID[id]
     }
 
     /// Tells the mods that something happened to the Mac. Every mod that is on (or has no switch) and
@@ -346,11 +347,22 @@ public final class ModStore {
 
     /// Forgets a mod whose folder is gone without running any hook; its saved settings stay.
     func drop(_ id: String) async {
-        loadProblems.removeAll { $0.folder == id }
-        guard let mod = mod(id: id), mod.isActive else { return }
+        let hadProblem = loadProblems.contains { $0.folder == id }
+        if hadProblem {
+            loadProblems.removeAll { $0.folder == id }
+        }
+        guard let mod = mod(id: id), mod.isActive else {
+            if hadProblem {
+                await refreshAccess()
+            }
+            return
+        }
         await mod.close()
         orphan(mod.unfinishedWork, of: id)
         mods.removeAll { $0 === mod }
+        if mod.manifest.requiresPrivileges {
+            await refreshAccess()
+        }
     }
 
     /// Remembers work that outlives its instance until an instance with that id takes it over or it ends.

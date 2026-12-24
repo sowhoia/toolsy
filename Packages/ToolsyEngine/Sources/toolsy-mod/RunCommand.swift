@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import ToolsyEngine
 import ToolsyShared
@@ -45,7 +46,7 @@ struct RunCommand {
             event = nil
         }
         // The check CommandEnvironment applies before it passes a locale on.
-        if let locale = arguments.value("--locale"), locale.wholeMatch(of: /[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*/) == nil {
+        if let locale = arguments.value("--locale"), CommandInput.languageTag(locale) == nil {
             throw fail("--locale: \"\(locale)\" is not a BCP 47 language code such as ru or en-us")
         }
         locale = arguments.value("--locale")
@@ -63,8 +64,9 @@ struct RunCommand {
     }
 
     func run() async throws -> Int32 {
-        var isFolder: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: folder.path(percentEncoded: false), isDirectory: &isFolder), isFolder.boolValue else {
+        var folderInfo = stat()
+        guard lstat(folder.path(percentEncoded: false), &folderInfo) == 0,
+              folderInfo.st_mode & S_IFMT == S_IFDIR else {
             throw UsageError(message: "\(folder.path(percentEncoded: false)) is not a folder: run takes an unpacked mod", command: "run")
         }
         let manifest = try await ModPackage.validate(folder)

@@ -55,10 +55,10 @@ struct TimedOut: Error {}
 @MainActor
 func eventually(
     _ what: String, timeout: Duration = .seconds(30),
-    sourceLocation: SourceLocation = #_sourceLocation, _ condition: () throws -> Bool
+    sourceLocation: SourceLocation = #_sourceLocation, _ condition: () async throws -> Bool
 ) async throws {
     let deadline = ContinuousClock.now + timeout
-    while try !condition() {
+    while try await !condition() {
         guard ContinuousClock.now < deadline else {
             Issue.record("timed out waiting for \(what)", sourceLocation: sourceLocation)
             throw TimedOut()
@@ -91,6 +91,7 @@ actor FakeHelper: PrivilegedExecuting {
     var approvals: [String: String] = [:]
     private(set) var calls: [String] = []
     private(set) var inputs: [CommandInput] = []
+    private(set) var statusCalls = 0
     var result = CommandResult(exitCode: 0, stdout: Data(#"{"status": "as root"}"#.utf8))
     /// Thrown by the next `run`, then cleared.
     var runError: PrivilegedError?
@@ -128,6 +129,7 @@ actor FakeHelper: PrivilegedExecuting {
     func set(statusDelays: [Duration]) { self.statusDelays = statusDelays }
 
     func status() async -> HelperStatus {
+        statusCalls += 1
         let answer = helperStatus
         if !statusDelays.isEmpty {
             try? await Task.sleep(for: statusDelays.removeFirst())
@@ -214,13 +216,19 @@ final class Harness {
     let languages: [String]
     private(set) var store: ModStore
 
-    init(scale: Double, helper: FakeHelper, clock: ManualClock? = nil, languages: [String] = []) throws {
+    init(
+        scale: Double, helper: FakeHelper, clock: ManualClock? = nil,
+        sleep: (@Sendable (Duration) async throws -> Void)? = nil, languages: [String] = []
+    ) throws {
         temporary = try TemporaryDirectory()
         directories = ToolsyDirectories(root: temporary.url.appending(path: "Toolsy", directoryHint: .isDirectory))
         self.helper = helper
         var timing = EngineTiming(scale: scale)
         if let clock {
             timing.now = { clock.now }
+        }
+        if let sleep {
+            timing.sleep = sleep
         }
         self.timing = timing
         self.languages = languages
@@ -256,10 +264,11 @@ final class Harness {
 /// Runs `body` against a fresh started store and always shuts it down, so no test leaves processes behind.
 @MainActor
 func withHarness(
-    scale: Double = 0.01, helper: FakeHelper = FakeHelper(), clock: ManualClock? = nil, languages: [String] = [],
+    scale: Double = 0.01, helper: FakeHelper = FakeHelper(), clock: ManualClock? = nil,
+    sleep: (@Sendable (Duration) async throws -> Void)? = nil, languages: [String] = [],
     _ body: (Harness) async throws -> Void
 ) async throws {
-    let harness = try Harness(scale: scale, helper: helper, clock: clock, languages: languages)
+    let harness = try Harness(scale: scale, helper: helper, clock: clock, sleep: sleep, languages: languages)
     await harness.store.start()
     do {
         try await body(harness)

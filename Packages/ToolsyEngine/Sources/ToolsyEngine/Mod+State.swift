@@ -44,8 +44,6 @@ extension Mod {
                 hasPendingSave = false
                 save()
             }
-        } else if !debounceSave, hasPendingSave {
-            flushPendingSave()
         }
         // A service restarting for its own patches would restart forever.
         if settingsChanged, !fromService {
@@ -112,7 +110,7 @@ extension Mod {
             } catch {
                 return
             }
-            guard let self, phase != .closed else { return }
+            guard let self, !Task.isCancelled, phase != .closed else { return }
             flushPendingSave()
         }
     }

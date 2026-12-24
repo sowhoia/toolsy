@@ -175,6 +175,8 @@ private func render(_ template: String, _ state: ModState = [:], in context: For
         for (rate, text) in cases {
             #expect(try render("{{r|bitrate}}", ["r": .number(rate)]) == text, "\(rate)")
         }
+        #expect(try render("[{{r|bitrate}}]", ["r": .number(1e308)]) == "[]", "bitrate overflow renders nothing")
+        #expect(try render("{{r|bitrate|default:—}}", ["r": .number(1e308)]) == "—")
     }
 
     @Test func formatsTimesAndDates() throws {
@@ -198,6 +200,14 @@ private func render(_ template: String, _ state: ModState = [:], in context: For
         #expect(try ago(3 * 86_400, "en_US") == "3 days ago")
         #expect(try ago(0, "en_US") == "now")
         #expect(try ago(-60, "en_US") == "in 1 min.")
+
+        // Switching across more than the cache capacity (4) returns each locale's own formatting.
+        let locales = ["en_US", "ru_RU", "de_DE", "fr_FR", "es_ES"]
+        let rendered = try locales.map { try ago(300, $0) }
+        #expect(rendered[0] == "5 min. ago")
+        #expect(rendered[1] == "5 мин. назад")
+        #expect(rendered[2] != rendered[0] && rendered[3] != rendered[0] && rendered[4] != rendered[0])
+        #expect(try ago(300, "en_US") == "5 min. ago")
     }
 
     @Test func countsElementsAndCharacters() throws {
@@ -252,7 +262,7 @@ private func render(_ template: String, _ state: ModState = [:], in context: For
             #expect(syntaxError("{{a|\(bad)}}") == "truncate needs a length from 1 to 500, as in truncate:20", "\(bad)")
         }
         #expect(syntaxError("{{a|truncate:500}}") == nil)
-        for bad in ["mul", "mul:", "mul:x", "mul:1e3", "mul:0x10", "mul:inf", "mul:1.", "mul:.5"] {
+        for bad in ["mul", "mul:", "mul:x", "mul:1e3", "mul:0x10", "mul:inf", "mul:1.", "mul:.5", "mul:\(String(repeating: "9", count: 400))"] {
             #expect(syntaxError("{{a|\(bad)}}") == "mul needs a number, as in mul:8", "\(bad)")
         }
         #expect(syntaxError("{{a|add}}") == "add needs a number, as in add:8")
@@ -280,6 +290,8 @@ private func render(_ template: String, _ state: ModState = [:], in context: For
         #expect(try ModValueFormat("fixed:0|default:—").string(for: 2.4) == "2")
         #expect(try ModValueFormat("number").string(for: 1234.5, in: context("ru_RU")) == "1\u{A0}234,5")
         #expect(try ModValueFormat("div:0.5|either:big:small").string(for: 0) == "small")
+        #expect(try ModValueFormat("fixed:1").string(for: .infinity) == "")
+        #expect(try ModValueFormat("fixed:1|default:—").string(for: .nan) == "—")
     }
 
     @Test func rejectsWhatATemplateRejects() {

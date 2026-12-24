@@ -16,7 +16,7 @@ struct ValidationJSON: Decodable, Equatable {
         let alone = try await toolsyMod([])
         #expect(alone.status == 2 && alone.output.isEmpty)
         #expect(alone.error.hasPrefix("usage: toolsy-mod <command> [<arguments>]"))
-        for name in ["new", "validate", "run", "preview", "pack", "help"] {
+        for name in ["new", "validate", "run", "preview", "pack", "keygen", "help"] {
             #expect(alone.error.contains("\n  \(name) "), "the overview lists \(name)")
             let help = try await toolsyMod(["help", name])
             #expect(help.status == 0 && help.error.isEmpty)
@@ -45,6 +45,7 @@ struct ValidationJSON: Decodable, Equatable {
             (["validate", "a", "--json=yes"], "toolsy-mod: --json takes no value"),
             (["pack", "a", "-o"], "toolsy-mod: -o needs a value"),
             (["pack"], "toolsy-mod: pack needs a mod folder"),
+            (["keygen"], "toolsy-mod: keygen needs a file to write the key to"),
             (["new", "Bad_ID"], #"toolsy-mod: "Bad_ID" is not a mod id: use 1-64 lowercase letters, digits, ".", "_" or "-", starting and ending with a letter or digit"#),
             (["new", "ok", "--template", "fancy"], #"toolsy-mod: there is no template "fancy"; choose one of basic, switch, service, widget"#),
             (["new", "ok", "--name", " "], "toolsy-mod: --name must be 1-80 characters"),

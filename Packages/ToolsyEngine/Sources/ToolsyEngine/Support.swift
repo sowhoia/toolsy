@@ -40,6 +40,14 @@ func terminateProcessGroup(ledBy leader: Int32, grace: Duration) async {
     }
     if kill(-leader, 0) == 0 {
         kill(-leader, SIGKILL)
+        let killDeadline = ContinuousClock.now + .milliseconds(200)
+        while kill(-leader, 0) == 0, ContinuousClock.now < killDeadline {
+            do {
+                try await Task.sleep(for: .milliseconds(5))
+            } catch {
+                break
+            }
+        }
     }
 }
 
@@ -48,6 +56,8 @@ struct EngineTiming: Sendable {
     var scale: Double = 1
     /// The clock rate limits are measured with; tests substitute one they advance by hand.
     var now: @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
+    /// The sleep used by retry loops; tests substitute one that advances their clock.
+    var sleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
 
     func duration(_ seconds: Double) -> Duration {
         .seconds(seconds * scale)

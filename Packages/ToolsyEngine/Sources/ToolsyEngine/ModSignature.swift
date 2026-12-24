@@ -106,10 +106,53 @@ public enum ModSigningKey {
     }
 
     public static func load(from url: URL) throws -> Curve25519.Signing.PrivateKey {
-        guard let data = try? Data(contentsOf: url), let file = try? JSONDecoder().decode(File.self, from: data),
+        let path = url.path(percentEncoded: false)
+        let name = url.lastPathComponent
+        let descriptor = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+        guard descriptor >= 0 else {
+            if errno == ELOOP {
+                throw EngineError("\(name) is not a regular file")
+            }
+            throw EngineError("cannot read \(name): \(String(cString: strerror(errno)))")
+        }
+        defer { close(descriptor) }
+        var info = stat()
+        guard fstat(descriptor, &info) == 0 else {
+            throw EngineError("cannot read \(name): \(String(cString: strerror(errno)))")
+        }
+        guard info.st_mode & S_IFMT == S_IFREG else {
+            throw EngineError("\(name) is not a regular file")
+        }
+        let flags = fcntl(descriptor, F_GETFL)
+        if flags >= 0, (flags & O_NONBLOCK) != 0 {
+            _ = fcntl(descriptor, F_SETFL, flags & ~O_NONBLOCK)
+        }
+        guard info.st_size >= 0, info.st_size <= ModSignature.maxFileSize else {
+            throw EngineError("\(name) is not a signing key written by toolsy-mod keygen")
+        }
+        var data = Data()
+        data.reserveCapacity(Int(info.st_size))
+        try withUnsafeTemporaryAllocation(of: UInt8.self, capacity: ModSignature.maxFileSize + 1) { buffer in
+            guard let base = buffer.baseAddress else { return }
+            while true {
+                let remaining = (ModSignature.maxFileSize + 1) - data.count
+                let count = Darwin.read(descriptor, base, remaining)
+                if count > 0 {
+                    data.append(base, count: count)
+                    guard data.count <= ModSignature.maxFileSize else {
+                        throw EngineError("\(name) is not a signing key written by toolsy-mod keygen")
+                    }
+                } else if count == 0 {
+                    break
+                } else if errno != EINTR {
+                    throw EngineError("cannot read \(name): \(String(cString: strerror(errno)))")
+                }
+            }
+        }
+        guard let file = try? JSONDecoder().decode(File.self, from: data),
               file.toolsySigningKey == 1, let raw = Data(base64Encoded: file.privateKey),
               let key = try? Curve25519.Signing.PrivateKey(rawRepresentation: raw) else {
-            throw EngineError("\(url.lastPathComponent) is not a signing key written by toolsy-mod keygen")
+            throw EngineError("\(name) is not a signing key written by toolsy-mod keygen")
         }
         return key
     }

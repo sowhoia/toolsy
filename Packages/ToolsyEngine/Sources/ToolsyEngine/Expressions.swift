@@ -214,7 +214,7 @@ extension ModExpression {
                     }
                 }
                 let slice = source[start..<index]
-                guard let number = Double(slice) else { throw SyntaxError("\"\(slice)\" is not a number") }
+                guard let number = Double(slice), number.isFinite else { throw SyntaxError("\"\(slice)\" is not a number") }
                 tokens.append(.number(number))
             } else if byte == 0x27 || byte == 0x22 {
                 let contentStart = utf8.index(after: index)

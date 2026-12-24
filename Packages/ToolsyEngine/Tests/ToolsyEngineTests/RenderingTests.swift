@@ -79,22 +79,67 @@ import ToolsyShared
         }
     }
 
+    @Test func modLookupByIDTracksObservationAcrossStoreLifecycle() async throws {
+        let temporary = try TemporaryDirectory()
+        let directories = ToolsyDirectories(root: temporary.url.appending(path: "Toolsy", directoryHint: .isDirectory))
+        try writeMod(manifest(id: "demo", name: "V1"), in: temporary, folder: "Toolsy/Mods/demo")
+        let store = ModStore(directories: directories, privileged: FakeHelper(), timing: EngineTiming(scale: 0.01))
+
+        // start()
+        #expect(await changes({ _ = store.mod(id: "demo") }) {
+            await store.start()
+        })
+        #expect(store.mod(id: "demo")?.manifest.name == "V1")
+
+        // reload()
+        try temporary.write(manifest(id: "demo", name: "V2"), to: "Toolsy/Mods/demo/mod.json")
+        #expect(try await changes({ _ = store.mod(id: "demo") }) {
+            _ = try await store.reload("demo")
+        })
+        #expect(store.mod(id: "demo")?.manifest.name == "V2")
+
+        // replace()
+        let current = try #require(store.mod(id: "demo"))
+        try temporary.write(manifest(id: "demo", name: "V3"), to: "Toolsy/Mods/demo/mod.json")
+        #expect(try await changes({ _ = store.mod(id: "demo") }) {
+            await current.close()
+            _ = try await store.replace("demo", after: current)
+        })
+        #expect(store.mod(id: "demo")?.manifest.name == "V3")
+
+        // drop()
+        #expect(await changes({ _ = store.mod(id: "demo") }) {
+            await store.drop("demo")
+        })
+        #expect(store.mod(id: "demo") == nil)
+        await store.shutdown()
+    }
+
     @Test func liveSliderDebouncesSaveAndFlushesOnClose() async throws {
         try await withHarness(scale: 1) { harness in
             let mod = try await harness.install(manifest(#"""
                 "settings": {"volume": 0},
                 "ui": [{"type": "slider", "label": "L", "bind": "volume", "min": 0, "max": 100, "live": true}]
                 """#))
+            let stateFile = harness.directories.state.appending(path: "demo.json")
+            #expect(!FileManager.default.fileExists(atPath: stateFile.path(percentEncoded: false)))
             for v in 1...10 {
                 mod.setValue(.number(Double(v)), for: "volume")
             }
+            // Debounce has not fired yet, so nothing has been written to disk.
+            #expect(!FileManager.default.fileExists(atPath: stateFile.path(percentEncoded: false)))
+            // Unrelated service and refresh patches must not defeat live-slider save debouncing.
+            mod.merge(["status": "playing", "cpu": 42], fromService: true)
+            mod.merge(["status": "still playing"])
+            #expect(!FileManager.default.fileExists(atPath: stateFile.path(percentEncoded: false)))
+            #expect(mod.hasPendingSave)
             // Immediately reload/relaunch before the 0.3s debounce fires: close() must flush the latest value.
             await harness.relaunch()
             #expect(try harness.mod().state["volume"] == 10)
         }
     }
 
-    @Test func ringBufferPreservesOldestToNewestOrder() {
+    @Test func ringBufferPreservesOldestToNewestOrderAndLogicalEquality() {
         var ring = DoubleRingBuffer(capacity: 3)
         #expect(ring.elements().isEmpty)
         ring.append(1)
@@ -109,6 +154,19 @@ import ToolsyShared
         #expect(ring.elements() == [4, 5, 6])
         ring.append(7)
         #expect(ring.elements() == [5, 6, 7])
+
+        // Wrapped [5, 6, 7] (head != 0) must equal an unwrapped buffer holding [5, 6, 7] (head == 0).
+        var unwrapped = DoubleRingBuffer(capacity: 3)
+        unwrapped.append(5)
+        unwrapped.append(6)
+        unwrapped.append(7)
+        #expect(ring == unwrapped)
+
+        var differentOrder = DoubleRingBuffer(capacity: 3)
+        differentOrder.append(7)
+        differentOrder.append(5)
+        differentOrder.append(6)
+        #expect(ring != differentOrder)
     }
 
     @Test func largeStandardErrorTailAlignsUTF8() {

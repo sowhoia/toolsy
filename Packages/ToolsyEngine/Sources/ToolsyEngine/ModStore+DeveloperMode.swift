@@ -65,7 +65,8 @@ extension ModStore {
             } catch {
                 return
             }
-            self?.actOnFolderChanges()
+            guard let self, !Task.isCancelled, developerMode else { return }
+            actOnFolderChanges()
         }
     }
 

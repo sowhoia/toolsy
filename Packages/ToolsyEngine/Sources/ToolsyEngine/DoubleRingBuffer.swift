@@ -9,6 +9,18 @@ struct DoubleRingBuffer: Equatable {
         self.capacity = max(0, capacity)
     }
 
+    static func == (lhs: DoubleRingBuffer, rhs: DoubleRingBuffer) -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        for index in 0..<lhs.count {
+            let lhsIndex = (lhs.head + index) % lhs.capacity
+            let rhsIndex = (rhs.head + index) % rhs.capacity
+            if lhs.storage[lhsIndex] != rhs.storage[rhsIndex] {
+                return false
+            }
+        }
+        return true
+    }
+
     mutating func append(_ value: Double) {
         guard capacity > 0 else { return }
         if storage.count < capacity {

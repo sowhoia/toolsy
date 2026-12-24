@@ -60,6 +60,10 @@ public final class Mod: Identifiable {
     enum Work: Equatable {
         case command(String, event: ModEvent, key: String?, value: JSONValue?)
         case switchOn, switchOff
+
+        var isSwitch: Bool {
+            self == .switchOn || self == .switchOff
+        }
     }
 
     /// Who reported the current `error`; decides what may clear it (MOD_FORMAT.md, "Errors").
@@ -82,6 +86,8 @@ public final class Mod: Identifiable {
         var commandName: String? {
             if case .command(let name, _, _, _) = work { name } else { nil }
         }
+
+        var isSwitch: Bool { work.isSwitch }
     }
 
     struct SliderKey: Hashable {
@@ -131,6 +137,8 @@ public final class Mod: Identifiable {
     @ObservationIgnored var service: (process: ServiceProcess, events: Task<Void, Never>, started: ContinuousClock.Instant)?
     /// A scheduled (re)start of the service: crash backoff or the settings debounce.
     @ObservationIgnored var pendingServiceStart: Task<Void, Never>?
+    /// Monotonic token identifying the current `pendingServiceStart` owner.
+    @ObservationIgnored var serviceStartToken: UInt64 = 0
     /// The stop in progress, so concurrent stoppers all wait for the process to be gone.
     @ObservationIgnored var serviceTermination: Task<Void, Never>?
     @ObservationIgnored var nextBackoff: Double = 1
@@ -210,7 +218,6 @@ public final class Mod: Identifiable {
     public func setEnabled(_ on: Bool) async {
         guard phase == .active, hasSwitch, !isSwitching, on != isEnabled else { return }
         flushPendingSave()
-        isSwitching = true
         await submit(on ? .switchOn : .switchOff)
     }
 
@@ -348,33 +355,26 @@ public final class Mod: Identifiable {
     }
 
     func setAccess(_ newAccess: AdministratorAccess) {
-        if access != newAccess {
-            access = newAccess
+        let previous = access
+        guard previous != newAccess else { return }
+        access = newAccess
+        if newAccess == .granted {
+            switch previous {
+            case .helperUnavailable, .notApproved:
+                if isStaleAccessError(error) {
+                    dismissError()
+                }
+            case .notNeeded, .granted:
+                break
+            }
         }
     }
 
-    func updateAccess(helperStatus: HelperStatus, approvedDigest: String?) async {
-        guard manifest.requiresPrivileges else {
-            setAccess(.notNeeded)
-            return
-        }
-        guard helperStatus == .ready else {
-            setAccess(.helperUnavailable(helperStatus))
-            return
-        }
-        guard let approvedDigest else {
-            setAccess(.notApproved(modified: false))
-            return
-        }
-        let folder = folder
-        do {
-            let digest = try await Task.detached { try ModPayload.digest(ofDirectory: folder) }.value
-            setAccess(digest == approvedDigest ? .granted : .notApproved(modified: true))
-        } catch {
-            // Files that cannot even be read are not the approved ones.
-            logger.error("mod \(self.id, privacy: .public): cannot read the installed files: \(error.localizedDescription)")
-            setAccess(.notApproved(modified: true))
-        }
+    private func isStaleAccessError(_ message: String?) -> Bool {
+        guard let message else { return false }
+        return message == PrivilegedError.helperUnavailable(.notInstalled).localizedDescription
+            || message == PrivilegedError.helperUnavailable(.needsUpdate).localizedDescription
+            || message == PrivilegedError.notApproved(modID: id).localizedDescription
     }
 
     /// Switches the mod off (running `disable`) and runs `uninstall`. Throws the mod's error when a hook
@@ -387,7 +387,6 @@ public final class Mod: Identifiable {
         updateRefreshSchedule()
         // Queued behind any switch change still in flight, so a mod being switched on is switched off again.
         if hasSwitch {
-            isSwitching = true
             if await !submit(.switchOff), !force {
                 throw abortRemoval()
             }

@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import ToolsyEngine
 import ToolsyShared
@@ -18,14 +19,54 @@ func printJSON(_ value: some Encodable) throws {
 /// Determines the default `<id>.toolsymod` output path from `mod.json` without reading or validating the
 /// whole folder twice before `ModPackage.pack`.
 private func defaultArchiveURL(for folder: URL) throws -> URL {
-    var isDirectory: ObjCBool = false
-    guard FileManager.default.fileExists(atPath: folder.path(percentEncoded: false), isDirectory: &isDirectory),
-          isDirectory.boolValue else {
+    var folderInfo = stat()
+    guard lstat(folder.path(percentEncoded: false), &folderInfo) == 0,
+          folderInfo.st_mode & S_IFMT == S_IFDIR else {
         throw EngineError("\(folder.lastPathComponent) is not a folder")
     }
-    let manifestURL = folder.appending(path: ModManifest.fileName)
-    guard let data = try? Data(contentsOf: manifestURL) else {
-        throw ModPayloadError("\(ModManifest.fileName) is missing")
+    let manifestPath = folder.appending(path: ModManifest.fileName).path(percentEncoded: false)
+    let descriptor = open(manifestPath, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+    guard descriptor >= 0 else {
+        if errno == ELOOP {
+            throw ModPayloadError("\(ModManifest.fileName): mods may contain only regular files and folders")
+        }
+        if errno == ENOENT {
+            throw ModPayloadError("\(ModManifest.fileName) is missing")
+        }
+        throw ModPayloadError("cannot read \(ModManifest.fileName): \(String(cString: strerror(errno)))")
+    }
+    defer { close(descriptor) }
+    var fileInfo = stat()
+    guard fstat(descriptor, &fileInfo) == 0 else {
+        throw ModPayloadError("cannot read \(ModManifest.fileName): \(String(cString: strerror(errno)))")
+    }
+    guard fileInfo.st_mode & S_IFMT == S_IFREG else {
+        throw ModPayloadError("\(ModManifest.fileName): mods may contain only regular files and folders")
+    }
+    let flags = fcntl(descriptor, F_GETFL)
+    if flags >= 0, (flags & O_NONBLOCK) != 0 {
+        _ = fcntl(descriptor, F_SETFL, flags & ~O_NONBLOCK)
+    }
+    guard fileInfo.st_size >= 0, fileInfo.st_size <= ModPayload.maxTotalBytes else {
+        throw ModPayloadError("the mod is too large")
+    }
+    var data = Data()
+    data.reserveCapacity(min(Int(fileInfo.st_size), 1024 * 1024))
+    try withUnsafeTemporaryAllocation(of: UInt8.self, capacity: 64 * 1024) { buffer in
+        guard let base = buffer.baseAddress else { return }
+        while true {
+            let count = Darwin.read(descriptor, base, buffer.count)
+            if count > 0 {
+                guard data.count + count <= ModPayload.maxTotalBytes else {
+                    throw ModPayloadError("the mod is too large")
+                }
+                data.append(base, count: count)
+            } else if count == 0 {
+                break
+            } else if errno != EINTR {
+                throw ModPayloadError("cannot read \(ModManifest.fileName): \(String(cString: strerror(errno)))")
+            }
+        }
     }
     struct ManifestID: Decodable { let id: String }
     if let decoded = try? JSONValue.decode(ManifestID.self, from: data), ModManifest.isValidID(decoded.id) {

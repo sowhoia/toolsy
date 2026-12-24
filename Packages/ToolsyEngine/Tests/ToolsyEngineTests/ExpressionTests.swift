@@ -79,6 +79,7 @@ private func syntaxError(_ expression: String) -> String? {
         #expect(syntaxError("'open")?.contains("not closed") == true)
         #expect(syntaxError("a b") == #"unexpected "b""#)
         #expect(syntaxError("1.2.3")?.contains("unexpected") == true)
+        #expect(syntaxError("a < \(String(repeating: "9", count: 400))")?.contains("is not a number") == true)
         #expect(syntaxError("a == ") != nil)
         #expect(syntaxError("ä") != nil)
         #expect(syntaxError("enabled") == nil)

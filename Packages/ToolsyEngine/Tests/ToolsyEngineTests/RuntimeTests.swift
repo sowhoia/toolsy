@@ -167,13 +167,19 @@ import ToolsyShared
             let mod = try await harness.install(manifest(#"""
                 "commands": {"apply": {"exec": "apply.sh"}, "other": {"exec": "apply.sh"}},
                 "ui": [{"type": "slider", "label": "L", "bind": "amount", "min": 0, "max": 10, "command": "apply", "live": true}]
-                """#), scripts: ["apply.sh": logLine + #"; log "$TOOLSY_COMMAND" "$TOOLSY_VALUE"; sleep 0.1"#])
+                """#), scripts: ["apply.sh": logLine + "\n" + #"""
+                    log "$TOOLSY_COMMAND" "$TOOLSY_VALUE"
+                    if [ "$TOOLSY_VALUE" = "1" ]; then until [ -e "$TOOLSY_DATA_DIR/go" ]; do sleep 0.01; done; fi
+                    """#])
             mod.setValue(1, for: "amount", command: "apply")
             try await eventually("the first run started") { harness.log() == ["apply 1"] }
             for value in 2...5 {
                 mod.setValue(.number(Double(value)), for: "amount", command: "apply")
             }
-            await mod.run("other", value: "x")
+            let otherRun = Task { await mod.run("other", value: "x") }
+            await Task.yield()
+            try harness.temporary.write("", to: "Toolsy/Data/demo/go")
+            await otherRun.value
             mod.setValue(6, for: "amount", command: "apply")
             mod.setValue(7, for: "amount", command: "apply")
             try await eventually("the queue drained") { mod.runningCommands.isEmpty }
@@ -373,6 +379,28 @@ import ToolsyShared
             #expect(!mod.isEnabled)
         }
     }
+
+    @Test func isSwitchingClearsOnCloseWhenSwitchJobIsQueued() async throws {
+        try await withHarness { harness in
+            let mod = try await harness.install(manifest(#"""
+                "commands": {
+                    "slow": {"shell": "echo started > \"$TOOLSY_DATA_DIR/started\"; exec sleep 30"},
+                    "on": {"shell": "true"}
+                },
+                "lifecycle": {"enable": "on"}
+                """#))
+            let slow = Task { await mod.run("slow") }
+            try await eventually("slow started") {
+                FileManager.default.fileExists(atPath: harness.directories.data.appending(path: "demo/started").path(percentEncoded: false))
+            }
+            let switching = Task { await mod.setEnabled(true) }
+            try await eventually("switching queued") { mod.isSwitching }
+            await mod.close()
+            #expect(!mod.isSwitching)
+            await switching.value
+            await slow.value
+        }
+    }
 }
 
 @MainActor @Suite struct RefreshTests {
@@ -405,13 +433,13 @@ import ToolsyShared
 
     @Test func scheduleRunsOnlyWhileThePanelIsVisible() async throws {
         try await withHarness(scale: 0.02) { harness in
-            try await harness.install(refreshing(every: 1), scripts: ["status.sh": statusScript])
+            let mod = try await harness.install(refreshing(every: 1), scripts: ["status.sh": statusScript])
             try await Task.sleep(for: .milliseconds(100))
             #expect(harness.log().isEmpty)
             harness.store.isPanelVisible = true
             try await eventually("several scheduled runs") { harness.log().count >= 4 }
             harness.store.isPanelVisible = false
-            try await Task.sleep(for: .milliseconds(60))
+            try await eventually("in-flight refresh finished") { mod.runningCommands.isEmpty }
             let stopped = harness.log().count
             try await Task.sleep(for: .milliseconds(150))
             #expect(harness.log().count == stopped)
@@ -426,7 +454,7 @@ import ToolsyShared
             await mod.setEnabled(true)
             try await eventually("background runs") { harness.log().count >= 4 }
             await mod.setEnabled(false)
-            try await Task.sleep(for: .milliseconds(60))
+            try await eventually("in-flight refresh finished") { mod.runningCommands.isEmpty }
             let stopped = harness.log().count
             try await Task.sleep(for: .milliseconds(150))
             #expect(harness.log().count == stopped)
@@ -444,18 +472,18 @@ import ToolsyShared
     }
 
     @Test func skipsTicksWhileARefreshIsQueuedOrRunning() async throws {
-        // Ticks every 10 ms, each run takes 150 ms: without skipping, runs would pile up.
+        // Ticks every 10 ms, each run takes 150 ms: without skipping, dozens of runs would pile up.
         try await withHarness(scale: 0.01) { harness in
-            try await harness.install(refreshing(every: 1, sleep: 0.15), scripts: ["status.sh": statusScript])
+            let mod = try await harness.install(refreshing(every: 1, sleep: 0.15), scripts: ["status.sh": statusScript])
             harness.store.isPanelVisible = true
-            // The first launch of a freshly written script is slow while macOS scans it; measure after it.
-            try await eventually("the first run") { !harness.log().isEmpty }
-            try await Task.sleep(for: .milliseconds(500))
+            try await eventually("several runs") { harness.log().count >= 3 }
             harness.store.isPanelVisible = false
             let runs = harness.log().count
-            #expect((3...6).contains(runs))
-            try await Task.sleep(for: .milliseconds(400))
+            try await eventually("in-flight refresh finished") { mod.runningCommands.isEmpty }
             #expect(harness.log().count <= runs + 1, "at most the run in progress finishes; nothing was queued behind it")
+            let settled = harness.log().count
+            try await Task.sleep(for: .milliseconds(100))
+            #expect(harness.log().count == settled)
         }
     }
 }

@@ -28,12 +28,14 @@ final class ServiceProcess: Sendable {
     private let output = Mutex(Output())
     private let streamsClosed = DispatchGroup()
 
-    struct Output {
+    struct Output: @unchecked Sendable {
         var pendingLine = Data()
         var droppingLine = false
         var reportedDroppedLines = false
         var errorTail = Data()
         var streamIsOpen = [true, true]
+        var finished = false
+        var streamsTimeoutWork: DispatchWorkItem?
     }
 
     init(executable: URL, arguments: [String], environment: [String: String], directory: URL, input: Data?) throws {
@@ -58,18 +60,27 @@ final class ServiceProcess: Sendable {
         process.terminationHandler = { [self] process in
             process.terminationHandler = nil
             let status = process.terminationReason == .uncaughtSignal ? 128 + process.terminationStatus : process.terminationStatus
-            // Never block Foundation's global process-reaper queue waiting for a slow pipe close.
-            DispatchQueue.global().async { [self] in
-                // Something the service started may keep the pipes open; do not wait for that.
-                _ = streamsClosed.wait(timeout: .now() + 0.5)
-                closeStreams()
-                continuation.yield(.exit(status: status, errorTail: output.withLock(\.errorTail)))
-                continuation.finish()
+            // Something the service started may keep the pipes open; do not wait forever for that.
+            output.withLock { output in
+                guard !output.finished else { return }
+                let timeoutWork = DispatchWorkItem { [weak self] in
+                    self?.finishExit(status: status)
+                }
+                output.streamsTimeoutWork = timeoutWork
+                DispatchQueue.global().asyncAfter(deadline: .now() + 0.5, execute: timeoutWork)
+            }
+            streamsClosed.notify(queue: .global()) { [self] in
+                finishExit(status: status)
             }
         }
         do {
             try process.run()
         } catch {
+            output.withLock { output in
+                output.finished = true
+                output.streamsTimeoutWork?.cancel()
+                output.streamsTimeoutWork = nil
+            }
             closeStreams()
             process.terminationHandler = nil
             continuation.finish()
@@ -129,6 +140,20 @@ final class ServiceProcess: Sendable {
         if shouldClose {
             closeStream(index)
         }
+    }
+
+    private func finishExit(status: Int32) {
+        let shouldFinish = output.withLock { output -> Bool in
+            guard !output.finished else { return false }
+            output.finished = true
+            output.streamsTimeoutWork?.cancel()
+            output.streamsTimeoutWork = nil
+            return true
+        }
+        guard shouldFinish else { return }
+        closeStreams()
+        continuation.yield(.exit(status: status, errorTail: output.withLock(\.errorTail)))
+        continuation.finish()
     }
 
     private func closeStreams() {

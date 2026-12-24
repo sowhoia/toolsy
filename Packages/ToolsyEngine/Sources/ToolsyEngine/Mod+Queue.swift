@@ -5,23 +5,29 @@ extension Mod {
     // MARK: - Queue
 
     func syncRunningCommands() {
-        if currentJob == nil && queue.isEmpty {
-            if !runningCommands.isEmpty {
-                runningCommands = []
-            }
-            return
-        }
         var next: Set<String> = []
-        if let name = currentJob?.commandName {
-            next.insert(name)
+        var switching = false
+        if let job = currentJob {
+            if let name = job.commandName {
+                next.insert(name)
+            }
+            if phase != .closed, job.isSwitch {
+                switching = true
+            }
         }
         for job in queue {
             if let name = job.commandName {
                 next.insert(name)
             }
+            if phase != .closed, job.isSwitch {
+                switching = true
+            }
         }
         if next != runningCommands {
             runningCommands = next
+        }
+        if switching != isSwitching {
+            isSwitching = switching
         }
     }
 
@@ -64,6 +70,9 @@ extension Mod {
             let succeeded = await perform(job)
             currentJob = nil
             syncRunningCommands()
+            if job.isSwitch {
+                reconcile()
+            }
             job.waiters.forEach { $0.resume(returning: succeeded) }
             if job.commandName != refreshCommand {
                 requestRefresh()
@@ -84,10 +93,6 @@ extension Mod {
     }
 
     private func switchOn() async -> Bool {
-        defer {
-            isSwitching = false
-            reconcile()
-        }
         if let enable = manifest.lifecycle.enable {
             guard let patch = await execute(enable, event: .enable) else {
                 setSwitch(false)
@@ -101,10 +106,6 @@ extension Mod {
     }
 
     private func switchOff() async -> Bool {
-        defer {
-            isSwitching = false
-            reconcile()
-        }
         guard isEnabled else { return true }
         await stopService()
         if let disable = manifest.lifecycle.disable {
@@ -236,7 +237,7 @@ extension Mod {
                 } catch {
                     return
                 }
-                guard let self else { return }
+                guard let self, !Task.isCancelled else { return }
                 requestRefresh()
             }
         }

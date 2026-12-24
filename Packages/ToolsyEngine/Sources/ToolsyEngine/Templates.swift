@@ -2,6 +2,8 @@ import Darwin
 import Foundation
 import Synchronization
 import ToolsyShared
+import stdio_h
+import xlocale
 
 /// A syntax error in a template or expression. The engine prefixes it with the manifest path it was found at.
 public struct SyntaxError: LocalizedError, Equatable, Sendable {
@@ -148,7 +150,7 @@ struct FormatContext: Sendable {
     var now: Date
 
     static var current: FormatContext {
-        FormatContext(locale: .autoupdatingCurrent, timeZone: .autoupdatingCurrent, now: .now)
+        FormatContext(locale: .current, timeZone: .current, now: .now)
     }
 }
 
@@ -165,7 +167,7 @@ public struct ModValueFormat: Sendable, Equatable {
     }
 
     func string(for value: Double, in context: FormatContext?) -> String {
-        ModTemplate.Filter.apply(filters, to: .number(value), in: context)
+        ModTemplate.Filter.apply(filters, to: value.isFinite ? .number(value) : nil, in: context)
     }
 }
 
@@ -186,7 +188,7 @@ private final class RelativeFormatterCache: Sendable {
                 return existing.formatter.localizedString(for: date, relativeTo: now)
             }
             let formatter = RelativeDateTimeFormatter()
-            formatter.locale = locale
+            formatter.locale = Locale(identifier: identifier)
             // "5 min. ago", "now", "yesterday"; the abbreviated style reads "-5 мин" in Russian.
             formatter.unitsStyle = .short
             formatter.dateTimeStyle = .named
@@ -243,8 +245,8 @@ extension ModTemplate.Filter {
         func number() -> Double? {
             guard let argument else { return nil }
             let text = Self.trimmed(argument)
-            guard Self.isDecimalNumber(text) else { return nil }
-            return Double(text)
+            guard Self.isDecimalNumber(text), let value = Double(text), value.isFinite else { return nil }
+            return value
         }
         switch name {
         case "fixed":
@@ -368,7 +370,10 @@ extension ModTemplate.Filter {
         switch self {
         case .bytes: return .string(Self.bytes(number))
         case .rate: return .string(Self.bytes(number) + "/s")
-        case .bitrate: return .string(Self.scaled(number * 8, units: Self.bitUnits))
+        case .bitrate:
+            let bits = number * 8
+            guard bits.isFinite else { return .null }
+            return .string(Self.scaled(bits, units: Self.bitUnits))
         case .percent: return .string(Self.formatFixed(number, decimals: 0) + "%")
         case .duration: return .string(Self.duration(number))
         case .round: return .number(number.rounded())
@@ -400,7 +405,7 @@ extension ModTemplate.Filter {
                 return String(format: "%.\(decimals)f", value)
             }
             let count = withVaList([Int32(decimals), value]) { args in
-                vsnprintf(base, buffer.count, "%.*f", args)
+                vsnprintf_l(base, buffer.count, nil, "%.*f", args)
             }
             if count >= 0 && Int(count) < buffer.count {
                 return String(decoding: UnsafeRawBufferPointer(start: base, count: Int(count)), as: UTF8.self)

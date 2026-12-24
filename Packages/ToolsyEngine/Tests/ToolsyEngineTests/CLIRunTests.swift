@@ -263,6 +263,20 @@ struct RunJSON: Decodable {
             #expect(result.status == 2 && result.output.isEmpty, "\(arguments)")
             #expect(result.error.hasPrefix("toolsy-mod: ") && result.error.contains(message), "\(arguments): \(result.error)")
         }
+
+        // Symlinked folder is rejected by lstat before validation.
+        let linkedFolder = directory.url.appending(path: "linked-mod")
+        try FileManager.default.createSymbolicLink(at: linkedFolder, withDestinationURL: folder)
+        let symlinkFolderResult = try await toolsyMod(["run", linkedFolder.path(percentEncoded: false), "go"])
+        #expect(symlinkFolderResult.status == 2 && symlinkFolderResult.error.contains("is not a folder: run takes an unpacked mod"))
+
+        // Symlinked mod.json inside a real folder is rejected.
+        let realManifest = try directory.write(manifest(#""commands": {"go": {"shell": "true"}}"#), to: "outside.json")
+        let badMod = directory.url.appending(path: "symlink-manifest", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: badMod, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: badMod.appending(path: "mod.json"), withDestinationURL: realManifest)
+        let symlinkManifestResult = try await toolsyMod(["run", badMod.path(percentEncoded: false), "go"])
+        #expect(symlinkManifestResult.status == 1 && symlinkManifestResult.error.contains("only regular files and folders"))
     }
 }
 

@@ -8,7 +8,7 @@ extension Mod {
 
     /// `restart`: Toolsy itself starts the service again (after a crash, or for changed settings or files).
     func startServiceIfNeeded(restart: Bool = false) {
-        guard wantsService, service == nil, pendingServiceStart == nil,
+        guard wantsService, service == nil, pendingServiceStart == nil, serviceTermination == nil,
               let name = manifest.lifecycle.service, let command = manifest.commands[name] else { return }
         let started = ContinuousClock.now
         do {
@@ -49,11 +49,21 @@ extension Mod {
         let ranFor = current.started.duration(to: .now)
         recordRun(name, event: .service, started: Date(timeIntervalSinceNow: -(ranFor / .seconds(1))), duration: ranFor,
                   outcome: .exited(status: status), standardError: errorTail)
-        // Whatever it started dies with it.
-        await process.terminateGroup(grace: timing.killGrace)
-        forgetService(process)
+        // Whatever it started dies with it. Track in `serviceTermination` so concurrent stoppers wait for it.
+        let previousTermination = serviceTermination
+        let grace = timing.killGrace
+        let task = Task {
+            await previousTermination?.value
+            await process.terminateGroup(grace: grace)
+            forgetService(process)
+        }
+        serviceTermination = task
+        await task.value
+        if serviceTermination == task {
+            serviceTermination = nil
+        }
         // Stopped, restarted or closed meanwhile: this exit no longer decides anything.
-        guard phase == .active, service == nil, pendingServiceStart == nil else { return }
+        guard wantsService, service == nil, pendingServiceStart == nil else { return }
         if status == 0 {
             logger.info("mod \(self.id, privacy: .public): service exited with status 0, switching off")
             await setEnabled(false)
@@ -76,14 +86,18 @@ extension Mod {
         restartDelays.append(delay)
         logger.error("mod \(self.id, privacy: .public): service failed (\(detail, privacy: .public)), restarting in \(delay) s")
         let wait = timing.duration(delay)
+        pendingServiceStart?.cancel()
+        serviceStartToken &+= 1
+        let token = serviceStartToken
         pendingServiceStart = Task { [weak self] in
             do {
                 try await Task.sleep(for: wait)
             } catch {
                 return
             }
-            self?.pendingServiceStart = nil
-            self?.startServiceIfNeeded(restart: true)
+            guard let self, !Task.isCancelled, serviceStartToken == token else { return }
+            pendingServiceStart = nil
+            startServiceIfNeeded(restart: true)
         }
     }
 
@@ -96,22 +110,26 @@ extension Mod {
     func restartService(after delay: Duration) {
         guard service != nil || pendingServiceStart != nil else { return }
         pendingServiceStart?.cancel()
+        serviceStartToken &+= 1
+        let token = serviceStartToken
         pendingServiceStart = Task { [weak self] in
             do {
                 try await Task.sleep(for: delay)
             } catch {
                 return
             }
-            await self?.terminateService()
+            guard let self, !Task.isCancelled, serviceStartToken == token else { return }
+            await terminateService()
             // A stop requested meanwhile cancelled this restart.
-            guard !Task.isCancelled else { return }
-            self?.pendingServiceStart = nil
-            self?.startServiceIfNeeded(restart: true)
+            guard !Task.isCancelled, serviceStartToken == token else { return }
+            pendingServiceStart = nil
+            startServiceIfNeeded(restart: true)
         }
     }
 
     /// Stops the service and cancels any scheduled start; returns when its process group is gone.
     func stopService() async {
+        serviceStartToken &+= 1
         pendingServiceStart?.cancel()
         pendingServiceStart = nil
         await terminateService()
@@ -120,8 +138,10 @@ extension Mod {
     func terminateService() async {
         if let current = service {
             service = nil
+            let previousTermination = serviceTermination
             let grace = timing.killGrace
             let task = Task {
+                await previousTermination?.value
                 await current.process.terminateGroup(grace: grace)
                 await current.events.value
                 forgetService(current.process)

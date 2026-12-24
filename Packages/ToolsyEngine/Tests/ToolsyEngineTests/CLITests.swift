@@ -6,11 +6,11 @@ import ToolsyShared
 private final class BundleMarker {}
 
 /// `toolsy-mod` is built next to the test bundle.
-private let tool = Bundle(for: BundleMarker.self).bundleURL.deletingLastPathComponent().appending(path: "toolsy-mod")
+let toolsyModExecutable = Bundle(for: BundleMarker.self).bundleURL.deletingLastPathComponent().appending(path: "toolsy-mod")
 
 func toolsyMod(_ arguments: [String], in directory: URL? = nil) async throws -> (status: Int32, output: String, error: String) {
     let result = try await ProcessRunner.run(ProcessRunner.Request(
-        executable: tool, arguments: arguments, environment: ProcessInfo.processInfo.environment, currentDirectory: directory
+        executable: toolsyModExecutable, arguments: arguments, environment: ProcessInfo.processInfo.environment, currentDirectory: directory
     ))
     return (result.exitCode, String(decoding: result.stdout, as: UTF8.self), String(decoding: result.stderr, as: UTF8.self))
 }
@@ -128,5 +128,24 @@ private func archiveEntries(_ archive: URL) async throws -> [String] {
         let result = try await toolsyMod(["pack", invalid.path(percentEncoded: false), "-o", "x.toolsymod"], in: directory.url)
         #expect(result.status == 1 && result.error.contains("missing required field"))
         #expect(!FileManager.default.fileExists(atPath: directory.url.appending(path: "x.toolsymod").path(percentEncoded: false)))
+    }
+
+    @Test func packRejectsSymlinkedManifestAndSymlinkedFolder() async throws {
+        let directory = try TemporaryDirectory()
+        let realManifest = try directory.write(manifest(id: "linked"), to: "outside.json")
+        let folder = directory.url.appending(path: "mod", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: folder.appending(path: "mod.json"), withDestinationURL: realManifest)
+
+        let symlinkManifest = try await toolsyMod(["pack", "mod"], in: directory.url)
+        #expect(symlinkManifest.status == 1)
+        #expect(symlinkManifest.error.contains("only regular files and folders"), "\(symlinkManifest)")
+
+        let validFolder = try writeMod(manifest(id: "real"), in: directory, folder: "real")
+        let linkedFolder = directory.url.appending(path: "linked-folder")
+        try FileManager.default.createSymbolicLink(at: linkedFolder, withDestinationURL: validFolder)
+        let symlinkFolder = try await toolsyMod(["pack", "linked-folder"], in: directory.url)
+        #expect(symlinkFolder.status == 1)
+        #expect(symlinkFolder.error.contains("is not a folder"), "\(symlinkFolder)")
     }
 }

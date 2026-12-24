@@ -36,7 +36,9 @@ public enum ModPackage {
         try write(payload, to: contents)
         var paths = payload.files.keys.sorted()
         if let signingKey {
-            try ModSignature.file(signing: payload.digest, with: signingKey).write(to: contents.appending(path: ModSignature.fileName))
+            let signatureURL = contents.appending(path: ModSignature.fileName)
+            try ModSignature.file(signing: payload.digest, with: signingKey).write(to: signatureURL)
+            try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: signatureURL.path(percentEncoded: false))
             paths.append(ModSignature.fileName)
         }
         let zip = scratch.appending(path: "mod.zip")
@@ -210,8 +212,11 @@ public enum ModPackage {
     private static func holdsNoMoreThanAMod(_ directory: URL) -> Bool {
         // A directory that is not there yet holds nothing.
         guard let entries = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: [.fileSizeKey, .isDirectoryKey]) else { return true }
-        var fileCount = 0, byteCount = 0
+        let maxEntries = ModPayload.maxFileCount * 2
+        var totalEntries = 0, fileCount = 0, byteCount = 0
         for case let entry as URL in entries {
+            totalEntries += 1
+            guard totalEntries <= maxEntries else { return false }
             // An entry that vanished or cannot be read counts as empty here; `ModPayload` reads everything strictly afterwards.
             let values = try? entry.resourceValues(forKeys: [.fileSizeKey, .isDirectoryKey])
             // The limit is on files, as `ModPayload` counts them; folders hold nothing of their own.
@@ -223,33 +228,101 @@ public enum ModPackage {
         return true
     }
 
-    /// Turns away an archive whose own directory declares more than a mod may hold, before anything is
-    /// written. The declaration can be false, so `unpack` also watches what is really written.
+    /// Turns away an archive whose own directory declares more than a mod may hold, unsafe paths, or
+    /// symlinks/special files, before anything is written. The declaration can be false, so `unpack` also
+    /// watches what is really written.
     private static func checkDeclaredSize(of archive: URL) async throws {
         let name = archive.lastPathComponent
         let path = archive.path(percentEncoded: false)
         guard FileManager.default.isReadableFile(atPath: path) else {
             throw EngineError("\(name) cannot be read")
         }
-        async let totalsRun = ProcessRunner.run(ProcessRunner.Request(
-            executable: URL(filePath: "/usr/bin/zipinfo"), arguments: ["-t", path]
-        ))
+        // zipinfo treats `*`, `?`, `[...]`, and `\` in its archive argument as glob wildcards; inspect
+        // through a wildcard-free symlink in a private directory so sibling files cannot fool it.
+        let linkDirectory = try temporaryDirectory(appropriateFor: nil)
+        defer { remove(linkDirectory) }
+        let safeArchive = linkDirectory.appending(path: "archive.zip")
+        try FileManager.default.createSymbolicLink(at: safeArchive, withDestinationURL: archive.standardizedFileURL)
+        let inspectPath = safeArchive.path(percentEncoded: false)
+
+        let totalsRequest = ProcessRunner.Request(
+            executable: URL(filePath: "/usr/bin/zipinfo"), arguments: ["-t", inspectPath]
+        )
         // zipinfo counts every entry. The limit is on files, as `ModPayload` counts them, so folder entries and
         // the resource forks Finder's Compress adds under `__MACOSX/` are not counted against it.
-        async let namesRun = ProcessRunner.run(ProcessRunner.Request(
-            executable: URL(filePath: "/usr/bin/zipinfo"), arguments: ["-1", path]
-        ))
-        let (result, names) = try await (totalsRun, namesRun)
+        let listingRequest = ProcessRunner.Request(
+            executable: URL(filePath: "/usr/bin/zipinfo"), arguments: ["-s", "-T", inspectPath], outputLimit: 4 * 1024 * 1024
+        )
+        async let totalsRun = ProcessRunner.run(totalsRequest)
+        async let listingRun = ProcessRunner.run(listingRequest)
+        let (result, listing) = try await (totalsRun, listingRun)
+        guard result.succeeded, listing.succeeded else {
+            throw EngineError("\(name) is not a zip archive")
+        }
+        guard result.stdout.count < totalsRequest.outputLimit, listing.stdout.count < listingRequest.outputLimit else {
+            throw EngineError("\(name) declares more entries than a mod may hold")
+        }
         // "3 files, 377708 bytes uncompressed, 105668 bytes compressed:  72.0%"
-        guard result.succeeded, names.succeeded,
-              let totals = String(decoding: result.stdout, as: UTF8.self).firstMatch(of: /(\d+) files?, (\d+) bytes uncompressed/),
+        guard let totals = String(decoding: result.stdout, as: UTF8.self).firstMatch(of: /(\d+) files?, (\d+) bytes uncompressed/),
+              let declaredEntryCount = Int(totals.1),
               let byteCount = Int(totals.2) else {
             throw EngineError("\(name) is not a zip archive")
         }
-        let fileCount = String(decoding: names.stdout, as: UTF8.self).split(separator: "\n")
-            .filter { !$0.hasSuffix("/") && !$0.hasPrefix("__MACOSX/") }.count
-        guard fileCount <= ModPayload.maxFileCount, byteCount <= ModPayload.maxTotalBytes else {
+        let maxEntries = ModPayload.maxFileCount * 2
+        guard declaredEntryCount <= maxEntries, byteCount <= ModPayload.maxTotalBytes else {
+            throw EngineError("\(name) declares \(declaredEntryCount) entries and \(byteCount) bytes, more than a mod may hold")
+        }
+        var lines = String(decoding: listing.stdout, as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: false)
+        if lines.last?.isEmpty == true {
+            lines.removeLast()
+        }
+        let entryEnd = lines.count - 1
+        let entryStart = entryEnd - declaredEntryCount
+        guard entryStart >= 1,
+              let headerMatch = lines[entryStart - 1].firstMatch(of: /Zip file size: \d+ bytes, number of entries: (\d+)$/),
+              Int(headerMatch.1) == declaredEntryCount else {
+            throw EngineError("\(name) is not a zip archive")
+        }
+        var fileCount = 0
+        for line in lines[entryStart..<entryEnd] {
+            guard let (mode, entryPath) = parseZipInfoLine(line) else {
+                throw EngineError("\(name) is not a zip archive")
+            }
+            guard isAllowedZipMode(mode) else {
+                throw EngineError("\(name): archive may contain only regular files and folders")
+            }
+            guard isSafeArchivePath(entryPath) else {
+                throw EngineError("\(name): unsafe path in archive: \(entryPath)")
+            }
+            if !entryPath.hasPrefix("__MACOSX/"), !entryPath.hasSuffix("/"), mode.first != "d" {
+                fileCount += 1
+            }
+        }
+        guard fileCount <= ModPayload.maxFileCount else {
             throw EngineError("\(name) declares \(fileCount) files and \(byteCount) bytes, more than a mod may hold")
+        }
+    }
+
+    private static func parseZipInfoLine(_ line: Substring) -> (mode: Substring, path: String)? {
+        guard let match = line.firstMatch(of: /^(\S+)\s+\S+\s+\S+\s+\d+\s+\S+\s+\S+\s+\d{8}\.\d{6} (.+)$/) else {
+            return nil
+        }
+        return (match.1, String(match.2))
+    }
+
+    private static func isAllowedZipMode(_ mode: Substring) -> Bool {
+        guard let type = mode.first else { return false }
+        return type == "-" || type == "d" || type == "?"
+    }
+
+    private static func isSafeArchivePath(_ entryPath: String) -> Bool {
+        guard !entryPath.isEmpty, !entryPath.hasPrefix("/"), !entryPath.contains("\\") else {
+            return false
+        }
+        let trimmed = entryPath.hasSuffix("/") ? entryPath.dropLast() : entryPath[...]
+        guard !trimmed.isEmpty else { return false }
+        return trimmed.split(separator: "/", omittingEmptySubsequences: false).allSatisfy { component in
+            !component.isEmpty && component != ".."
         }
     }
 
