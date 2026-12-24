@@ -209,6 +209,8 @@ private func failure(_ json: String) -> String {
         #expect(failure(minimal(#""commands": {"x": {"shell": "true", "timeout": 0}}"#)).contains("timeout"))
         #expect(failure(minimal(#""commands": {"x": {"shell": "true", "capture": "enabled"}}"#)).contains("capture"))
         #expect(failure(minimal(#""commands": {"bad name": {"shell": "true"}}"#)).contains("command names"))
+        #expect(failure(minimal(#""commands": {"x": {"shell": "echo \u0000hi"}}"#)).contains("NUL"))
+        #expect(failure(minimal(#""commands": {"x": {"exec": "bin/tool", "args": ["ok", "bad\u0000arg"]}}"#)).contains("NUL"))
     }
 
     @Test func rejectsBrokenLifecycle() {
@@ -221,6 +223,10 @@ private func failure(_ json: String) -> String {
             .contains("cannot also be the refresh command"))
         #expect(failure(minimal(#""commands": {"s": {"shell": "true"}}, "lifecycle": {"refresh": {"command": "s", "every": 0.2}}"#))
             .contains("at least 1 second"))
+        #expect(failure(minimal(#""commands": {"s": {"shell": "true"}}, "lifecycle": {"refresh": {"command": "s", "every": 604801}}"#))
+            .contains("at most 604800 seconds"))
+        #expect(failure(minimal(#""commands": {"s": {"shell": "true"}}, "lifecycle": {"refresh": {"command": "s", "every": 604800}}"#))
+            == "no error")
     }
 
     @Test func rejectsBrokenControls() {

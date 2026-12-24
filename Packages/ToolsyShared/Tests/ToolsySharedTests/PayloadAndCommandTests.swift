@@ -122,6 +122,62 @@ final class TemporaryDirectory {
         }
     }
 
+    @Test func refusesSymlinkedRootSubdirAndFifo() throws {
+        // Symlinked root directory.
+        let target = try TemporaryDirectory()
+        try target.write(String(decoding: manifestData, as: UTF8.self), to: "mod.json")
+        let parent = try TemporaryDirectory()
+        let rootLink = parent.url.appending(path: "linked-mod", directoryHint: .isDirectory)
+        try FileManager.default.createSymbolicLink(at: rootLink, withDestinationURL: target.url)
+        #expect(throws: ModPayloadError.self) { try ModPayload(directory: rootLink) }
+        #expect(throws: ModPayloadError.self) { try ModPayload.digest(ofDirectory: rootLink) }
+
+        // Symlinked subdirectory.
+        let subTarget = try TemporaryDirectory()
+        try subTarget.write("secret", to: "secret.txt")
+        let withSubLink = try TemporaryDirectory()
+        try withSubLink.write(String(decoding: manifestData, as: UTF8.self), to: "mod.json")
+        try FileManager.default.createSymbolicLink(
+            at: withSubLink.url.appending(path: "sub"),
+            withDestinationURL: subTarget.url
+        )
+        #expect(throws: ModPayloadError.self) { try ModPayload(directory: withSubLink.url) }
+        #expect(throws: ModPayloadError.self) { try ModPayload.digest(ofDirectory: withSubLink.url) }
+
+        // FIFO (named pipe) must fail immediately without blocking.
+        let withFifo = try TemporaryDirectory()
+        try withFifo.write(String(decoding: manifestData, as: UTF8.self), to: "mod.json")
+        let fifoPath = withFifo.url.appending(path: "pipe").path(percentEncoded: false)
+        #expect(mkfifo(fifoPath, 0o600) == 0)
+        #expect(throws: ModPayloadError.self) { try ModPayload(directory: withFifo.url) }
+        #expect(throws: ModPayloadError.self) { try ModPayload.digest(ofDirectory: withFifo.url) }
+    }
+
+    @Test func enforcesFileCountAndTotalBytesLimits() throws {
+        // maxFileCount on disk (both init(directory:) and digest(ofDirectory:)).
+        let tooMany = try TemporaryDirectory()
+        try tooMany.write(String(decoding: manifestData, as: UTF8.self), to: "mod.json")
+        for index in 0..<ModPayload.maxFileCount {
+            let path = tooMany.url.appending(path: "f\(index)").path(percentEncoded: false)
+            let fd = open(path, O_CREAT | O_WRONLY | O_CLOEXEC, 0o644)
+            #expect(fd >= 0)
+            close(fd)
+        }
+        #expect(throws: ModPayloadError.self) { try ModPayload(directory: tooMany.url) }
+        #expect(throws: ModPayloadError.self) { try ModPayload.digest(ofDirectory: tooMany.url) }
+
+        // maxTotalBytes on disk via sparse file (st_size > maxTotalBytes without allocating 64 MB).
+        let tooBig = try TemporaryDirectory()
+        try tooBig.write(String(decoding: manifestData, as: UTF8.self), to: "mod.json")
+        let sparsePath = tooBig.url.appending(path: "huge.bin").path(percentEncoded: false)
+        let fd = open(sparsePath, O_CREAT | O_WRONLY | O_CLOEXEC, 0o644)
+        try #require(fd >= 0)
+        defer { close(fd) }
+        #expect(ftruncate(fd, off_t(ModPayload.maxTotalBytes) + 1) == 0)
+        #expect(throws: ModPayloadError.self) { try ModPayload(directory: tooBig.url) }
+        #expect(throws: ModPayloadError.self) { try ModPayload.digest(ofDirectory: tooBig.url) }
+    }
+
     @Test func refusesUnsafeOrAmbiguousPaths() {
         for path in ["../x", "/abs", "a//b", "a/./b", "a/../b", "", "a\\b", "a\u{0}b", "new\nline"] {
             #expect(!ModPayload.isSafeRelativePath(path), "\(path.debugDescription) must be unsafe")
@@ -208,6 +264,20 @@ final class TemporaryDirectory {
         #expect(exported == Array(keys.prefix(exported.count)))
         let total = exported.reduce(0) { $0 + "TOOLSY_STATE_\($1)".utf8.count + limit + 2 }
         #expect(total <= CommandEnvironment.maxStateVariablesBytes)
+
+        // TOOLSY_VALUE is also bounded by maxStateVariableBytes.
+        let fitsValue = CommandEnvironment.variables(
+            modID: "demo", modDirectory: URL(filePath: "/mods/demo"), dataDirectory: URL(filePath: "/data/demo"),
+            input: CommandInput(event: .command, command: "apply", value: .string(String(repeating: "v", count: limit)), state: [:]),
+            privileged: false
+        )
+        #expect(fitsValue["TOOLSY_VALUE"]?.utf8.count == limit)
+        let oversizedValue = CommandEnvironment.variables(
+            modID: "demo", modDirectory: URL(filePath: "/mods/demo"), dataDirectory: URL(filePath: "/data/demo"),
+            input: CommandInput(event: .command, command: "apply", value: .string(String(repeating: "v", count: limit + 1)), state: [:]),
+            privileged: false
+        )
+        #expect(oversizedValue["TOOLSY_VALUE"] == nil)
     }
 
     /// A captured value of a megabyte made every command of its mod fail with "Argument list too long".

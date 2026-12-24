@@ -19,7 +19,7 @@ fail() {
 # require_whole VALUE MIN MAX EN_NAME RU_NAME: fails unless VALUE is a whole number between MIN and MAX.
 require_whole() {
     case $1 in
-    '' | *[!0-9]* | ???????????*)
+    '' | 0?* | *[!0-9]* | ???????????*)
         if [ "$is_ru" -eq 1 ]; then
             fail "$5: ожидается целое число, получено «$1»"
         else

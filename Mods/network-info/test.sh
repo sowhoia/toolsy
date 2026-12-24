@@ -183,6 +183,54 @@ profile "36 (5GHz, 80MHz)" pairport_security_mode_wpa3_transition "-58 dBm / -92
 cp -R "$data/wifi" "$data/no-profile"
 rm "$data/no-profile/profile.json"
 
+# The same network when system_profiler outputs corrupt JSON.
+cp -R "$data/wifi" "$data/bad-profile"
+printf '{not valid json' >"$data/bad-profile/profile.json"
+
+# IPv6-only network with temporary listed before stable: .address, .headline and .status must use stable.
+fixture ipv6-temp-first State:/Network/Global/IPv6 <<FIXTURE
+<dictionary> {
+  PrimaryInterface : en8
+  PrimaryService : $service
+}
+FIXTURE
+fixture ipv6-temp-first "Setup:/Network/Service/$service/Interface" <<'FIXTURE'
+<dictionary> {
+  DeviceName : en8
+  Hardware : Ethernet
+  UserDefinedName : IPv6 Ethernet
+}
+FIXTURE
+cat >"$data/ipv6-temp-first/ifconfig-en8" <<'FIXTURE'
+en8: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500
+	ether 00:00:5e:00:53:08
+	inet6 2001:db8::20 prefixlen 64 autoconf temporary
+	inet6 2001:db8::10 prefixlen 64 autoconf secured
+	status: active
+FIXTURE
+
+# A VPN with a dotted PrimaryService ID (as used by Tailscale/WireGuard/OpenVPN/GlobalProtect).
+dotted_service=io.tailscale.ipn.macsys
+fixture vpn-dotted State:/Network/Global/IPv4 <<FIXTURE
+<dictionary> {
+  PrimaryInterface : utun5
+  PrimaryService : $dotted_service
+  Router : 192.0.2.67
+}
+FIXTURE
+cat >"$data/vpn-dotted/ifconfig-utun5" <<'FIXTURE'
+utun5: flags=8051<UP,POINTOPOINT,RUNNING,MULTICAST> mtu 1280
+	inet 192.0.2.67 --> 192.0.2.67 netmask 0xffffffff
+FIXTURE
+
+# A store that names a PrimaryService with path traversal (`..`).
+fixture bad-service State:/Network/Global/IPv4 <<'FIXTURE'
+<dictionary> {
+  PrimaryInterface : utun5
+  PrimaryService : io.tailscale..bad
+}
+FIXTURE
+
 # A service named with quotes, a backslash and an emoji, on Ethernet with IPv6 only, set up manually.
 fixture ipv6 State:/Network/Global/IPv6 <<FIXTURE
 <dictionary> {
@@ -248,6 +296,10 @@ expect '.channel == "6" and .band == "2" and .width == "20" and .signalLevel == 
 expect '.security == "Нет"' read "$stubbed" FIXTURES="$data/weak" TOOLSY_LOCALE=ru
 expect '.security == "WPA3 Transition"' read "$stubbed" FIXTURES="$data/wifi27"
 expect '.address == "192.0.2.10" and .dns != null and .channel == null and .signal == null and (.wifiProblem | startswith("Wi-Fi details could not be read"))' read "$stubbed" FIXTURES="$data/no-profile"
+expect '.address == "192.0.2.10" and .dns != null and .channel == null and .signal == null and (.wifiProblem | startswith("Wi-Fi details could not be read"))' read "$stubbed" FIXTURES="$data/bad-profile"
+expect '.address == "192.0.2.10" and .channel == null and (.wifiProblem | startswith("Не удалось прочитать данные Wi-Fi"))' read "$stubbed" FIXTURES="$data/bad-profile" TOOLSY_LOCALE=ru
+expect '.interface == "en8" and .ipv4 == null and .ipv6 == "2001:db8::10" and .address == .ipv6 and .headline == .ipv6 and .status == "IPv6 Ethernet · 2001:db8::10"' read "$stubbed" FIXTURES="$data/ipv6-temp-first"
+expect '.interface == "utun5" and .kind == "VPN" and .address == "192.0.2.67"' read "$stubbed" FIXTURES="$data/vpn-dotted"
 expect '.interface == "en7" and .kind == "Desk \"LAN\" \\ 🙂" and .ipv4 == null and .mask == null and .router == null
     and .address == "2001:db8::7" and .ipv6 == "2001:db8::7" and .ipv6All == [{"title": "2001:db8::7", "subtitle": "Assigned"}]
     and .linkLocal == null and .dns == null and .configMethod == "Manually" and .mtu == 9000
@@ -261,6 +313,7 @@ expect '.status == "Нет подключения" and .headline == "Нет се
 expect '.status == "Not connected"' read "$stubbed" FIXTURES="$data/offline" TOOLSY_LOCALE="$(printf 'Ли "Ко" \\ \001 🙂')"
 expect_failure read "$stubbed" FIXTURES="$data/vanished"
 expect_failure read "$stubbed" FIXTURES="$data/strange"
+expect_failure read "$stubbed" FIXTURES="$data/bad-service"
 
 # This Mac, as it is: one valid patch. Its values are this Mac's own and are not printed.
 label="read on this Mac"
@@ -270,7 +323,8 @@ run read
 if [ "$status" -ne 0 ]; then
     problem "$label: exit $status: $(tail -n 1 "$data/err")"
 elif ! $jq -e -s --argjson keys "$keys" 'length == 1 and (.[0] | keys == $keys and (.status | type) == "string"
-        and (if .interface then .level == "ok" and (.address | type) == "string" else .level == "off" end))' "$data/out" >/dev/null 2>&1; then
+        and (.headline | type) == "string"
+        and (if .interface then .level == "ok" and (.address == null or (.address | type) == "string") else .level == "off" end))' "$data/out" >/dev/null 2>&1; then
     problem "$label: unexpected patch (not shown, it holds this Mac's addresses)"
 else
     printf 'ok   %s → %s keys, level %s\n' "$label" "$($jq 'length' "$data/out")" "$($jq -r .level "$data/out")"

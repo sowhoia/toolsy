@@ -93,6 +93,12 @@ extension ModManifest {
             guard !script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw ManifestError("\(path): shell must not be empty")
             }
+            guard !script.utf8.contains(0) else {
+                throw ManifestError("\(path): shell must not contain NUL characters")
+            }
+        }
+        guard !command.args.contains(where: { $0.utf8.contains(0) }) else {
+            throw ManifestError("\(path): args must not contain NUL characters")
         }
         guard command.timeout > 0, command.timeout <= ModCommand.maxTimeout else {
             throw ManifestError("\(path): timeout must be between 0 and \(Int(ModCommand.maxTimeout)) seconds")
@@ -135,8 +141,14 @@ extension ModManifest {
             }
         }
         if let every = lifecycle.refresh?.every {
+            guard every.isFinite else {
+                throw ManifestError("lifecycle.refresh.every must be a finite number of seconds")
+            }
             guard every >= 1 else {
                 throw ManifestError("lifecycle.refresh.every must be at least 1 second")
+            }
+            guard every <= 604_800 else {
+                throw ManifestError("lifecycle.refresh.every must be at most 604800 seconds")
             }
         }
     }

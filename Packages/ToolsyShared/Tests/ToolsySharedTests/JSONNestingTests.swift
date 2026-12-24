@@ -48,6 +48,39 @@ import Testing
         #expect(throws: (any Error).self) {
             _ = try JSONParser.parse(Data([0x22, 0xFF, 0xFE, 0x22]), maxNesting: JSONValue.maxNesting)
         }
+        // Invalid UTF-8 inside an escaped string is also rejected.
+        #expect(throws: DecodingError.self) {
+            _ = try JSONValue.decode(JSONValue.self, from: Data([0x22, 0x5C, 0x6E, 0xFF, 0x22]))
+        }
+        // Invalid surrogate pairs and lone surrogates are rejected.
+        for badSurrogate in [#""\uD800\uD800""#, #""\uDBFF\u0020""#, #""\uDFFF""#, #""\uD83D""#] {
+            #expect(throws: DecodingError.self, "\(badSurrogate)") {
+                _ = try JSONValue.decode(JSONValue.self, from: Data(badSurrogate.utf8))
+            }
+        }
+        // Numeric edge cases: overflow to ±inf rejected, underflow to 0 accepted, > 2^53 fallback works.
+        for overflow in ["1e309", "-1e309"] {
+            #expect(throws: DecodingError.self, "\(overflow)") {
+                _ = try JSONValue.decode(JSONValue.self, from: Data(overflow.utf8))
+            }
+        }
+        #expect(try JSONValue.decode(JSONValue.self, from: Data("1e-400".utf8)) == .number(0))
+        #expect(try JSONValue.decode(JSONValue.self, from: Data("9007199254740993".utf8)) == .number(Double("9007199254740993")!))
+        // Non-zero Data slice startIndex.
+        let padded = Data(#"XXXX{"a":[1,"ok"]}YYYY"#.utf8)
+        let slice = padded[4..<(padded.count - 4)]
+        #expect(slice.startIndex == 4)
+        #expect(try JSONValue.decode(JSONValue.self, from: slice) == ["a": [1, "ok"]])
+    }
+
+    @Test func encodesHexLowercase() {
+        #expect(Hex.encode(Data()) == "")
+        #expect(Hex.encode(Data([0x00, 0x0f, 0xa5, 0xff])) == "000fa5ff")
+        let allBytes = Data(0...255)
+        let encoded = Hex.encode(allBytes)
+        #expect(encoded.count == 512)
+        #expect(encoded.hasPrefix("000102030405060708090a0b0c0d0e0f"))
+        #expect(encoded.hasSuffix("f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"))
     }
 
     /// Command output Toolsy 1.1 applied keeps being applied: what the strict parser refuses goes to `JSONDecoder`.

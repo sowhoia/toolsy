@@ -93,11 +93,12 @@ def wifi($none):
 | ($addrLines | map(select(test("^\\s*inet6\\s+fe80:")) | capture("^\\s*inet6\\s+(?<ip>[^%\\s]+)").ip) | first // null) as $linkLocal
 | ($addrLines | map(select(test("^\\s*ether\\s+")) | capture("^\\s*ether\\s+(?<m>\\S+)").m) | first // null) as $mac
 | (($addrLines[0] // "") | if test("\\s+mtu\\s+[0-9]+") then capture("\\s+mtu\\s+(?<m>[0-9]+)").m | tonumber else null end) as $mtu
-| ($ipv4 // $global[0][0]) as $address
+| (($global | map(select(.[1] == "stable")) + $global)[0][0]) as $ipv6
+| ($ipv4 // $ipv6) as $address
 | {
     interface: $iface, kind: $kind, address: $address,
     ipv4: $ipv4, mask: $mask, router: ($global4 | sc_field("Router")),
-    ipv6: (($global | map(select(.[1] == "stable")) + $global)[0][0]),
+    ipv6: $ipv6,
     ipv6All: ($global | map({title: .[0], subtitle: $t[.[1]]}) | if . == [] then null else . end),
     linkLocal: $linkLocal, router6: ($global6 | sc_field("Router")),
     dns: ($dns | sc_items("ServerAddresses")),

@@ -196,7 +196,7 @@ These keys are read by Toolsy itself and cannot be used as settings:
 | --- | --- | --- |
 | `exec` | | Path of a file inside the mod, started directly. Exactly one of `exec` and `shell` is required. |
 | `shell` | | Script run by `/bin/sh -c`. |
-| `args` | `[]` | Arguments, passed literally. For `shell` they become `$1`, `$2`, … |
+| `args` | `[]` | Arguments, passed literally. For `shell` they become `$1`, `$2`, … Neither `args` nor `shell` may contain a NUL character. |
 | `privileged` | `false` | Run as root, see [Administrator privileges](#administrator-privileges). |
 | `stdin` | `false` | Send the [command input](#input) as JSON on standard input. |
 | `timeout` | `30` | Seconds (up to 3600) before the command and everything it started are killed. Not applied to the service. |
@@ -219,7 +219,7 @@ nothing else:
 | `TOOLSY_EVENT` | `enable`, `disable`, `uninstall`, `refresh`, `service`, `command`, or the [system event](#system-events) that started the command: `launch`, `wake`, `network`, `power`. |
 | `TOOLSY_COMMAND` | Name of the command. |
 | `TOOLSY_KEY` | State key of the control that started the command, if any. |
-| `TOOLSY_VALUE` | New value of that control, or the button's `value`, as text. |
+| `TOOLSY_VALUE` | New value of that control, or the button's `value`, as text. A value longer than 32 KB has none: read it from [standard input](#input). |
 | `TOOLSY_LOCALE` | The language the mod is shown in, as a lowercase BCP 47 code: the first of the user's preferred languages the mod has text in, as the system names it (`ru-ru`, `en-us`, `zh-hans-cn`), or the mod's own `language` when it has text in none of them (see [Localization](#localization)). Compare its first part (`${TOOLSY_LOCALE%%-*}`) to pick a language, so that what a command reports matches the page. |
 | `TOOLSY_STATE_<key>` | One per state key holding a string, number or boolean, as text (`true`/`false` for booleans). A value longer than 32 KB has none, nor do the values in key order past 256 KB in all: read them from [standard input](#input). |
 | `PATH` | `/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin` — for privileged commands only the system directories. |
@@ -319,7 +319,7 @@ Every value names a command.
 | `disable` | The user switches the mod off. On success `enabled` becomes `false`. On failure the switch stays on. |
 | `uninstall` | The mod is being removed, after `disable`. Use it to delete what the mod left on the system. |
 | `service` | Kept running while the mod is on. See below. |
-| `refresh` | Reports current state. Runs when the panel opens, after any other command of the mod finishes, and every `every` seconds (minimum 1) while the panel is open. With `"background": true` the schedule also runs while the panel is closed, as long as the mod is on (or always, for a mod without a switch). It does not run when Toolsy starts; answer the `launch` event for that. |
+| `refresh` | Reports current state. Runs when the panel opens, after any other command of the mod finishes, and every `every` seconds (from 1 to 604800, a week) while the panel is open. With `"background": true` the schedule also runs while the panel is closed, as long as the mod is on (or always, for a mod without a switch). It does not run when Toolsy starts; answer the `launch` event for that. |
 | `events` | Commands that answer something happening to the Mac. See [System events](#system-events). |
 
 A mod has a main switch if it declares `enable`, `disable` or `service`. A mod with none of

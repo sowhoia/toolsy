@@ -102,11 +102,11 @@ start_service() {
     sleep 0.5
 }
 
-now=$(date +%s)
 # shellcheck disable=SC2016 # $(x) and `y` are meant literally: text that must never run
 odd=$(printf 'Ли "Ко" \\ \t\001 \377 🙂 $(x) `y`')
 
 # The switch and the buttons: `until` is when the hold ends, 0 for no end.
+now=$(date +%s)
 expect ".enabled and (.until - $now | . >= 3600 and . <= 3605) and .status == \"1 h 00 min left\" and .level == \"ok\"" start
 expect '.enabled and .until == 0 and .status == "On"' start TOOLSY_STATE_duration=0
 expect '.status == "30 min left"' start TOOLSY_STATE_duration=30
@@ -116,11 +116,13 @@ expect '.status == "On"' start TOOLSY_STATE_duration=0 TOOLSY_LOCALE="$odd"
 expect '.enabled == false and .until == 0 and .status == "Off" and .level == "off"' stop TOOLSY_STATE_enabled=true TOOLSY_STATE_until=$((now + 60))
 
 # A new duration counts from now while on, and waits for the next start while off.
+now=$(date +%s)
 expect_nothing retime TOOLSY_STATE_duration=30
 expect "(.until - $now | . >= 1800 and . <= 1805) and .enabled" retime TOOLSY_STATE_enabled=true TOOLSY_STATE_duration=30 TOOLSY_STATE_until=$((now + 60))
 expect '.until == 0 and .status == "On"' retime TOOLSY_STATE_enabled=true TOOLSY_STATE_duration=0 TOOLSY_STATE_until=$((now + 60))
 
 # Refresh and wake: report the time left, and switch off a hold whose end passed during sleep.
+now=$(date +%s)
 expect '.enabled == false and .status == "Off"' status TOOLSY_EVENT=refresh
 expect ".enabled and .until == $((now + 299)) and .status == \"5 min left\"" status TOOLSY_EVENT=refresh TOOLSY_STATE_enabled=true TOOLSY_STATE_until=$((now + 299))
 expect '.enabled and .status == "1 min left"' status TOOLSY_STATE_enabled=true TOOLSY_STATE_until=$((now + 2))
@@ -131,6 +133,9 @@ expect '.enabled == false and .until == 0 and .status == "Off"' status TOOLSY_EV
 expect_failure start TOOLSY_STATE_duration="$odd"
 expect_failure start TOOLSY_STATE_duration=-5
 expect_failure start TOOLSY_STATE_duration=99999
+expect_failure start TOOLSY_STATE_duration=08
+expect_failure start TOOLSY_STATE_duration=010
+expect_failure status TOOLSY_STATE_until=08
 expect_failure status TOOLSY_STATE_until='1; echo'
 expect_failure status TOOLSY_STATE_display=maybe
 expect_failure start TOOLSY_STATE_duration=x TOOLSY_LOCALE=ru
@@ -138,6 +143,7 @@ grep -q 'Длительность' "$data/err" || problem "a Russian error is ex
 expect_failure hold PATH=/bin
 
 # The service: an end that already passed switches the mod off without starting caffeinate.
+now=$(date +%s)
 start_service TOOLSY_STATE_enabled=true TOOLSY_STATE_until=$((now - 10))
 if kill -0 "$service" 2>/dev/null || ! wait "$service"; then
     problem "hold with a past end: expected exit 0 at once"
@@ -147,6 +153,7 @@ fi
 
 # A timed hold is caffeinate with the time left as its timeout; it exits 0 when that ends, which
 # switches the mod off.
+now=$(date +%s)
 start_service TOOLSY_STATE_enabled=true TOOLSY_STATE_until=$((now + 3))
 arguments=$(ps -o args= -p "$service" || true)
 case $arguments in

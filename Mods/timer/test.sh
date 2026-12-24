@@ -114,7 +114,6 @@ exits_within() {
     wait "$service"
 }
 
-now=$(date +%s)
 # shellcheck disable=SC2016 # $(x) and `y` are meant literally: text that must never run
 odd=$(printf 'Ли "Ко" \\ \t\001 \377 🙂 $(x) `y`')
 running="TOOLSY_STATE_enabled=true"
@@ -125,6 +124,7 @@ expect '.clock == "1:30:00" and .phaseName == "Работа" and .status == "Г�
 expect '.status == "Ready to start"' show TOOLSY_LOCALE="$odd"
 
 # Start, pause, resume, reset.
+now=$(date +%s)
 expect "(.endsAt - $now | . >= 1500 and . <= 1502) and .enabled and .pausedLeft == 0 and .status == \"Work · 25:00\" and .level == \"ok\"" start
 expect "(.endsAt - $now | . >= 600 and . <= 602) and .enabled and .pausedLeft == 0" start TOOLSY_STATE_pausedLeft=600
 expect ".endsAt == $((now + 100)) and .enabled" start $running TOOLSY_STATE_endsAt=$((now + 100))
@@ -133,12 +133,14 @@ expect '.enabled == false and .pausedLeft == 300 and .clock == "05:00" and .prog
 expect '.enabled == false and .phase == "work" and .endsAt == 0 and .pausedLeft == 0 and .clock == "25:00"' reset $running TOOLSY_STATE_phase=break TOOLSY_STATE_endsAt=$((now + 100))
 
 # A running phase: time left and progress come from the wall clock.
+now=$(date +%s)
 expect '.enabled and (.progress | . >= 49 and . <= 50) and (.left | . >= 749 and . <= 750)' show $running TOOLSY_STATE_endsAt=$((now + 750))
 expect '.phase == "break" and (.status | startswith("Break · 0"))' show $running TOOLSY_STATE_phase=break TOOLSY_STATE_endsAt=$((now + 200))
 
 # A phase that ended meanwhile (during sleep, or while Toolsy was not running) is settled and
 # announced: work is followed by a break that starts when the work ended, and the timer stops
 # after the break.
+now=$(date +%s)
 expect ".phase == \"break\" and .endsAt == $((now - 10 + 300)) and .enabled and .notify.title == \"Time for a break\" and .notify.body == \"Work phase done. Take 5 min.\"" show TOOLSY_EVENT=wake $running TOOLSY_STATE_endsAt=$((now - 10))
 expect '.phase == "work" and .endsAt == 0 and .enabled == false and .clock == "25:00" and .notify.title == "Break is over"' show TOOLSY_EVENT=wake $running TOOLSY_STATE_phase=break TOOLSY_STATE_endsAt=$((now - 1))
 expect '.phase == "work" and .enabled == false and .notify.title == "Break is over"' show $running TOOLSY_STATE_endsAt=$((now - 3600))
@@ -148,15 +150,20 @@ expect '.phase == "work" and .enabled == false and (has("notify") | not)' show T
 
 # Settings that are not what the manifest allows are refused with a message.
 expect_failure show TOOLSY_STATE_workMinutes=0
+expect_failure show TOOLSY_STATE_workMinutes=08
 expect_failure show TOOLSY_STATE_workMinutes="$odd"
 expect_failure show TOOLSY_STATE_breakMinutes=61
+expect_failure show TOOLSY_STATE_breakMinutes=010
 expect_failure show TOOLSY_STATE_phase="$odd"
 expect_failure show TOOLSY_STATE_endsAt=-1
+expect_failure show TOOLSY_STATE_endsAt=08
+expect_failure show TOOLSY_STATE_pausedLeft=010
 expect_failure show TOOLSY_STATE_pausedLeft=99999 TOOLSY_LOCALE=ru
 grep -q 'Осталось' "$data/err" || problem "a Russian error is expected, got: $(cat "$data/err")"
 expect_failure start TOOLSY_STATE_endsAt='1; echo'
 
 # The service sleeps until the phase ends, then reports the break and notifies.
+now=$(date +%s)
 start_service TOOLSY_STATE_breakMinutes=1 TOOLSY_STATE_endsAt=$((now + 2))
 sleep 1
 [ ! -s "$data/out" ] || problem "wait: reported before the phase ended: $(cat "$data/out")"
@@ -172,6 +179,7 @@ wait "$service" 2>/dev/null || true
 
 # Phases that ended while the service was not running are settled at once; after the break the
 # service exits with status 0, which switches the mod off.
+now=$(date +%s)
 start_service TOOLSY_STATE_phase=break TOOLSY_STATE_endsAt=$((now - 5))
 if exits_within 3 && $jq -e -s 'length == 1 and (.[0] | .enabled == false and .phase == "work" and .notify.title == "Break is over")' "$data/out" >/dev/null 2>&1; then
     echo "ok   wait after the break ended → $(cat "$data/out"), exit 0"

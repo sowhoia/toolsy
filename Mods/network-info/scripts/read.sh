@@ -97,7 +97,7 @@ if [ -n "$interface" ]; then
         ;;
     esac
     case $service in
-    *[!A-Za-z0-9-]*)
+    *[!A-Za-z0-9._-]* | *..*)
         if [ "$is_ru" -eq 1 ]; then
             fail "Неожиданная сетевая служба «${service}»"
         else
@@ -176,16 +176,25 @@ else
     global4='' global6='' dns=''
 fi
 
-if [ -n "$wifi_file" ] && [ -s "$wifi_file" ]; then
+emit_patch() {
     /usr/bin/jq -c -f "${0%/*}/patch.jq" \
         --arg interface "$interface" --arg global4 "$global4" --arg global6 "$global6" \
         --arg dns "$dns" --arg setup "$setup" --arg ipv4cfg "$ipv4cfg" \
         --arg addresses "$addresses" --arg wifiProblem "$problem" \
-        --arg locale "${TOOLSY_LOCALE-}" <"$wifi_file"
-else
-    printf 'null' | /usr/bin/jq -c -f "${0%/*}/patch.jq" \
-        --arg interface "$interface" --arg global4 "$global4" --arg global6 "$global6" \
-        --arg dns "$dns" --arg setup "$setup" --arg ipv4cfg "$ipv4cfg" \
-        --arg addresses "$addresses" --arg wifiProblem "$problem" \
         --arg locale "${TOOLSY_LOCALE-}"
+}
+
+if [ -n "$wifi_file" ] && [ -s "$wifi_file" ]; then
+    if patch=$(emit_patch <"$wifi_file" 2>/dev/null) && [ -n "$patch" ]; then
+        printf '%s\n' "$patch"
+    else
+        if [ "$is_ru" -eq 1 ]; then
+            problem="Не удалось прочитать данные Wi-Fi: system_profiler вернул некорректные данные."
+        else
+            problem="Wi-Fi details could not be read: system_profiler returned invalid data."
+        fi
+        printf 'null' | emit_patch
+    fi
+else
+    printf 'null' | emit_patch
 fi

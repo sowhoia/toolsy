@@ -7,6 +7,7 @@ mod=$(pwd)
 jq=/usr/bin/jq
 data=$(mktemp -d)
 services=
+# shellcheck disable=SC2154 # pid is the variable of the trap's own loop
 trap 'for pid in $services; do kill -TERM -- "-$pid" 2>/dev/null || true; done; rm -rf "$data"' EXIT
 # Background jobs get process groups of their own, as Toolsy gives its services.
 set -m
@@ -95,7 +96,25 @@ expect_service() {
     check=$2
     shift 2
     label="watch $*"
-    run watch "$@" &
+    definition=$($jq -c '.commands.watch' mod.json)
+    [ "$definition" != null ] || { problem "watch: not in mod.json"; return; }
+    program=$(printf '%s' "$definition" | $jq -r '.exec // empty')
+    args=$(printf '%s' "$definition" | $jq -r '(.args // [])[]')
+    script=$(printf '%s' "$definition" | $jq -r '.shell // empty')
+    # shellcheck disable=SC2046 # one word per setting: no setting of this manifest contains a space
+    set -- $($jq -r '.settings | to_entries[] | "TOOLSY_STATE_\(.key)=\(.value)"' mod.json) TOOLSY_STATE_enabled=false "$@"
+    set -- PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin HOME="$HOME" LANG=en_US.UTF-8 \
+        TOOLSY_MOD_ID=showcase TOOLSY_MOD_DIR="$mod" TOOLSY_DATA_DIR="$data" TOOLSY_EVENT=service \
+        TOOLSY_COMMAND=watch "$@"
+    : >"$data/out"
+    : >"$data/err"
+    if [ -n "$program" ]; then
+        # shellcheck disable=SC2086 # args in this manifest contain no spaces
+        env -i "$@" "$mod/$program" $args >"$data/out" 2>"$data/err" </dev/null &
+    else
+        # shellcheck disable=SC2086 # args in this manifest contain no spaces
+        env -i "$@" /bin/sh -c "$script" toolsy $args >"$data/out" 2>"$data/err" </dev/null &
+    fi
     runner=$!
     services="$services $runner"
     sleep "$seconds"
@@ -122,10 +141,16 @@ check() {
 }
 
 expect_patch refresh
-check '(.interfaces | type) == "array" and (.processes[0].subtitle | test("^PID [0-9]+ · [0-9]+ MB$")) and .bootTime > 0'
-pid=$($jq -r '.processes[0].id' "$data/out")
+check '(.interfaces | type) == "array" and (.processes[0].id | test("^[0-9]+$")) and (.processes[0].subtitle | test("^PID [0-9]+ · [0-9]+ MB$")) and .bootTime > 0'
 interface=$($jq -r '.interfaces[0] // empty' "$data/out")
-expect_patch process-info TOOLSY_VALUE="$pid"
+sleep 60 &
+child=$!
+services="$services $child"
+expect_patch process-info TOOLSY_VALUE="$child"
+check ".selectedProcess | startswith(\"PID $child: \")"
+kill -TERM -- "-$child" 2>/dev/null || kill "$child" 2>/dev/null || true
+wait "$child" 2>/dev/null || true
+expect_failure process-info TOOLSY_VALUE="$child"
 expect_patch refresh TOOLSY_STATE_order=Memory TOOLSY_LOCALE=ru-ru
 check '.processes[0].subtitle | test("МБ$")'
 expect_patch refresh TOOLSY_EVENT=refresh
@@ -188,6 +213,8 @@ expect_failure fail
 expect_failure fail TOOLSY_LOCALE=ru
 grep -q 'Намеренная ошибка' "$data/out" || problem "fail: a Russian error is expected, got $(cat "$data/out")"
 expect_failure count TOOLSY_VALUE=1 TOOLSY_STATE_clicks="$odd"
+expect_failure count TOOLSY_VALUE=1 TOOLSY_STATE_clicks=010
+expect_failure count TOOLSY_VALUE=08
 expect_failure count TOOLSY_VALUE=1.5
 expect_failure live-echo TOOLSY_VALUE="$odd"
 expect_failure process-info TOOLSY_VALUE="1; echo"
@@ -198,6 +225,7 @@ expect_failure interface-info TOOLSY_VALUE=en999
 expect_failure notify TOOLSY_VALUE="$odd"
 expect_failure event TOOLSY_EVENT=command
 expect_failure event TOOLSY_EVENT=wake TOOLSY_STATE_eventCount="$odd"
+expect_failure event TOOLSY_EVENT=wake TOOLSY_STATE_eventCount=08
 expect_failure watch TOOLSY_STATE_amplitude="$odd"
 expect_failure watch TOOLSY_STATE_period=1
 expect_failure watch TOOLSY_STATE_waveShape="$odd"

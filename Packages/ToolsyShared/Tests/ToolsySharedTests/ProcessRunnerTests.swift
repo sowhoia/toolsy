@@ -69,8 +69,7 @@ private func isAlive(_ pid: Int32) -> Bool {
         #expect(result.exitCode == 128 + SIGTERM)
         #expect(Date().timeIntervalSince(started) < 5)
         let grandchild = try #require(Int32(text(result.stdout).trimmingCharacters(in: .whitespacesAndNewlines)))
-        try await Task.sleep(for: .milliseconds(200))
-        #expect(!isAlive(grandchild))
+        try await waitUntilGone(grandchild)
     }
 
     @Test func escalatesToKillWhenTermIsIgnored() async throws {
@@ -150,7 +149,64 @@ private func isAlive(_ pid: Int32) -> Bool {
         let child = try #require(pid)
         task.cancel()
         await #expect(throws: CancellationError.self) { try await task.value }
-        #expect(!isAlive(child))
+        try await waitUntilGone(child)
+    }
+
+    @Test func alreadyCancelledTaskDoesNotLaunchProgram() async throws {
+        let directory = try TemporaryDirectory()
+        let marker = directory.url.appending(path: "ran")
+        let gate = AsyncStream.makeStream(of: Void.self)
+        let task = Task {
+            for await _ in gate.stream {}
+            #expect(Task.isCancelled)
+            return try await ProcessRunner.run(shell("touch '\(marker.path(percentEncoded: false))'", stdin: Data("hello".utf8)))
+        }
+        task.cancel()
+        gate.continuation.finish()
+        await #expect(throws: CancellationError.self) { try await task.value }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(!FileManager.default.fileExists(atPath: marker.path(percentEncoded: false)))
+    }
+
+    @Test func detachedDescendantHoldingPipesOpenDoesNotHang() async throws {
+        let started = ContinuousClock.now
+        let script = #"""
+            /usr/bin/perl -MPOSIX -e '
+                my $pid = fork();
+                if ($pid == 0) {
+                    POSIX::setsid();
+                    sleep 30;
+                    exit 0;
+                }
+                print "$pid\n";
+            '
+            """#
+        let result = try await ProcessRunner.run(shell(script, timeout: 10))
+        let detachedPID = try #require(Int32(text(result.stdout).trimmingCharacters(in: .whitespacesAndNewlines)))
+        defer { _ = kill(detachedPID, SIGKILL) }
+        #expect(result.succeeded)
+        #expect(ContinuousClock.now - started < .seconds(3))
+    }
+
+    @Test func handlesZeroAndExactOutputLimits() async throws {
+        let zero = try await ProcessRunner.run(shell("printf 'abcdef'; printf 'ghijkl' >&2", outputLimit: 0))
+        #expect(zero.succeeded)
+        #expect(zero.stdout.isEmpty)
+        #expect(zero.stderr.isEmpty)
+
+        let exact = try await ProcessRunner.run(shell("printf '12345'", outputLimit: 5))
+        #expect(exact.succeeded)
+        #expect(text(exact.stdout) == "12345")
+
+        let over = try await ProcessRunner.run(shell("printf '123456'", outputLimit: 5))
+        #expect(over.succeeded)
+        #expect(text(over.stdout) == "12345")
+    }
+
+    @Test func handlesEmptyNonNilStandardInput() async throws {
+        let result = try await ProcessRunner.run(shell("wc -c | tr -d ' '", stdin: Data()))
+        #expect(result.succeeded)
+        #expect(text(result.stdout) == "0\n")
     }
 
     @Test func runsManyCommandsConcurrently() async throws {

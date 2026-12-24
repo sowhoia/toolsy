@@ -425,7 +425,7 @@ else is inherited:
 | `TOOLSY_EVENT` | Why the command runs: `enable`, `disable`, `uninstall`, `refresh`, `service`, `command` (a control started it), or the system event `launch`, `wake`, `network`, `power`. |
 | `TOOLSY_COMMAND` | The command's name. |
 | `TOOLSY_KEY` | The state key of the control that started the command: the bound key of a toggle, slider, stepper, picker or input, the `bind` of a list whose row was clicked. Absent otherwise (a button sets none). |
-| `TOOLSY_VALUE` | The control's new value, a button's `value`, or the clicked row's `id`, as text (`true`/`false`, `7`, `2.5`, the string itself). Absent when there is none. |
+| `TOOLSY_VALUE` | The control's new value, a button's `value`, or the clicked row's `id`, as text (`true`/`false`, `7`, `2.5`, the string itself). Absent when there is none, or when it is longer than 32 KB: read it from standard input then. |
 | `TOOLSY_LOCALE` | The language the mod is shown in, lowercase BCP 47: the first of the user's preferred languages the mod has text in, as the system names it (`ru`, `en-us`, `zh-hans-cn`, `ru-us`), or the manifest's `language` when it has text in none of them. Compare its first part, `${TOOLSY_LOCALE%%-*}`, so that what a command reports matches the page. |
 | `TOOLSY_STATE_<key>` | One per state key whose value is a string, number or boolean, as text: strings as they are, whole numbers without a decimal point (`3`, not `3.0`), `true`/`false`. Keys holding arrays, objects or `null` have no variable, nor does a value longer than 32 KB, and once the variables together reach 256 KB (in key order) the rest have none: read such values from standard input. `TOOLSY_STATE_enabled` is the switch. |
 | `PATH` | `/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`; for privileged commands `/usr/bin:/bin:/usr/sbin:/sbin`. |
@@ -541,7 +541,7 @@ Every value names a command of `commands`.
 | `disable` | The user switches the mod off, and before removal when the mod is on. | Runs after the service has been stopped. On success `enabled` becomes `false` (unless its patch sets it). On failure the switch stays on and the service is started again. MUST succeed when there is nothing to undo. |
 | `uninstall` | The mod is being removed, after `disable`, whether the mod was on or off. | Undo what the mod left on the Mac outside its data folder. If it fails, the removal stops and the mod stays installed. MUST succeed when there is nothing to undo. |
 | `service` | Started when the mod is switched on (after `enable` succeeds), when Toolsy starts with the mod on, and after a crash. | See [Service](#service). |
-| `refresh` | When the panel opens; after every other command of the mod finishes (including after `enable`, `disable` and event commands, panel open or not); every `every` seconds while the panel is open. | `command` (required), `every` (seconds, at least 1; without it no schedule), `background` (`true`: the schedule also runs while the panel is closed, as long as the mod is on, or always for a mod without a switch). Never at launch by itself: use the `launch` event for that. |
+| `refresh` | When the panel opens; after every other command of the mod finishes (including after `enable`, `disable` and event commands, panel open or not); every `every` seconds while the panel is open. | `command` (required), `every` (seconds, from 1 to 604800; without it no schedule), `background` (`true`: the schedule also runs while the panel is closed, as long as the mod is on, or always for a mod without a switch). Never at launch by itself: use the `launch` event for that. |
 | `events` | Something happens to the Mac. | See [System events](#system-events). |
 
 - A mod has a main switch if it declares `enable`, `disable` or `service`. Without one it is
@@ -1344,7 +1344,7 @@ tested. Copy their patterns; change ids, names and text.
 | [hide-folder](#hide-folder-a-switch-with-a-lasting-effect) | switch | `enable`/`disable`/`uninstall` with one script, `refresh` reporting `enabled`, an input `disabled` while on, idempotent undo |
 | [load-chart](#load-chart-a-service) | service | a service printing one patch per tick, a chart, a slider setting that restarts the service, a `when` on `enabled` |
 | [battery-tile](#battery-tile-a-widget) | widget | a widget with a gauge and `detail`, events `launch`, `wake`, `power`, a notification, `null` for unknown values |
-| [keep-awake](#keep-awake-a-switch-service-and-widget) | switch + service + widget | a service that `exec`s `caffeinate` and exits 0 when done, an end time kept as a setting, buttons that set `enabled`, `jq` patches, input validation |
+| [keep-awake](#keep-awake-a-switch-service-and-widget) | switch + service + widget | a service that `exec`s `caffeinate` and exits 0 when done, an end time kept as a setting, buttons that set `enabled`, `printf` patches, input validation |
 
 ### uptime: a passive page
 
@@ -1788,7 +1788,7 @@ validated integers, booleans and static strings, so it writes them directly with
   "schema": 1,
   "id": "keep-awake",
   "name": "Keep Awake",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "author": "Toolsy",
   "summary": "Keeps the Mac awake for a while or until you switch it off",
   "icon": "cup.and.saucer.fill",
@@ -1927,7 +1927,7 @@ fail() {
 # require_whole VALUE MIN MAX EN_NAME RU_NAME: fails unless VALUE is a whole number between MIN and MAX.
 require_whole() {
     case $1 in
-    '' | *[!0-9]* | ???????????*)
+    '' | 0?* | *[!0-9]* | ???????????*)
         if [ "$is_ru" -eq 1 ]; then
             fail "$5: ожидается целое число, получено «$1»"
         else

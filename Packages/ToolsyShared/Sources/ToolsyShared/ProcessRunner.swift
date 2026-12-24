@@ -55,7 +55,7 @@ public enum ProcessRunner {
 }
 
 private final class Execution: Sendable {
-    private struct State {
+    private struct State: @unchecked Sendable {
         var output = [Data(), Data()]
         var streamIsOpen = [true, true]
         var launched = false
@@ -64,6 +64,8 @@ private final class Execution: Sendable {
         var timedOut = false
         var cancelled = false
         var resumed = false
+        var stdinClosed = false
+        var stdinWriteSource: (any DispatchSourceWrite)?
         var timeoutWork: DispatchWorkItem?
         var killWork: DispatchWorkItem?
         var streamsTimeoutWork: DispatchWorkItem?
@@ -80,6 +82,10 @@ private final class Execution: Sendable {
     init(request: ProcessRunner.Request) {
         self.request = request
         inputPipe = request.stdin == nil ? nil : Pipe()
+    }
+
+    deinit {
+        closeInput()
     }
 
     func start(resuming continuation: CheckedContinuation<CommandResult, any Error>) {
@@ -120,6 +126,21 @@ private final class Execution: Sendable {
             }
         }
 
+        let alreadyCancelled = state.withLock { state -> Bool in
+            guard state.cancelled else { return false }
+            state.finished = true
+            state.resumed = true
+            return true
+        }
+        if alreadyCancelled {
+            closeStreams()
+            process.terminationHandler = nil
+            closeInput()
+            try? inputPipe?.fileHandleForReading.close()
+            continuation.resume(throwing: CancellationError())
+            return
+        }
+
         do {
             try process.run()
         } catch {
@@ -133,6 +154,8 @@ private final class Execution: Sendable {
             }
             closeStreams()
             process.terminationHandler = nil
+            closeInput()
+            try? inputPipe?.fileHandleForReading.close()
             continuation.resume(throwing: ProcessRunnerError(
                 message: "Cannot start \(request.executable.path(percentEncoded: false)): \(error.localizedDescription)"
             ))
@@ -152,15 +175,16 @@ private final class Execution: Sendable {
             return state.cancelled
         }
         if cancelledBeforeLaunch {
+            closeInput()
             terminate()
-        }
-        if let data = request.stdin {
+        } else if let data = request.stdin {
             writeInput(data)
         }
     }
 
     func cancel() {
         state.withLock { $0.cancelled = true }
+        closeInput()
         terminate()
     }
 
@@ -210,6 +234,16 @@ private final class Execution: Sendable {
         let backoff: [TimeInterval] = [0.002, 0.005, 0.010, 0.020, 0.050]
         let finalDeadline = existingDeadline ?? (ContinuousClock.now + .seconds(2))
 
+        @Sendable func waitAfterKill(deadline killDeadline: ContinuousClock.Instant) {
+            guard hasMembers(ofGroup: group), ContinuousClock.now < killDeadline else {
+                completion()
+                return
+            }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.005) {
+                waitAfterKill(deadline: killDeadline)
+            }
+        }
+
         @Sendable func poll(step: Int) {
             guard hasMembers(ofGroup: group) else {
                 completion()
@@ -218,7 +252,7 @@ private final class Execution: Sendable {
             let now = ContinuousClock.now
             if now >= finalDeadline {
                 kill(-group, SIGKILL)
-                completion()
+                waitAfterKill(deadline: ContinuousClock.now + .milliseconds(200))
                 return
             }
             let remaining = finalDeadline - now
@@ -282,6 +316,7 @@ private final class Execution: Sendable {
             return true
         }
         guard shouldFinish else { return }
+        closeInput()
         closeStreams()
         let (result, wasCancelled) = state.withLock { state in
             let signalled = terminationReason == .uncaughtSignal
@@ -348,24 +383,85 @@ private final class Execution: Sendable {
         streamsClosed.leave()
     }
 
+    private func closeInput() {
+        let (source, shouldCloseHandle) = state.withLock { state -> ((any DispatchSourceWrite)?, Bool) in
+            if let source = state.stdinWriteSource.take() {
+                state.stdinClosed = true
+                return (source, false)
+            }
+            guard !state.stdinClosed else { return (nil, false) }
+            state.stdinClosed = true
+            return (nil, true)
+        }
+        if let source {
+            source.cancel()
+        } else if shouldCloseHandle {
+            try? inputPipe?.fileHandleForWriting.close()
+        }
+    }
+
     private func writeInput(_ data: Data) {
-        DispatchQueue.global().async { [self] in
-            guard let handle = inputPipe?.fileHandleForWriting else { return }
+        guard let handle = inputPipe?.fileHandleForWriting else { return }
+        let shouldCloseHandle = state.withLock { state -> Bool in
+            guard !state.stdinClosed, !state.finished, !state.cancelled else {
+                let shouldClose = !state.stdinClosed
+                state.stdinClosed = true
+                return shouldClose
+            }
+            if data.isEmpty {
+                state.stdinClosed = true
+                return true
+            }
             let descriptor = handle.fileDescriptor
+            guard descriptor >= 0 else {
+                state.stdinClosed = true
+                return true
+            }
             // A program that exits without reading its input must not take us down with SIGPIPE.
             _ = fcntl(descriptor, F_SETNOSIGPIPE, 1)
-            data.withUnsafeBytes { bytes in
-                guard let base = bytes.baseAddress else { return }
-                var offset = 0
-                while offset < bytes.count {
-                    let written = write(descriptor, base + offset, bytes.count - offset)
-                    if written > 0 {
-                        offset += written
-                    } else if errno != EINTR {
-                        break
+            let flags = fcntl(descriptor, F_GETFL)
+            guard flags >= 0, fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) == 0 else {
+                state.stdinClosed = true
+                return true
+            }
+
+            let writeQueue = DispatchQueue(label: "app.toolsy.process-runner.stdin")
+            let source = DispatchSource.makeWriteSource(fileDescriptor: descriptor, queue: writeQueue)
+            let offset = Mutex(0)
+            source.setEventHandler { [weak self] in
+                guard let self else { return }
+                let done = data.withUnsafeBytes { bytes -> Bool in
+                    guard let base = bytes.baseAddress else { return true }
+                    var currentOffset = offset.withLock { $0 }
+                    while currentOffset < bytes.count {
+                        let written = Darwin.write(descriptor, base + currentOffset, bytes.count - currentOffset)
+                        if written > 0 {
+                            currentOffset += written
+                        } else if errno == EINTR {
+                            continue
+                        } else if errno == EAGAIN || errno == EWOULDBLOCK {
+                            offset.withLock { $0 = currentOffset }
+                            return false
+                        } else {
+                            return true
+                        }
                     }
+                    offset.withLock { $0 = currentOffset }
+                    return true
+                }
+                if done {
+                    self.closeInput()
                 }
             }
+            source.setCancelHandler {
+                try? handle.close()
+            }
+            state.stdinWriteSource = source
+            // Resume while holding the lock so any later cancel() always operates on a resumed source.
+            source.resume()
+            return false
+        }
+        if shouldCloseHandle {
             try? handle.close()
         }
     }

@@ -99,7 +99,7 @@ require_number() {
 # require_count VALUE NAME: fails unless VALUE is a whole number of at most nine digits.
 require_count() {
     case $1 in
-    '' | *[!0-9]* | ??????????*)
+    '' | 0?* | *[!0-9]* | ??????????*)
         if [ "$is_ru" -eq 1 ]; then
             fail "$2: ожидается целое число, получено «$1»"
         else

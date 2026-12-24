@@ -38,7 +38,7 @@ extension ModManifest {
     /// they report matches the page: the first of `preferredLanguages` the mod has text in, as the user's
     /// system names it (`ru-RU`), or the manifest's own language when it has text in none of them.
     public func shownLanguage(for preferredLanguages: [String]) -> String {
-        text(for: preferredLanguages)?.preferred ?? language
+        (text(for: preferredLanguages)?.preferred ?? language).replacing("_", with: "-")
     }
 
     /// A copy whose user-visible text is translated with the table `localizationCode(for:)` chooses; the

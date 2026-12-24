@@ -336,6 +336,8 @@ private func widgets(_ widgets: String) -> String {
         #expect(mod.shownLanguage(for: ["ru-RU", "en-US"]) == "ru-RU", "as the user's system names it")
         #expect(mod.shownLanguage(for: ["en-US", "ru-RU"]) == "en-US")
         #expect(mod.shownLanguage(for: ["fr-FR", "pt-BR"]) == "pt-BR")
+        #expect(mod.shownLanguage(for: ["ru_RU"]) == "ru-RU")
+        #expect(CommandInput.languageTag(mod.shownLanguage(for: ["ru_RU"])) == "ru-ru")
         #expect(mod.shownLanguage(for: ["fr-FR", "ja"]) == "en", "none of the user's: the manifest's own")
         #expect(mod.shownLanguage(for: []) == "en")
         #expect(try manifest(minimal(#""language": "ru""#)).shownLanguage(for: ["ja"]) == "ru")
@@ -402,10 +404,16 @@ private func widgets(_ widgets: String) -> String {
     }
 
     @Test func dropsAnythingElse() {
-        for locale in [nil, "", "r", "russian", "ru_RU", "ru-", "ru-RU;rm -rf /", "$(id)", "ru\nX=1", "ru-a", "ру"] {
+        let tooLong = "abc-12345678-12345678-12345678-12345" // 36 bytes (> 35)
+        let tooManySubtags = "en-aa-bb-cc-dd-ee" // 5 extra subtags (> 4)
+        for locale in [nil, "", "r", "russian", "ru_RU", "ru-", "ru-RU;rm -rf /", "$(id)", "ru\nX=1", "ru-a", "ру", tooLong, tooManySubtags] {
             #expect(variables(locale: locale)["TOOLSY_LOCALE"] == nil, "\(String(describing: locale))")
             #expect(variables(locale: locale, privileged: true)["TOOLSY_LOCALE"] == nil)
         }
+        // Exactly 35 bytes and 4 extra subtags is accepted.
+        let maxValid = "abc-12345678-12345678-12345678-1234"
+        #expect(maxValid.utf8.count == 35)
+        #expect(variables(locale: maxValid)["TOOLSY_LOCALE"] == maxValid)
     }
 
     @Test func theInputCarriesItAsTheVariableDoes() {

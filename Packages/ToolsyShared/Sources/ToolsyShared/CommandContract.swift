@@ -37,7 +37,11 @@ public struct CommandInput: Codable, Sendable, Equatable {
 
     /// A language as commands are told it: lowercase, and nothing at all unless it is a well-formed code.
     public static func languageTag(_ language: String) -> String? {
-        language.wholeMatch(of: /[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*/) != nil ? language.lowercased() : nil
+        guard language.utf8.count <= 35,
+              language.wholeMatch(of: /[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,4}/) != nil else {
+            return nil
+        }
+        return language.lowercased()
     }
 }
 
@@ -142,7 +146,9 @@ public enum CommandEnvironment {
         variables["TOOLSY_EVENT"] = input.event.rawValue
         variables["TOOLSY_COMMAND"] = input.command
         variables["TOOLSY_KEY"] = input.key
-        variables["TOOLSY_VALUE"] = input.value?.text
+        if let valueText = input.value?.text, valueText.utf8.count <= maxStateVariableBytes {
+            variables["TOOLSY_VALUE"] = valueText
+        }
         // For a privileged command the input was decoded from what a user-level process sent, so the locale is
         // checked here again: only a well-formed code passes.
         variables["TOOLSY_LOCALE"] = input.locale.flatMap(CommandInput.languageTag)
