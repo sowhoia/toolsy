@@ -15,6 +15,11 @@ nonisolated struct DeviceInfo: Equatable, Sendable {
     /// Kind of each logical CPU in the kernel's order, if the device tree tells.
     var coreKinds: [CoreKind]?
 
+    /// The model without its size, chip and year: "MacBook Air".
+    var shortModel: String {
+        model.prefix { $0 != "(" }.trimmingCharacters(in: .whitespaces)
+    }
+
     /// SF Symbol of the kind of Mac. Model identifiers ("Mac16,12") no longer tell the kind
     /// apart, the marketing name does.
     var symbol: String {

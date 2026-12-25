@@ -2,23 +2,30 @@ import SwiftUI
 
 /// A page of the panel: a header with back button, title and trailing accessory, and content
 /// that scrolls once it is taller than the screen allows, with its edges fading out.
-struct PageScaffold<Accessory: View, Content: View>: View {
+struct PageScaffold<Details: View, Accessory: View, Content: View>: View {
     private let title: String
     private let subtitle: String?
     private let badge: PageBadge?
+    private let board: TileBoard?
+    private let details: Details
     private let accessory: Accessory
     private let content: Content
 
     @Environment(PanelState.self) private var panel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var edges = ScrollEdges()
+    @State private var position = ScrollPosition()
 
-    /// `subtitle` and `badge` give a page about one thing (a mod) its name, icon and details.
-    init(_ title: String, subtitle: String? = nil, badge: PageBadge? = nil, @ViewBuilder content: () -> Content,
+    /// `subtitle` and `badge` give a page about one thing (a mod) its name, icon and details; `details` is a second line
+    /// that is more than a text. Tiles are dragged over the page on its `board`, and it scrolls for one held at its edge.
+    init(_ title: String, subtitle: String? = nil, badge: PageBadge? = nil, board: TileBoard? = nil, @ViewBuilder content: () -> Content,
+         @ViewBuilder details: () -> Details = { EmptyView() },
          @ViewBuilder accessory: () -> Accessory = { EmptyView() }) {
         self.title = title
         self.subtitle = subtitle
         self.badge = badge
+        self.board = board
+        self.details = details()
         self.accessory = accessory()
         self.content = content()
     }
@@ -30,20 +37,37 @@ struct PageScaffold<Accessory: View, Content: View>: View {
         ScrollViewReader { proxy in
             VStack(spacing: Metrics.tileSpacing - edgeRoom) {
                 PageHeader(title: title, subtitle: subtitle, badge: badge, showsBack: !panel.path.isEmpty, onBack: panel.pop) {
+                    details
+                } accessory: {
                     accessory
                 }
                 ContentHeight(limit: max(0, panel.maxHeight - 2 * Metrics.panelPadding
                                             - Metrics.headerHeight - Metrics.tileSpacing + edgeRoom)) {
                     ScrollView {
-                        VStack(spacing: Metrics.tileSpacing) { content }
-                            .padding(.vertical, edgeRoom)
+                        Group {
+                            if let board { stack.tileBoard(board) } else { stack }
+                        }
+                        .padding(.vertical, edgeRoom)
+                        .padding(.horizontal, Metrics.panelPadding)
                     }
                     .scrollIndicators(.automatic)
+                    .scrollPosition($position)
+                    .modifier(BoardScrolling(board: board, position: $position))
                     .onScrollGeometryChange(for: ScrollEdges.self, of: ScrollEdges.init) { _, new in
                         if new != edges { edges = new }
                     }
                     .mask { EdgeFadeMask(edges: edges) }
                     .debugAnchor("scroll")
+                }
+                // As wide as the glass, so that nothing at the side of the page is cut off by its scroll view.
+                .padding(.horizontal, -Metrics.panelPadding)
+            }
+            .background {
+                if let badge, badge.isLamp {
+                    // The middle of the badge in the header, beside the button that goes back.
+                    let centre = CGPoint(x: 57 + Metrics.panelPadding, y: Metrics.headerHeight / 2 + Metrics.panelPadding)
+                    LampLight(tint: badge.tint, isLit: badge.isLit, geometry: LampGeometry(centre: centre, reach: 270))
+                        .padding(-Metrics.panelPadding)
                 }
             }
             .onChange(of: panel.scrollTarget) { _, target in
@@ -51,6 +75,41 @@ struct PageScaffold<Accessory: View, Content: View>: View {
                 panel.scrollTarget = nil
                 withAnimation(Motion.resolve(Motion.gentle, reduceMotion: reduceMotion)) { proxy.scrollTo(target, anchor: .top) }
             }
+        }
+    }
+
+    private var stack: some View {
+        VStack(spacing: Metrics.tileSpacing) { content }
+    }
+}
+
+/// Scrolls a page while a tile is held at its top or bottom edge, so that it can be dragged past what is in sight.
+private struct BoardScrolling: ViewModifier {
+    let board: TileBoard?
+    @Binding var position: ScrollPosition
+    @State private var offset: CGFloat = 0
+    @State private var furthest: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        if let board {
+            content
+                .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { board.viewport = $0 }
+                .onScrollGeometryChange(for: [CGFloat].self, of: { [$0.contentOffset.y, max($0.contentSize.height - $0.containerSize.height, 0)] }) { _, new in
+                    (offset, furthest) = (new[0], new[1])
+                }
+                .task(id: board.scrollSpeed != 0) {
+                    let clock = ContinuousClock()
+                    var last = clock.now
+                    while board.scrollSpeed != 0, !Task.isCancelled {
+                        do { try await Task.sleep(for: .milliseconds(12)) } catch { return }  // the tile was let go
+                        let now = clock.now, elapsed = last.duration(to: now) / .seconds(1)
+                        last = now
+                        let next = min(max(offset + board.scrollSpeed * elapsed, 0), furthest)
+                        if next != offset { position.scrollTo(y: next) }
+                    }
+                }
+        } else {
+            content
         }
     }
 }
@@ -103,20 +162,23 @@ private struct EdgeFadeMask: View {
     }
 }
 
-/// The icon of a page header; unlit for a mod that is switched off.
+/// The icon of a page header; unlit for a mod that is switched off. A lamp is round, as the badge of a mod with a switch
+/// is on its tile, and lights the top of the page.
 struct PageBadge {
     var symbol: String
     var tint: Color
     var isLit = true
+    var isLamp = false
 }
 
 /// The header bar of a page.
-struct PageHeader<Accessory: View>: View {
+struct PageHeader<Details: View, Accessory: View>: View {
     let title: String
     var subtitle: String?
     var badge: PageBadge?
     let showsBack: Bool
     let onBack: () -> Void
+    @ViewBuilder let details: Details
     @ViewBuilder let accessory: Accessory
 
     var body: some View {
@@ -127,7 +189,7 @@ struct PageHeader<Accessory: View>: View {
                     .debugAnchor("back")
             }
             if let badge {
-                IconBadge(badge.symbol, tint: badge.tint, size: 28, isLit: badge.isLit)
+                IconBadge(badge.symbol, tint: badge.tint, size: 28, isLit: badge.isLit, isRound: badge.isLamp)
                     .padding(.leading, showsBack ? 0 : 6)
             }
             VStack(alignment: .leading, spacing: 0) {
@@ -141,8 +203,9 @@ struct PageHeader<Accessory: View>: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
+                details
             }
-            .padding(.leading, showsBack || badge != nil ? 0 : 9)
+            .padding(.leading, showsBack || badge != nil ? 0 : 7)
             Spacer(minLength: 8)
             accessory
         }

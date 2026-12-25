@@ -33,6 +33,15 @@ extension DebugScript.Runner {
         try await screencapture(region, to: name)
     }
 
+    /// `count` pictures of the panel's region as fast as they can be taken, to see something move. The panel must be over the
+    /// backdrop already, and nothing is waited for.
+    func burst(_ name: String, count: Int) async throws {
+        guard let window else { throw ScriptError("the panel is not open") }
+        for index in 0..<count {
+            try await screencapture(try panelRegion(in: window), to: "\(name)-\(index)")
+        }
+    }
+
     /// The apps whose windows are in front of the backdrop and reach into `region` (in screen coordinates).
     func foreignWindows(over region: NSRect) -> [String] {
         guard let backdrop, let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] else {

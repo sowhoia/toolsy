@@ -5,13 +5,92 @@ import ToolsyShared
 
 private let logger = Logger(subsystem: ToolsyPaths.bundleIdentifier, category: "mods")
 
-/// How the list of mods on the root page is drawn.
+/// How a list of mods on the root page is drawn.
 enum ModListStyle: String, Codable, CaseIterable, Sendable {
     /// A tile per mod in a grid of three columns, each tile as wide as the user chose or the mod's quick controls need.
     /// It replaced the cards of Toolsy 1.1.1, a full-width card per mod, whose `cards` reads as the grid.
     case grid
     /// The mods as the rows of one group, the status beside the name.
     case compact
+    /// Four round badges to a row with the names under them.
+    case icons
+}
+
+/// Where a list of mods is on the root page.
+enum ModPlace: String, Codable, CaseIterable, Sendable {
+    case aboveDashboard, belowDashboard
+}
+
+/// A part of a mod's tile the user can leave out.
+enum ModTilePart: String, Codable, CaseIterable, Sendable {
+    /// The status under the name, or what the mod is while it has none.
+    case status
+    case controls
+    /// The value and chart of the mod's first widget, on a tile of two rows.
+    case reading
+}
+
+/// What the menu bar shows of a mod beside Toolsy's icon.
+enum MenuBarStyle: String, Codable, CaseIterable, Sendable {
+    case icon
+    /// Its icon and the value its tile shows.
+    case value
+}
+
+/// What a mod's tile shows of what the mod measures. A field left nil follows the mod.
+struct ModReading: Codable, Equatable, Sendable {
+    /// The id of the widget whose value it is; nil for the first one there is.
+    var widget: String?
+    var chartStyle: ChartStyle?
+    var gaugeStyle: GaugeStyle?
+
+    init(widget: String? = nil, chartStyle: ChartStyle? = nil, gaugeStyle: GaugeStyle? = nil) {
+        self.widget = widget
+        self.chartStyle = chartStyle
+        self.gaugeStyle = gaugeStyle
+    }
+
+    /// A style this version does not know is no choice, and costs nothing else.
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        widget = try? container.decodeIfPresent(String.self, forKey: .widget)
+        chartStyle = try? container.decodeIfPresent(ChartStyle.self, forKey: .chartStyle)
+        gaugeStyle = try? container.decodeIfPresent(GaugeStyle.self, forKey: .gaugeStyle)
+    }
+}
+
+/// A list of mods the user made, under a name of their own.
+struct ModGroup: Codable, Equatable, Identifiable, Sendable {
+    let id: String
+    var name: String
+    var style = ModListStyle.grid
+    var place = ModPlace.belowDashboard
+
+    init(id: String = UUID().uuidString, name: String, style: ModListStyle = .grid, place: ModPlace = .belowDashboard) {
+        self.id = id
+        self.name = name
+        self.style = style
+        self.place = place
+    }
+
+    /// A style or a place this version does not know reads as the standard one.
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        name = try container.decode(String.self, forKey: .name)
+        style = (try? container.decode(ModListStyle.self, forKey: .style)) ?? .grid
+        place = (try? container.decode(ModPlace.self, forKey: .place)) ?? .belowDashboard
+    }
+}
+
+/// A list of mods as the root page shows it: one of the user's groups, or the list of the mods that are in none.
+struct ModList: Equatable, Identifiable {
+    /// The group's id; nil for the mods in no group.
+    let id: String?
+    /// Nil for the mods in no group: that list is called "Mods".
+    let name: String?
+    let style: ModListStyle
+    let place: ModPlace
 }
 
 /// What the user changed about how a mod looks. A field left nil follows the manifest, so an update of the mod can
@@ -22,8 +101,26 @@ struct ModLook: Codable, Equatable, Sendable {
     var icon: String?
     /// A colour as `Tint` reads it: a colour name or `#RRGGBB`.
     var tint: String?
+    /// The finish of the mod's tile; nil follows the one chosen for all tiles.
+    var finish: TileFinish?
 
-    var isEmpty: Bool { name == nil && icon == nil && tint == nil }
+    var isEmpty: Bool { self == ModLook() }
+
+    init(name: String? = nil, icon: String? = nil, tint: String? = nil, finish: TileFinish? = nil) {
+        self.name = name
+        self.icon = icon
+        self.tint = tint
+        self.finish = finish
+    }
+
+    /// A finish this version does not know is no choice, and costs nothing else.
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        name = try container.decodeIfPresent(String.self, forKey: .name)
+        icon = try container.decodeIfPresent(String.self, forKey: .icon)
+        tint = try container.decodeIfPresent(String.self, forKey: .tint)
+        finish = try? container.decodeIfPresent(TileFinish.self, forKey: .finish)
+    }
 
     /// The look as it is kept: a name on one line, trimmed and as long as a manifest's name may be; empty text is no
     /// choice at all.
@@ -60,9 +157,10 @@ struct ModLook: Codable, Equatable, Sendable {
     static let maxNameLength = 80
 }
 
-/// The user's arrangement of the installed mods (their order, the ones hidden from the list, the list's style, the size of
-/// each mod's tile) and the looks they gave mods. Saved in `ModPreferences.json` in the data root after every change. One
-/// instance lives for the life of the app, owned by `ModsModel`.
+/// The user's arrangement of the installed mods (their order, the ones hidden from the list, the groups they are in, each
+/// list's style and place, the size and parts of each mod's tile) and the looks they gave mods. Saved in
+/// `ModPreferences.json` in the data root after every change. One instance lives for the life of the app, owned by
+/// `ModsModel`.
 ///
 /// Loading never fails: without a file, or with one that cannot be read or comes from a newer Toolsy, the mods are
 /// listed by name in a grid and the file is left alone until the user changes something.
@@ -76,8 +174,26 @@ final class ModPreferences {
     private(set) var looks: [String: ModLook]
     /// The sizes the user chose for tiles; a mod missing from it has the size its quick controls need.
     private(set) var tileSizes: [String: WidgetSize]
+    /// The parts the user left out of a mod's tile.
+    private(set) var leftOutParts: [String: Set<ModTilePart>]
+    /// Which value a mod's tile shows and how it is drawn.
+    private(set) var readings: [String: ModReading]
+    /// The mods that are in the menu bar.
+    private(set) var menuBar: [String: MenuBarStyle]
+    /// The user's groups in the order they are listed; the mods in no group follow.
+    private(set) var groups: [ModGroup]
+    /// The id of the group a mod is in; a mod missing from it, or in a group that is gone, is in none.
+    private(set) var groupIDs: [String: String]
+    /// The style and place of the list of the mods that are in no group.
     var listStyle: ModListStyle {
         didSet { if listStyle != oldValue { save() } }
+    }
+    var listPlace: ModPlace {
+        didSet { if listPlace != oldValue { save() } }
+    }
+    /// The finish of every tile that has none of its own.
+    var tileFinish: TileFinish {
+        didSet { if tileFinish != oldValue { save() } }
     }
 
     @ObservationIgnored let file: URL
@@ -89,7 +205,14 @@ final class ModPreferences {
         hidden = saved?.hidden ?? []
         looks = saved?.looks ?? [:]
         tileSizes = saved?.tileSizes ?? [:]
+        leftOutParts = saved?.leftOutParts ?? [:]
+        readings = saved?.readings ?? [:]
+        menuBar = saved?.menuBar ?? [:]
+        groups = saved?.groups ?? []
+        groupIDs = saved?.groupIDs ?? [:]
         listStyle = saved?.listStyle ?? .grid
+        listPlace = saved?.listPlace ?? .belowDashboard
+        tileFinish = saved?.tileFinish ?? .quiet
     }
 
     // MARK: Order
@@ -148,6 +271,101 @@ final class ModPreferences {
         change { $0.tileSizes[id] = size }
     }
 
+    func shows(_ part: ModTilePart, of id: String) -> Bool {
+        leftOutParts[id]?.contains(part) != true
+    }
+
+    func setShows(_ shows: Bool, _ part: ModTilePart, of id: String) {
+        change { preferences in
+            var parts = preferences.leftOutParts[id] ?? []
+            if shows { parts.remove(part) } else { parts.insert(part) }
+            preferences.leftOutParts[id] = parts.isEmpty ? nil : parts
+        }
+    }
+
+    func reading(of id: String) -> ModReading {
+        readings[id] ?? ModReading()
+    }
+
+    func setReading(_ reading: ModReading, of id: String) {
+        change { $0.readings[id] = reading == ModReading() ? nil : reading }
+    }
+
+    /// Nil takes the mod out of the menu bar.
+    func setMenuBar(_ style: MenuBarStyle?, of id: String) {
+        change { $0.menuBar[id] = style }
+    }
+
+    // MARK: Lists
+
+    /// The lists of the root page in their order: the user's groups, then the mods in none.
+    var lists: [ModList] {
+        groups.map { ModList(id: $0.id, name: $0.name, style: $0.style, place: $0.place) }
+            + [ModList(id: nil, name: nil, style: listStyle, place: listPlace)]
+    }
+
+    /// The id of the group the mod is in, or nil for the list of the mods in none.
+    func groupID(of id: String) -> String? {
+        groupIDs[id].flatMap { group in groups.contains { $0.id == group } ? group : nil }
+    }
+
+    /// The list the mod is in.
+    func list(of id: String) -> ModList {
+        let group = groupID(of: id)
+        return lists.first { $0.id == group } ?? ModList(id: nil, name: nil, style: listStyle, place: listPlace)
+    }
+
+    /// Puts the mod into a group, or with nil back among those in none. It goes where its place in the order puts it.
+    func setGroup(_ groupID: String?, of id: String) {
+        change { $0.groupIDs[id] = groupID }
+    }
+
+    /// Adds a group under the others and returns its id.
+    @discardableResult
+    func addGroup(named name: String) -> String {
+        let group = ModGroup(name: name)
+        change { $0.groups.append(group) }
+        return group.id
+    }
+
+    /// An empty name is no name: the group keeps the one it has.
+    func renameGroup(_ id: String, to name: String) {
+        guard let name = ModLook(name: name).tidied.name else { return }
+        changeGroup(id) { $0.name = name }
+    }
+
+    /// Takes the group away; its mods are in none then.
+    func removeGroup(_ id: String) {
+        change { preferences in
+            preferences.groups.removeAll { $0.id == id }
+            preferences.groupIDs = preferences.groupIDs.filter { $0.value != id }
+        }
+    }
+
+    /// Moves a group past `offset` others, clamped to the ends.
+    func moveGroup(_ id: String, by offset: Int) {
+        change { preferences in
+            guard let index = preferences.groups.firstIndex(where: { $0.id == id }) else { return }
+            let group = preferences.groups.remove(at: index)
+            preferences.groups.insert(group, at: min(max(index + offset, 0), preferences.groups.count))
+        }
+    }
+
+    func setStyle(_ style: ModListStyle, ofList id: String?) {
+        if let id { changeGroup(id) { $0.style = style } } else { listStyle = style }
+    }
+
+    func setPlace(_ place: ModPlace, ofList id: String?) {
+        if let id { changeGroup(id) { $0.place = place } } else { listPlace = place }
+    }
+
+    private func changeGroup(_ id: String, _ body: (inout ModGroup) -> Void) {
+        change { preferences in
+            guard let index = preferences.groups.firstIndex(where: { $0.id == id }) else { return }
+            body(&preferences.groups[index])
+        }
+    }
+
     // MARK: Looks
 
     func look(of id: String) -> ModLook {
@@ -171,13 +389,17 @@ final class ModPreferences {
             preferences.hidden.remove(modID)
             preferences.looks[modID] = nil
             preferences.tileSizes[modID] = nil
+            preferences.leftOutParts[modID] = nil
+            preferences.readings[modID] = nil
+            preferences.menuBar[modID] = nil
+            preferences.groupIDs[modID] = nil
         }
     }
 
     // MARK: File
 
     /// `ModPreferences.json`. Every field but the version may be missing; a list style this version does not know (the
-    /// `cards` of 1.1.1 too) reads as the grid, and a tile size it does not know as none chosen.
+    /// `cards` of 1.1.1 too) reads as the grid, and a tile size, a part or a group it cannot read as none chosen.
     private struct Saved: Codable, Equatable {
         var version: Int
         var listStyle: ModListStyle
@@ -185,19 +407,32 @@ final class ModPreferences {
         var hidden: Set<String>
         var looks: [String: ModLook]
         var tileSizes: [String: WidgetSize]
+        var leftOutParts: [String: Set<ModTilePart>]
+        var readings: [String: ModReading]
+        var menuBar: [String: MenuBarStyle]
+        var groups: [ModGroup]
+        var groupIDs: [String: String]
+        var listPlace: ModPlace
+        var tileFinish: TileFinish
 
         private enum CodingKeys: String, CodingKey {
-            case version, listStyle, order, hidden, looks, tileSizes
+            case version, listStyle, order, hidden, looks, tileSizes, leftOutParts, readings, menuBar, groups, groupIDs, listPlace, tileFinish
         }
 
-        init(version: Int, listStyle: ModListStyle, order: [String], hidden: Set<String>, looks: [String: ModLook],
-             tileSizes: [String: WidgetSize]) {
-            self.version = version
-            self.listStyle = listStyle
-            self.order = order
-            self.hidden = hidden
-            self.looks = looks
-            self.tileSizes = tileSizes
+        init(_ preferences: ModPreferences) {
+            version = ModPreferences.version
+            listStyle = preferences.listStyle
+            order = preferences.order
+            hidden = preferences.hidden
+            looks = preferences.looks
+            tileSizes = preferences.tileSizes
+            leftOutParts = preferences.leftOutParts
+            readings = preferences.readings
+            menuBar = preferences.menuBar
+            groups = preferences.groups
+            groupIDs = preferences.groupIDs
+            listPlace = preferences.listPlace
+            tileFinish = preferences.tileFinish
         }
 
         init(from decoder: any Decoder) throws {
@@ -213,6 +448,19 @@ final class ModPreferences {
             // Read entry by entry, so that a size written by hand or by a newer Toolsy costs only itself.
             tileSizes = ((try? container.decodeIfPresent([String: Lenient<String>].self, forKey: .tileSizes)) ?? [:])
                 .compactMapValues { $0.value.flatMap(WidgetSize.init(rawValue:)) }
+            leftOutParts = ((try? container.decodeIfPresent([String: Lenient<[String]>].self, forKey: .leftOutParts)) ?? [:])
+                .mapValues { Set(($0.value ?? []).compactMap(ModTilePart.init(rawValue:))) }.filter { !$0.value.isEmpty }
+            readings = ((try? container.decodeIfPresent([String: Lenient<ModReading>].self, forKey: .readings)) ?? [:])
+                .compactMapValues(\.value).filter { $0.value != ModReading() }
+            menuBar = ((try? container.decodeIfPresent([String: Lenient<String>].self, forKey: .menuBar)) ?? [:])
+                .compactMapValues { $0.value.flatMap(MenuBarStyle.init(rawValue:)) }
+            var seenGroups: Set<String> = []
+            groups = ((try? container.decodeIfPresent([Lenient<ModGroup>].self, forKey: .groups)) ?? [])
+                .compactMap(\.value).filter { seenGroups.insert($0.id).inserted }
+            groupIDs = ((try? container.decodeIfPresent([String: Lenient<String>].self, forKey: .groupIDs)) ?? [:])
+                .compactMapValues(\.value)
+            listPlace = (try? container.decode(ModPlace.self, forKey: .listPlace)) ?? .belowDashboard
+            tileFinish = (try? container.decode(TileFinish.self, forKey: .tileFinish)) ?? .quiet
         }
 
         func encode(to encoder: any Encoder) throws {
@@ -223,6 +471,13 @@ final class ModPreferences {
             try container.encode(hidden.sorted(), forKey: .hidden)
             try container.encode(looks, forKey: .looks)
             try container.encode(tileSizes, forKey: .tileSizes)
+            try container.encode(leftOutParts.mapValues { $0.map(\.rawValue).sorted() }, forKey: .leftOutParts)
+            try container.encode(readings, forKey: .readings)
+            try container.encode(menuBar, forKey: .menuBar)
+            try container.encode(groups, forKey: .groups)
+            try container.encode(groupIDs, forKey: .groupIDs)
+            try container.encode(listPlace, forKey: .listPlace)
+            try container.encode(tileFinish, forKey: .tileFinish)
         }
     }
 
@@ -240,12 +495,17 @@ final class ModPreferences {
     }
 
     private var saved: Saved {
-        get { Saved(version: Self.version, listStyle: listStyle, order: order, hidden: hidden, looks: looks, tileSizes: tileSizes) }
+        get { Saved(self) }
         set {
             order = newValue.order
             hidden = newValue.hidden
             looks = newValue.looks
             tileSizes = newValue.tileSizes
+            leftOutParts = newValue.leftOutParts
+            readings = newValue.readings
+            menuBar = newValue.menuBar
+            groups = newValue.groups
+            groupIDs = newValue.groupIDs
         }
     }
 

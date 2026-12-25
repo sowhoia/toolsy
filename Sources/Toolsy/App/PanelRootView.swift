@@ -6,6 +6,7 @@ import SwiftUI
 struct PanelRootView: View {
     @Environment(PanelState.self) private var panel
     @Environment(ModsModel.self) private var mods
+    @Environment(DashboardStore.self) private var dashboard
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -39,6 +40,8 @@ struct PanelRootView: View {
                 .zIndex(1)
             }
         }
+        .environment(\.panelOpenedAt, panel.openedAt)
+        .environment(\.figureStyle, dashboard.layout.figures)
         .padding(Metrics.panelPadding)
         .frame(width: Metrics.panelWidth)
         .animation(Motion.fade, value: panel.isDropTargeted)

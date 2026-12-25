@@ -173,12 +173,95 @@ struct ModPreferencesTests {
         preferences.setHidden(true, "b")
         preferences.setLook(ModLook(tint: "red"), of: "b", originalName: "Beta")
         preferences.setTileSize(.wide, of: "b")
+        preferences.setShows(false, .status, of: "b")
+        preferences.setGroup(preferences.addGroup(named: "Work"), of: "b")
+        preferences.setReading(ModReading(gaugeStyle: .scale), of: "b")
+        preferences.setMenuBar(.value, of: "b")
         preferences.forget(modID: "b")
         #expect(preferences.order == ["a"])
         #expect(!preferences.isHidden("b"))
         #expect(preferences.looks.isEmpty)
         #expect(preferences.tileSize(of: "b") == nil)
+        #expect(preferences.shows(.status, of: "b"))
+        #expect(preferences.groupIDs.isEmpty)
+        #expect(preferences.readings.isEmpty && preferences.menuBar.isEmpty)
+        #expect(preferences.groups.map(\.name) == ["Work"], "the group is the user's, not the mod's")
         #expect(ModPreferences(file: preferences.file).order == ["a"])
+        cleanUp(preferences)
+    }
+
+    @Test func groupsAndTilesAreSavedAndReadBack() {
+        let preferences = ModPreferences(file: temporaryFile())
+        #expect(preferences.lists == [ModList(id: nil, name: nil, style: .grid, place: .belowDashboard)])
+        let work = preferences.addGroup(named: "Work"), home = preferences.addGroup(named: "Home")
+        preferences.setGroup(work, of: "a")
+        preferences.setGroup(home, of: "b")
+        preferences.setStyle(.icons, ofList: work)
+        preferences.setPlace(.aboveDashboard, ofList: work)
+        preferences.setPlace(.aboveDashboard, ofList: nil)
+        preferences.setStyle(.compact, ofList: nil)
+        preferences.renameGroup(home, to: "  House \n")
+        preferences.renameGroup(work, to: " ")
+        preferences.moveGroup(home, by: -1)
+        preferences.moveGroup(home, by: -1)  // the first stays first
+        preferences.tileFinish = .solid
+        preferences.setTileSize(.large, of: "a")
+        preferences.setShows(false, .controls, of: "a")
+        preferences.setLook(ModLook(finish: .outline), of: "a", originalName: "alpha")
+        preferences.setReading(ModReading(widget: "load", chartStyle: .bar), of: "a")
+        preferences.setReading(ModReading(gaugeStyle: .level), of: "b")
+        preferences.setReading(ModReading(), of: "b")
+        preferences.setMenuBar(.value, of: "a")
+        preferences.setMenuBar(.icon, of: "b")
+        preferences.setMenuBar(nil, of: "b")
+
+        let read = ModPreferences(file: preferences.file)
+        #expect(read.lists == [ModList(id: home, name: "House", style: .grid, place: .belowDashboard),
+                               ModList(id: work, name: "Work", style: .icons, place: .aboveDashboard),
+                               ModList(id: nil, name: nil, style: .compact, place: .aboveDashboard)])
+        #expect(read.list(of: "a").id == work && read.list(of: "b").id == home && read.list(of: "c").id == nil)
+        #expect(read.tileFinish == .solid && read.look(of: "a").finish == .outline)
+        #expect(read.tileSize(of: "a") == .large)
+        #expect(!read.shows(.controls, of: "a") && read.shows(.status, of: "a") && read.shows(.controls, of: "b"))
+        #expect(read.readings == ["a": ModReading(widget: "load", chartStyle: .bar)], "no choice is not kept")
+        #expect(read.menuBar == ["a": .value])
+
+        // A group taken away leaves its mods in none.
+        read.removeGroup(work)
+        #expect(read.groupID(of: "a") == nil && read.groupID(of: "b") == home)
+        #expect(ModPreferences(file: preferences.file).groupIDs == ["b": home])
+        cleanUp(preferences)
+    }
+
+    @Test func aFileOfTheLastVersionHasNoGroupsAndQuietTiles() throws {
+        let file = temporaryFile()
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        // What Toolsy 1.2.1 writes.
+        try Data(#"{"version": 1, "listStyle": "compact", "order": ["b"], "hidden": [], "looks": {"b": {"tint": "red"}}, "tileSizes": {"b": "wide"}}"#.utf8)
+            .write(to: file)
+        let preferences = ModPreferences(file: file)
+        #expect(preferences.lists == [ModList(id: nil, name: nil, style: .compact, place: .belowDashboard)])
+        #expect(preferences.tileFinish == .quiet)
+        #expect(preferences.look(of: "b") == ModLook(tint: "red"))
+        #expect(preferences.tileSize(of: "b") == .wide)
+        cleanUp(preferences)
+    }
+
+    @Test func whatANewerVersionAddedCostsOnlyItself() throws {
+        let file = temporaryFile()
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let groups = #"[{"id": "1", "name": "Work", "style": "carousel", "place": "menuBar"}, {"id": "2"}, 7, {"id": "1", "name": "Twice"}]"#
+        try Data(#"{"version": 1, "order": ["b"], "looks": {"b": {"tint": "red", "finish": "velvet"}}, "leftOutParts": {"a": ["status", "clock"], "b": ["clock"], "c": 3}, "groups": \#(groups), "groupIDs": {"a": "1", "b": 2, "c": "gone"}, "listPlace": "left", "tileFinish": "velvet", "readings": {"a": {"widget": "load", "gaugeStyle": "hologram"}, "b": 4}, "menuBar": {"a": "value", "b": "clock", "c": 1}}"#.utf8)
+            .write(to: file)
+        let preferences = ModPreferences(file: file)
+        #expect(preferences.order == ["b"])
+        #expect(preferences.looks == ["b": ModLook(tint: "red")])
+        #expect(preferences.leftOutParts == ["a": [.status]])
+        #expect(preferences.readings == ["a": ModReading(widget: "load")])
+        #expect(preferences.menuBar == ["a": .value])
+        #expect(preferences.groups == [ModGroup(id: "1", name: "Work")])
+        #expect(preferences.groupID(of: "a") == "1" && preferences.groupID(of: "b") == nil && preferences.groupID(of: "c") == nil)
+        #expect(preferences.listPlace == .belowDashboard && preferences.tileFinish == .quiet)
         cleanUp(preferences)
     }
 
@@ -222,6 +305,22 @@ struct ModAppearanceTests {
         let bare = ModAppearance(manifest: try manifest(""))
         #expect(bare.symbol == ModAppearance.defaultSymbol)
         #expect(bare.tint == .accentColor)
+    }
+
+    @Test func theFieldOfColoursGivesBackTheColourItWasGiven() {
+        for hue in stride(from: 0.02, to: 1, by: 0.07) {
+            for depth in [0, 0.2, 0.5, 0.8, 1] {
+                let hex = SpectrumPoint(hue: hue, depth: depth).hex
+                #expect(Tint.resolve(hex) != nil)
+                let channels = stride(from: 1, to: 7, by: 2).map { offset in
+                    Double(Int(hex.dropFirst(offset).prefix(2), radix: 16)!) / 255
+                }
+                let back = SpectrumPoint(red: channels[0], green: channels[1], blue: channels[2])
+                #expect(abs(back.hue - hue) < 0.01 && abs(back.depth - depth) < 0.01, "\(hue) \(depth)")
+            }
+        }
+        #expect(SpectrumPoint(hue: 0, depth: 0.5).hex == "#FF0000")
+        #expect(SpectrumPoint(hue: 1.0 / 3, depth: 0.5).hex == "#00FF00")
     }
 
     @Test func everyOfferedIconExists() {

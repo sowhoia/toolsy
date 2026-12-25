@@ -17,11 +17,14 @@ struct SegmentedPicker<Value: Hashable>: View {
     @Binding private var selection: Value
     private let options: [PickerOption<Value>]
     private let label: String
+    private let showsOnlyIcons: Bool
 
-    init(selection: Binding<Value>, options: [PickerOption<Value>], label: String) {
+    /// With `showsOnlyIcons` the segments show their icons, and VoiceOver and the tooltip the labels.
+    init(selection: Binding<Value>, options: [PickerOption<Value>], label: String, showsOnlyIcons: Bool = false) {
         _selection = selection
         self.options = options
         self.label = label
+        self.showsOnlyIcons = showsOnlyIcons
     }
 
     private static var height: CGFloat { 28 }
@@ -84,6 +87,7 @@ struct SegmentedPicker<Value: Hashable>: View {
             if next != hovered { hovered = next }
         }
         .opacity(isEnabled ? 1 : 0.45)
+        .help(showsOnlyIcons ? hovered.map { options[$0].label } ?? label : "")
         .animation(Motion.resolve(Motion.travel, reduceMotion: reduceMotion), value: selection)
         .animation(Motion.fade, value: hovered)
         .onChange(of: gestureIsActive) { _, active in
@@ -122,7 +126,7 @@ struct SegmentedPicker<Value: Hashable>: View {
             ForEach(options) { option in
                 HStack(spacing: 4) {
                     if let icon = option.icon { SymbolImage(icon) }
-                    Text(option.label).lineLimit(1).minimumScaleFactor(0.85)
+                    if !showsOnlyIcons { Text(option.label).lineLimit(1).minimumScaleFactor(0.85) }
                 }
                 .font(.system(size: 12, weight: option.value == selection ? .semibold : .regular))
                 .foregroundStyle(.primary)

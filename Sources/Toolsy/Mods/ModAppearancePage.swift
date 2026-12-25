@@ -2,8 +2,9 @@ import AppKit
 import SwiftUI
 import ToolsyEngine
 
-/// Where the user gives a mod a name, a colour and an icon of their own. Each choice applies at once wherever Toolsy
-/// shows the mod, and each falls back to the mod's own.
+/// Where the user gives a mod a name, a colour and an icon of their own, and its tile a finish, a size, its parts and a
+/// place. Each choice applies at once wherever Toolsy shows the mod, and each falls back to the mod's own or to what all
+/// tiles have.
 struct ModAppearancePage: View {
     let id: String
     @Environment(ModsModel.self) private var model
@@ -25,35 +26,32 @@ private struct AppearanceEditor: View {
     let mod: Mod
     @Environment(ModsModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var part = Part.look
+
+    private enum Part { case look, tile, place }
 
     var body: some View {
         let look = model.preferences.look(of: mod.id)
         let appearance = model.appearance(of: mod)
-        let own = ModAppearance(manifest: mod.manifest)
-        // The header is the preview: it changes with every choice.
-        PageScaffold(String(localized: "Appearance"), subtitle: appearance.name,
-                     badge: PageBadge(symbol: appearance.symbol, tint: appearance.tint)) {
-            SectionGroup(footer: String(localized: "Leave it empty for the mod’s own name, “\(own.name)”.")) {
-                TextFieldRow(String(localized: "Name"), placeholder: own.name, value: look.name ?? "") { name in
-                    change { $0.name = name }
+        PageScaffold(String(localized: "Appearance"), subtitle: appearance.name) {
+            ModPreview(mod: mod)
+            SegmentedPicker(selection: Binding(
+                get: { part },
+                set: { new in withAnimation(Motion.resolve(Motion.gentle, reduceMotion: reduceMotion)) { part = new } }
+            ), options: [
+                PickerOption(value: .look, label: String(localized: "Look")),
+                PickerOption(value: .tile, label: String(localized: "Tile")),
+                PickerOption(value: .place, label: String(localized: "Place")),
+            ], label: String(localized: "Appearance"))
+            .debugAnchor("look-part")
+            Group {
+                switch part {
+                case .look: LookChoices(mod: mod, look: look, change: change)
+                case .tile: TileChoices(mod: mod, look: look, change: change)
+                case .place: SectionGroup { ModPlacementRows(mod: mod) }
                 }
-                .debugAnchor("look-name")
             }
-            SectionGroup(String(localized: "Colour")) {
-                ColourChoices(selection: look.tint, own: own.tint) { name in change { $0.tint = name } }
-                    .padding(.vertical, 2)
-            }
-            SectionGroup(String(localized: "Icon")) {
-                SymbolChoices(selection: look.icon, own: own.symbol, tint: appearance.tint) { symbol in change { $0.icon = symbol } }
-                    .padding(.vertical, 2)
-            }
-            GlassButton(String(localized: "Use the Mod’s Own Look"), icon: "arrow.uturn.backward", fillsWidth: true) {
-                // A name still being typed is kept when its field loses focus; it does, and then everything goes.
-                NSApp.keyWindow?.makeFirstResponder(nil)
-                DispatchQueue.main.async { change { $0 = ModLook() } }
-            }
-            .disabled(look.isEmpty)
-            .debugAnchor("look-reset")
+            .transition(.opacity)
         }
     }
 
@@ -61,6 +59,320 @@ private struct AppearanceEditor: View {
         var look = model.preferences.look(of: mod.id)
         body(&look)
         withAnimation(Motion.resolve(Motion.snappy, reduceMotion: reduceMotion)) { model.setLook(look, of: mod) }
+    }
+}
+
+/// The mod as its list shows it, as large as it is there and changing with every choice. Only to be looked at.
+private struct ModPreview: View {
+    let mod: Mod
+    @Environment(ModsModel.self) private var model
+    @State private var width: CGFloat = 0
+
+    var body: some View {
+        let geometry = GridGeometry(width: width, tileHeight: Metrics.gridTileHeight)
+        let appearance = model.appearance(of: mod)
+        Group {
+            switch model.tileStyle(of: mod) {
+            case .grid:
+                let span = model.tileSize(of: mod).span
+                let surface = model.surface(of: mod)
+                ModTileFace(mod: mod, span: span)
+                    .onTile(surface)
+                    .groupSurface(surface)
+                    .frame(width: geometry.width(ofSpan: span.columns))
+            case .icons:
+                ModIconFace(mod: mod).frame(width: 78)
+            case .compact:
+                SectionGroup { CompactModRow(mod: mod) }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .environment(\.modTint, appearance.tint)
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(appearance.name)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 8)
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width = $0 }
+        .debugAnchor("look-preview")
+    }
+}
+
+/// The mod's name, colour and icon.
+private struct LookChoices: View {
+    let mod: Mod
+    let look: ModLook
+    let change: ((inout ModLook) -> Void) -> Void
+
+    var body: some View {
+        let own = ModAppearance(manifest: mod.manifest)
+        let tint = ModAppearance(manifest: mod.manifest, look: look).tint
+        SectionGroup(footer: String(localized: "Leave it empty for the mod’s own name, “\(own.name)”.")) {
+            TextFieldRow(String(localized: "Name"), placeholder: own.name, value: look.name ?? "") { name in
+                change { $0.name = name }
+            }
+            .debugAnchor("look-name")
+        }
+        SectionGroup(String(localized: "Colour")) {
+            ColourChoices(selection: look.tint, own: own.tint) { name in change { $0.tint = name } }
+                .padding(.vertical, 2)
+            SpectrumField(colour: tint) { hex in change { $0.tint = hex } }
+                .padding(.vertical, 2)
+        }
+        SectionGroup(String(localized: "Icon")) {
+            SymbolChoices(selection: look.icon, own: own.symbol, tint: tint) { symbol in change { $0.icon = symbol } }
+                .padding(.vertical, 2)
+            SymbolNameRow(selection: look.icon) { symbol in change { $0.icon = symbol } }
+        }
+        GlassButton(String(localized: "Use the Mod’s Own Look"), icon: "arrow.uturn.backward", fillsWidth: true) {
+            // A name still being typed is kept when its field loses focus; it does, and then everything goes.
+            NSApp.keyWindow?.makeFirstResponder(nil)
+            DispatchQueue.main.async { change { $0 = ModLook(finish: $0.finish) } }
+        }
+        .disabled(ModLook(finish: look.finish) == look)
+        .debugAnchor("look-reset")
+    }
+}
+
+/// The finish, the size and the parts of the mod's tile.
+private struct TileChoices: View {
+    let mod: Mod
+    let look: ModLook
+    let change: ((inout ModLook) -> Void) -> Void
+    @Environment(ModsModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        if model.tileStyle(of: mod) == .grid {
+            SectionGroup(String(localized: "Tile Finish")) {
+                FinishPicker(selection: look.finish, standard: model.preferences.tileFinish, tint: model.appearance(of: mod).tint) { finish in
+                    change { $0.finish = finish }
+                }
+                .padding(.vertical, 2)
+            }
+            SectionGroup {
+                ModSizeRow(mod: mod)
+            }
+            SectionGroup(String(localized: "On the Tile"),
+                         footer: mod.manifest.widgets.isEmpty ? nil : String(localized: "The value and chart are shown on tiles of two rows.")) {
+                partSwitch(.status, label: String(localized: "Status"), icon: "text.alignleft")
+                if !mod.manifest.quick.isEmpty {
+                    partSwitch(.controls, label: String(localized: "Quick Controls"), icon: "switch.2")
+                }
+                if !mod.manifest.widgets.isEmpty {
+                    partSwitch(.reading, label: String(localized: "Value and Chart"), icon: "chart.xyaxis.line")
+                    if let reading = model.tileReading(of: mod) {
+                        ReadingChoices(mod: mod, reading: reading)
+                    }
+                }
+            }
+        } else {
+            Tile {
+                EmptyState(String(localized: "This list has no tiles"), symbol: "square.grid.2x2",
+                           message: String(localized: "Choose the grid for the mod’s list in Customise to give it a tile."))
+            }
+        }
+    }
+
+    private func partSwitch(_ part: ModTilePart, label: String, icon: String) -> some View {
+        SwitchRow(label, icon: icon, isOn: Binding(
+            get: { model.preferences.shows(part, of: mod.id) },
+            set: { shows in
+                withAnimation(Motion.resolve(Motion.gentle, reduceMotion: reduceMotion)) { model.preferences.setShows(shows, part, of: mod.id) }
+            }
+        ))
+        .debugAnchor("tile-part:\(part.rawValue)")
+    }
+}
+
+/// Which of the mod's values its tile shows, and how it is drawn.
+private struct ReadingChoices: View {
+    let mod: Mod
+    let reading: ModTileReading
+    @Environment(ModsModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let appearance = model.appearance(of: mod)
+        if mod.manifest.widgets.count > 1 {
+            PickerRow(String(localized: "Value"), selection: Binding(
+                get: { reading.widget.id },
+                set: { id in change { $0.widget = id } }
+            ), options: mod.manifest.widgets.map {
+                PickerOption(value: $0.id, label: ModInterface.widgetTitle($0, of: mod, appearance: appearance))
+            }, presentation: .menu)
+            .debugAnchor("reading-widget")
+        }
+        // A round dial has no place beside the badge.
+        let styles = WidgetInfo.styles(of: reading.widget).filter { $0 != .gauge(.dial) }
+        if styles.count > 1 {
+            StyleRow(styles: styles, selection: reading.style, tint: appearance.tint) { style in
+                change { reading in
+                    switch style {
+                    case .chart(let style): reading.chartStyle = style
+                    case .gauge(let style): reading.gaugeStyle = style
+                    }
+                }
+            }
+            .debugAnchor("reading-style")
+        }
+    }
+
+    private func change(_ body: (inout ModReading) -> Void) {
+        var reading = model.preferences.reading(of: mod.id)
+        body(&reading)
+        withAnimation(Motion.resolve(Motion.gentle, reduceMotion: reduceMotion)) { model.preferences.setReading(reading, of: mod.id) }
+    }
+}
+
+/// Any colour: a field with every hue from side to side, light at the top and deep at the bottom, and a drop to drag over
+/// it; under it the colour as text. The colour is kept when the drop is let go.
+private struct SpectrumField: View {
+    let colour: Color
+    let onSelect: (String) -> Void
+    @Environment(\.self) private var environment
+    /// Where the drop is while it is dragged.
+    @State private var dragged: SpectrumPoint?
+    @State private var size: CGSize = .zero
+
+    var body: some View {
+        let resolved = colour.resolve(in: environment)
+        let hex = SpectrumPoint.hex(red: Double(resolved.red), green: Double(resolved.green), blue: Double(resolved.blue))
+        let point = dragged ?? SpectrumPoint(red: Double(resolved.red), green: Double(resolved.green), blue: Double(resolved.blue))
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        VStack(spacing: 8) {
+            shape
+                .fill(LinearGradient(colors: stride(from: 0.0, through: 1, by: 1 / 12).map { Color(hue: $0, saturation: 1, brightness: 1) },
+                                     startPoint: .leading, endPoint: .trailing))
+                .overlay {
+                    shape.fill(LinearGradient(stops: [
+                        .init(color: .white.opacity(1 - SpectrumPoint.leastSaturation), location: 0),
+                        .init(color: .white.opacity(0), location: 0.5),
+                        .init(color: .black.opacity(0), location: 0.5),
+                        .init(color: .black.opacity(1 - SpectrumPoint.leastBrightness), location: 1),
+                    ], startPoint: .top, endPoint: .bottom))
+                }
+                .frame(height: 84)
+                .onGeometryChange(for: CGSize.self, of: { $0.size }) { size = $0 }
+                .overlay {
+                    Circle()
+                        .fill(dragged?.colour ?? colour)
+                        .strokeBorder(.white, lineWidth: 2.5)
+                        .shadow(color: .black.opacity(0.35), radius: 3, y: 1)
+                        .frame(width: 22, height: 22)
+                        .scaleEffect(dragged == nil ? 1 : 1.25)
+                        .animation(Motion.snappy, value: dragged == nil)
+                        .position(x: 11 + point.hue * max(size.width - 22, 0), y: 11 + point.depth * max(size.height - 22, 0))
+                }
+                .contentShape(shape)
+                .gesture(DragGesture(minimumDistance: 0)
+                    .onChanged { dragged = self.point(at: $0.location) }
+                    .onEnded { value in
+                        onSelect(self.point(at: value.location).hex)
+                        dragged = nil
+                    })
+                .debugAnchor("look-spectrum")
+                .accessibilityElement()
+                .accessibilityLabel(String(localized: "Any Colour"))
+                .accessibilityValue(hex)
+                .accessibilityAdjustableAction { direction in
+                    var next = point
+                    next.hue = min(max(point.hue + (direction == .increment ? 0.05 : -0.05), 0), 1)
+                    onSelect(next.hex)
+                }
+            TextFieldRow(String(localized: "Any Colour"), placeholder: "#RRGGBB", value: dragged?.hex ?? hex) { text in
+                let hex = text.hasPrefix("#") ? text : "#" + text
+                if Tint.resolve(hex) != nil { onSelect(hex.uppercased()) }
+            }
+            .debugAnchor("look-hex")
+        }
+    }
+
+    private func point(at location: CGPoint) -> SpectrumPoint {
+        SpectrumPoint(hue: min(max((location.x - 11) / max(size.width - 22, 1), 0), 1),
+                      depth: min(max((location.y - 11) / max(size.height - 22, 1), 0), 1))
+    }
+}
+
+/// A place in the field of colours, both ways from 0 to 1.
+nonisolated struct SpectrumPoint: Equatable {
+    var hue: Double
+    /// From light at 0 over the pure hue in the middle to deep at 1.
+    var depth: Double
+
+    static let leastSaturation = 0.25
+    static let leastBrightness = 0.3
+
+    init(hue: Double, depth: Double) {
+        self.hue = hue
+        self.depth = depth
+    }
+
+    /// The place closest to a colour; the field has no greys.
+    init(red: Double, green: Double, blue: Double) {
+        let high = max(red, green, blue), low = min(red, green, blue), range = high - low
+        let saturation = high > 0 ? range / high : 0
+        var hue = 0.0
+        if range > 0 {
+            hue = if high == red { (green - blue) / range } else if high == green { 2 + (blue - red) / range } else { 4 + (red - green) / range }
+            hue = (hue / 6).truncatingRemainder(dividingBy: 1)
+            if hue < 0 { hue += 1 }
+        }
+        let lightness = (1 - saturation) / (1 - Self.leastSaturation), darkness = (1 - high) / (1 - Self.leastBrightness)
+        self.init(hue: hue, depth: min(max(0.5 + (darkness - lightness) / 2, 0), 1))
+    }
+
+    private var components: (saturation: Double, brightness: Double) {
+        depth < 0.5 ? (Self.leastSaturation + (1 - Self.leastSaturation) * depth * 2, 1)
+                    : (1, 1 - (1 - Self.leastBrightness) * (depth - 0.5) * 2)
+    }
+
+    var colour: Color {
+        Color(hue: hue, saturation: components.saturation, brightness: components.brightness)
+    }
+
+    /// The colour as a look keeps it.
+    var hex: String {
+        let (saturation, brightness) = components
+        func channel(_ offset: Double) -> Double {
+            let k = (offset + hue * 6).truncatingRemainder(dividingBy: 6)
+            return brightness * (1 - saturation * max(0, min(k, 4 - k, 1)))
+        }
+        return Self.hex(red: channel(5), green: channel(3), blue: channel(1))
+    }
+
+    static func hex(red: Double, green: Double, blue: Double) -> String {
+        "#" + [red, green, blue].map { value in
+            let digits = String(Int((min(max(value, 0), 1) * 255).rounded()), radix: 16, uppercase: true)
+            return digits.count == 1 ? "0" + digits : digits
+        }.joined()
+    }
+}
+
+/// Any SF Symbol by its name, for one that is not among those offered. A name macOS does not know changes nothing and
+/// says so.
+private struct SymbolNameRow: View {
+    let selection: String?
+    let onSelect: (String) -> Void
+    @State private var unknown: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            TextFieldRow(String(localized: "Any SF Symbol"), placeholder: "airplane", value: unknown ?? selection ?? "") { text in
+                let name = text.trimmingCharacters(in: .whitespaces)
+                let exists = SymbolImage.exists(name)
+                unknown = exists || name.isEmpty ? nil : name
+                if exists { onSelect(name) }
+            }
+            .debugAnchor("look-symbol-name")
+            if unknown != nil {
+                Text("macOS has no symbol with this name. The SF Symbols app from Apple lists them all.")
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .onChange(of: selection) { unknown = nil }
     }
 }
 

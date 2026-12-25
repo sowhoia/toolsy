@@ -18,6 +18,15 @@ final class DashboardStore {
     /// The root page shows the editing tools instead of the mods. Not saved: every opening of the
     /// panel starts out of it.
     var isEditing = false
+    /// What the editing tools change. Not saved either.
+    var editedPart = EditedPart.arrangement
+
+    enum EditedPart {
+        /// Where the tiles are.
+        case arrangement
+        /// How they look.
+        case look
+    }
 
     @ObservationIgnored let file: URL
     @ObservationIgnored private let standard: DashboardLayout
@@ -44,9 +53,9 @@ final class DashboardStore {
         change { $0.widgets.removeAll { $0.id == id } }
     }
 
-    /// Takes every widget of a mod off the dashboard, for when the mod is uninstalled.
+    /// Takes every widget of a mod and its tile off the dashboard, for when the mod is uninstalled.
     func removeWidgets(ofMod modID: String) {
-        change { $0.widgets.removeAll { $0.id.modWidget?.modID == modID } }
+        change { $0.widgets.removeAll { $0.id.modWidget?.modID == modID || $0.id.modTile == modID } }
     }
 
     /// Moves a widget so that it ends up at `index` of `layout.widgets` (clamped to the list).
@@ -59,7 +68,8 @@ final class DashboardStore {
     }
 
     /// Moves a widget to `position` among `shown`: the widgets the dashboard displays, in their saved
-    /// order. Saved entries it does not display (a mod that is not installed) keep their places.
+    /// order. Saved entries it does not display (a mod that is not installed) keep their places. A widget that is not on the
+    /// dashboard yet is put there.
     func move(_ id: WidgetID, toPosition position: Int, among shown: [WidgetID]) {
         let others = shown.filter { $0 != id }
         let saved = layout.widgets.map(\.id).filter { $0 != id }
@@ -69,15 +79,25 @@ final class DashboardStore {
         } else {
             index = others.last.flatMap { saved.firstIndex(of: $0) }.map { $0 + 1 } ?? saved.count
         }
-        move(id, to: index)
+        change { layout in
+            let widget = layout.widgets.first { $0.id == id } ?? PlacedWidget(id: id)
+            layout.widgets.removeAll { $0.id == id }
+            layout.widgets.insert(widget, at: min(max(index, 0), layout.widgets.count))
+        }
     }
 
     func setSize(_ size: WidgetSize, of id: WidgetID) {
         update(id) { $0.size = size }
     }
 
-    func setChartStyle(_ style: ChartStyle, of id: WidgetID) {
-        update(id) { $0.chartStyle = style }
+    /// The chart chosen before stays beside a gauge, for a Toolsy that knows no gauges.
+    func setStyle(_ style: WidgetStyle, of id: WidgetID) {
+        update(id) { widget in
+            switch style {
+            case .chart(let style): (widget.chartStyle, widget.gaugeStyle) = (style, nil)
+            case .gauge(let style): widget.gaugeStyle = style
+            }
+        }
     }
 
     func setRateUnit(_ unit: RateUnit, of id: WidgetID) {
@@ -86,6 +106,18 @@ final class DashboardStore {
 
     func setShowsDeviceLine(_ shows: Bool) {
         change { $0.showsDeviceLine = shows }
+    }
+
+    func setFigures(_ style: FigureStyle) {
+        change { $0.figures = style }
+    }
+
+    /// Every gauge follows, those that had a style of their own too: a choice for all that left some out would look broken.
+    func setGauges(_ style: GaugeStyle) {
+        change { layout in
+            layout.gauges = style
+            for index in layout.widgets.indices { layout.widgets[index].gaugeStyle = nil }
+        }
     }
 
     /// Back to the standard layout. Saved even when nothing changed on screen, so it also replaces a
@@ -112,11 +144,31 @@ final class DashboardStore {
 
     // MARK: File
 
-    /// `Dashboard.json`: the layout's fields next to the version of the format.
+    /// `Dashboard.json`: the layout's fields next to the version of the format. `figures` and `gauges` came later and may
+    /// be missing; a style this version does not know reads as the standard one.
     private struct SavedLayout: Codable {
         var version: Int
         var showsDeviceLine: Bool
         var widgets: [PlacedWidget]
+        var figures: FigureStyle?
+        var gauges: GaugeStyle?
+
+        init(_ layout: DashboardLayout) {
+            version = DashboardStore.version
+            showsDeviceLine = layout.showsDeviceLine
+            widgets = layout.widgets
+            figures = layout.figures
+            gauges = layout.gauges
+        }
+
+        init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            version = try container.decode(Int.self, forKey: .version)
+            showsDeviceLine = try container.decode(Bool.self, forKey: .showsDeviceLine)
+            widgets = try container.decode([PlacedWidget].self, forKey: .widgets)
+            figures = try? container.decodeIfPresent(FigureStyle.self, forKey: .figures)
+            gauges = try? container.decodeIfPresent(GaugeStyle.self, forKey: .gauges)
+        }
     }
 
     private struct SavedVersion: Decodable {
@@ -124,7 +176,7 @@ final class DashboardStore {
     }
 
     private func save() {
-        let saved = SavedLayout(version: Self.version, showsDeviceLine: layout.showsDeviceLine, widgets: layout.widgets)
+        let saved = SavedLayout(layout)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         do {
@@ -159,7 +211,8 @@ final class DashboardStore {
             let saved = try decoder.decode(SavedLayout.self, from: data)
             var seen: Set<WidgetID> = []
             return DashboardLayout(showsDeviceLine: saved.showsDeviceLine,
-                                   widgets: saved.widgets.filter { seen.insert($0.id).inserted })
+                                   widgets: saved.widgets.filter { seen.insert($0.id).inserted },
+                                   figures: saved.figures ?? .wide, gauges: saved.gauges ?? .edge)
         } catch {
             logger.error("Dashboard layout \(file.path(percentEncoded: false), privacy: .public) is damaged: \(error.localizedDescription, privacy: .public)")
             return nil

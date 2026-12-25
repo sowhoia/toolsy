@@ -53,7 +53,7 @@ extension DebugScript.Runner {
     /// Arranges and dresses the mods through the preferences, as Customise and Appearance do, and prints the list.
     func modList(_ rest: String) async throws {
         let preferences = mods.preferences
-        let usage = ScriptError("modlist print|style grid|compact|hide <mod>|show <mod>|move <mod> <position>|size <mod> <size>|look <mod> <json>|reset")
+        let usage = ScriptError("modlist print|style <style>|hide <mod>|show <mod>|move <mod> <position>|size <mod> <size>|look <mod> <json>|finish <finish>|part <mod> <part>|menubar <mod> icon|value|off|place <place>|group add <name>|group in <mod> [<n>]|group style <n> <style>|group place <n> <place>")
         let parts = rest.split(separator: " ", maxSplits: 2).map(String.init)
         guard let command = parts.first else { throw usage }
         let mod = parts.count > 1 ? mods.mod(id: parts[1]) : nil
@@ -76,16 +76,53 @@ extension DebugScript.Runner {
             guard let mod, parts.count == 3 else { throw usage }
             let look = parts[2] == "reset" ? ModLook() : try JSONDecoder().decode(ModLook.self, from: Data(parts[2].utf8))
             change = { preferences.setLook(look, of: mod.id, originalName: mod.manifest.name) }
+        case "finish":
+            guard let finish = parts.count > 1 ? TileFinish(rawValue: parts[1]) : nil else { throw usage }
+            change = { preferences.tileFinish = finish }
+        case "part":
+            guard let mod, parts.count == 3, let part = ModTilePart(rawValue: parts[2]) else { throw usage }
+            change = { preferences.setShows(!preferences.shows(part, of: mod.id), part, of: mod.id) }
+        case "menubar":
+            guard let mod, parts.count == 3 else { throw usage }
+            change = { self.mods.setMenuBar(MenuBarStyle(rawValue: parts[2]), of: mod) }
+        case "place":
+            guard let place = parts.count > 1 ? ModPlace(rawValue: parts[1]) : nil else { throw usage }
+            change = { preferences.listPlace = place }
+        case "group":
+            guard parts.count == 3 else { throw usage }
+            let words = parts[2].split(separator: " ").map(String.init)
+            // Groups are named by their number, from 0.
+            func group(_ word: String?) throws -> String {
+                guard let number = word.flatMap({ Int($0) }), preferences.groups.indices.contains(number) else { throw usage }
+                return preferences.groups[number].id
+            }
+            switch parts[1] {
+            case "add": change = { preferences.addGroup(named: parts[2]) }
+            case "in":
+                guard let mod = mods.mod(id: words[0]) else { throw usage }
+                let id = words.count > 1 ? try group(words[1]) : nil
+                change = { preferences.setGroup(id, of: mod.id) }
+            case "style":
+                let id = try group(words.first)
+                guard let style = ModListStyle(rawValue: words.last ?? "") else { throw usage }
+                change = { preferences.setStyle(style, ofList: id) }
+            case "place":
+                let id = try group(words.first)
+                guard let place = ModPlace(rawValue: words.last ?? "") else { throw usage }
+                change = { preferences.setPlace(place, ofList: id) }
+            default: throw usage
+            }
         default: throw usage
         }
         withAnimation(Motion.gentle, change)
         let listed = mods.arrangedMods.map { mod in
             let look = preferences.look(of: mod.id)
             return [mod.id, preferences.isHidden(mod.id) ? "hidden" : nil, "size=\(mods.tileSize(of: mod).rawValue)",
-                    look.name.map { "name=\($0)" }, look.icon.map { "icon=\($0)" }, look.tint.map { "tint=\($0)" }]
+                    look.name.map { "name=\($0)" }, look.icon.map { "icon=\($0)" }, look.tint.map { "tint=\($0)" },
+                    look.finish.map { "finish=\($0.rawValue)" }, preferences.list(of: mod.id).name.map { "group=\($0)" }]
                 .compactMap(\.self).joined(separator: ":")
         }
-        say("MODLIST style=\(preferences.listStyle.rawValue) \(listed.joined(separator: " "))")
+        say("MODLIST style=\(preferences.listStyle.rawValue) finish=\(preferences.tileFinish.rawValue) \(listed.joined(separator: " "))")
         try await Task.sleep(for: .seconds(0.6))
     }
 }

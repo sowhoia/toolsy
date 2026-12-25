@@ -23,13 +23,15 @@ import ToolsyShared
 ///     helper reclaim-fails|reclaim-partly (the next memory optimisation fails, or does one step only)
 ///     sh <shell command>             processes (whether apps are being sampled, and how many groups)
 ///     dropstatus on|off              droppanel on|off     capturedir <folder>
-///     capture <name> [anchor]        print <text>         quit
-///     dashboard edit|done|reset|print|add <widget>|remove <widget>|move <widget> <index>
-///               size <widget> small|medium|wide|style <widget> line|area|bar|unit <widget> bytes|bits
-///               deviceline on|off
-///     modlist print|style grid|compact|hide <mod>|show <mod>|move <mod> <position>|size <mod> small|medium|wide
-///             look <mod> <json>|look <mod> reset
-///     arrange                        (Arrange Mods… of a mod's context menu: Customise, scrolled to the mods)
+///     capture <name> [anchor]        burst <name> [<n>]   print <text>         quit
+///     dashboard edit|look|done|reset|print|add <widget>|remove <widget>|move <widget> <index>
+///               size <widget> small|medium|wide|tall|large|style <widget> line|area|bar|edge|scale|level|dial|unit <widget> bytes|bits
+///               deviceline on|off|figures wide|plain|rounded|mono|serif|gauges edge|scale|level|dial
+///     modlist print|style grid|compact|icons|hide <mod>|show <mod>|move <mod> <position>|size <mod> <size>
+///             look <mod> <json>|look <mod> reset|finish quiet|tinted|solid|outline
+///             part <mod> status|controls|reading (shows or leaves out)|place aboveDashboard|belowDashboard
+///             menubar <mod> icon|value|off
+///             group add <name>|group in <mod> [<n>]|group style <n> <style>|group place <n> <place>
 ///     statusmenu print|capture <name> (the menu bar icon's menu: its items and submenus, or a picture of it popped up on
 ///                                     the panel)
 ///     quick <mod> <index> [option]   (uses the mod's quick control at index as its item in that menu does; option picks)
@@ -256,6 +258,8 @@ extension DebugScript {
             case "capture":
                 // `capture <name> [anchor]`: the whole panel, or only the anchor and a margin around it.
                 try await capture(arguments.first ?? rest, anchor: arguments.count > 1 ? arguments[1] : nil)
+            case "burst":
+                try await burst(arguments.first ?? "burst", count: arguments.count > 1 ? Int(arguments[1]) ?? 6 : 6)
             case "capturestatus":
                 try await captureStatusItem(rest)
             case "anchors":
@@ -277,9 +281,6 @@ extension DebugScript {
                 }
                 mods.useQuickControl(at: index, option: arguments.count > 2 ? Int(arguments[2]) : nil, of: mod)
                 try await Task.sleep(for: .milliseconds(400))
-            case "arrange":
-                ModsArrangement.show(dashboard: app.dashboard, panel: panel, reduceMotion: false)
-                try await Task.sleep(for: .seconds(0.8))
             case "event":
                 guard let event = ModSystemEvent(rawValue: rest) else { throw ScriptError("event launch|wake|network|power") }
                 if event == .wake {

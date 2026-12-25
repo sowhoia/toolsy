@@ -253,7 +253,6 @@
 "Move Later" = "Переместить позже";
 "Remove “%@”" = "Удалить «%@»";
 "No widgets" = "Нет виджетов";
-"Add widgets from the list below." = "Добавьте виджеты из списка ниже.";
 "Built-in" = "Встроенный";
 "Storage" = "Накопитель";
 "GPU" = "ГП";
@@ -281,7 +280,6 @@
 "Every widget is on the dashboard." = "Все виджеты уже добавлены.";
 "Add “%@”" = "Добавить «%@»";
 "Device Info" = "Сведения о Mac";
-"Reset to Default…" = "Сбросить…";
 "Reset the dashboard?" = "Сбросить виджеты?";
 "Its widgets, their order, sizes and options go back to how they were at first." = "Виджеты, их порядок, размеры и параметры вернутся к исходным.";
 "Reset" = "Сбросить";
@@ -417,7 +415,6 @@
 /* Mods: their appearance */
 "Appearance" = "Оформление";
 "Appearance…" = "Оформление…";
-"Name, colour and icon" = "Название, цвет и значок";
 "Your own" = "Своё";
 "Name" = "Название";
 "Colour" = "Цвет";
@@ -450,18 +447,67 @@
 "Show “%@” in the List" = "Показывать «%@» в списке";
 "Hide “%@” from the List" = "Скрыть «%@» из списка";
 "Show in the List of Mods" = "Показывать в списке модов";
-"Arrange Mods…" = "Упорядочить моды…";
 "List Style" = "Вид списка";
 "Grid" = "Сетка";
 "List" = "Список";
 "Hidden" = "Скрыт";
-"Drag a mod to move it. A hidden mod keeps working, and its widgets stay on the dashboard." = "Перетащите мод, чтобы переместить его. Скрытый мод продолжает работать, а его виджеты остаются на месте.";
-"Drag a tile to move it, and click it for its size. A hidden mod keeps working, and its widgets stay on the dashboard." = "Перетащите плитку, чтобы переместить её, или нажмите на неё, чтобы выбрать размер. Скрытый мод продолжает работать, а его виджеты остаются на месте.";
 "Tile Size" = "Размер плитки";
 "Move Up" = "Переместить выше";
 "Move Down" = "Переместить ниже";
-"Reorderable rows" = "Перетаскиваемые строки";
-"Drag a row into another place." = "Перетащите строку на другое место.";
-"Morning" = "Утро";
-"Focus" = "Фокус";
-"Travel" = "Поездка";
+
+/* Tiles: their sizes and finishes */
+"Tall" = "Высокий";
+"Large" = "Большой";
+"Tile Finish" = "Отделка плиток";
+"Quiet" = "Спокойная";
+"Solid" = "Сплошная";
+"Outline" = "Контур";
+"As All" = "Как у всех";
+"of %@" = "из %@";
+
+/* Tiles: how a widget is drawn */
+"Style" = "Стиль";
+"Edge" = "По краю";
+"Scale" = "Шкала";
+"Dial" = "Циферблат";
+"Value" = "Значение";
+
+/* Customise: where the tiles are and how they look */
+"Arrangement" = "Расположение";
+"Figures" = "Цифры";
+"Extended" = "Широкие";
+"Plain" = "Обычные";
+"Rounded" = "Круглые";
+"Mono" = "Моно";
+"Serif" = "Антиква";
+"Mod Tiles" = "Плитки модов";
+"Drag a mod here, or add widgets from the list below." = "Перетащите сюда мод или добавьте виджеты из списка ниже.";
+"Drag mods here." = "Перетащите сюда моды.";
+"Reset the Dashboard…" = "Сбросить виджеты…";
+"Among the Widgets" = "Среди виджетов";
+"In the Menu Bar" = "В строке меню";
+"No" = "Нет";
+"Icon and Value" = "Значок и значение";
+
+/* Customise: the lists of mods */
+"Icons" = "Значки";
+"Place" = "Место";
+"Above the widgets" = "Над виджетами";
+"Below the widgets" = "Под виджетами";
+"New Group" = "Новая группа";
+"Group Name" = "Название группы";
+"Delete Group" = "Удалить группу";
+
+/* Mods: the parts of the Appearance page */
+"Name, colour, icon and tile" = "Название, цвет, значок и плитка";
+"Look" = "Вид";
+"Tile" = "Плитка";
+"Any Colour" = "Любой цвет";
+"Any SF Symbol" = "Любой символ SF";
+"macOS has no symbol with this name. The SF Symbols app from Apple lists them all." = "В macOS нет символа с таким именем. Все имена есть в программе SF Symbols от Apple.";
+"On the Tile" = "На плитке";
+"Quick Controls" = "Быстрые элементы";
+"Value and Chart" = "Значение и график";
+"The value and chart are shown on tiles of two rows." = "Значение и график видны на плитках в два ряда.";
+"This list has no tiles" = "В этом списке нет плиток";
+"Choose the grid for the mod’s list in Customise to give it a tile." = "Чтобы у мода была плитка, выберите для его списка сетку в разделе «Настроить».";

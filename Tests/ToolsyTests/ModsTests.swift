@@ -870,13 +870,22 @@ struct ModPreferencesOfInstalledModsTests {
         // A small tile shows a first button with an icon in its corner; a medium one a row of two, a wide one of four.
         let shown = model.shownQuickControls(of: quick)
         #expect(shown.map(\.index) == [0, 1, 2], "the last one waits for its when")
-        #expect(ModTileControls(columns: 1, shown: shown).corner?.index == 0)
-        #expect(ModTileControls(columns: 1, shown: shown).row.isEmpty)
-        #expect(ModTileControls(columns: 2, shown: shown).corner == nil)
-        #expect(ModTileControls(columns: 2, shown: shown).row.map(\.index) == [0, 1])
-        #expect(ModTileControls(columns: 3, shown: shown).row.map(\.index) == [0, 1, 2])
+        #expect(ModTileControls(span: TileSpan(columns: 1), shown: shown).corner?.index == 0)
+        #expect(ModTileControls(span: TileSpan(columns: 1), shown: shown).row.isEmpty)
+        #expect(ModTileControls(span: TileSpan(columns: 2), shown: shown).corner == nil)
+        #expect(ModTileControls(span: TileSpan(columns: 2), shown: shown).row.map(\.index) == [0, 1])
+        #expect(ModTileControls(span: TileSpan(columns: 3), shown: shown).row.map(\.index) == [0, 1, 2])
         // A toggle or a picker first leaves all of them to the menu.
-        #expect(ModTileControls(columns: 1, shown: Array(shown.dropFirst())).corner == nil)
+        #expect(ModTileControls(span: TileSpan(columns: 1), shown: Array(shown.dropFirst())).corner == nil)
+
+        // A tall tile, a column wide, has them one under another, and one of them when it shows a value too.
+        let tall = ModTileControls(span: WidgetSize.tall.span, shown: shown)
+        #expect(tall.isStacked && tall.row.map(\.index) == [0, 1] && tall.corner == nil)
+        #expect(ModTileControls(span: WidgetSize.tall.span, shown: shown, hasReading: true).row.map(\.index) == [0])
+        // Without its quick controls a tile needs no room for them.
+        model.preferences.setShows(false, .controls, of: "q")
+        #expect(model.tileSize(of: quick) == .small)
+        model.preferences.setShows(true, .controls, of: "q")
 
         // Removed, the mod takes its size along.
         model.remove(plain)
@@ -884,6 +893,129 @@ struct ModPreferencesOfInstalledModsTests {
         fixture.panel.dismissDialog(confirmed: true)
         try await fixture.waitUntil("the removal") { model.mod(id: "p") == nil }
         #expect(model.preferences.tileSize(of: "p") == nil)
+        await fixture.cleanUp()
+    }
+
+    @Test func aTileIsFinishedAsTheUserChoseForAllOrForTheMod() async throws {
+        let fixture = try Fixture()
+        let mod = try await fixture.installConfirmed(try fixture.modFolder("p", plainManifest("p")), id: "p")
+        let model = fixture.model
+        #expect(model.surface(of: mod) == TileSurface(), "quiet, with no colour while nothing is on")
+        model.preferences.tileFinish = .tinted
+        #expect(model.surface(of: mod) == TileSurface(finish: .tinted, tint: .accentColor))
+        model.setLook(ModLook(tint: "teal", finish: .solid), of: mod)
+        // A mod without a switch is never off, so its tile has its colour.
+        #expect(!mod.hasSwitch)
+        #expect(model.surface(of: mod) == TileSurface(finish: .solid, tint: .teal, isLit: true))
+        #expect(model.surface(of: mod).isFilled)
+        await fixture.cleanUp()
+    }
+
+    @Test func theMenuListsModsAsThePanelDoes() async throws {
+        let fixture = try Fixture()
+        for id in ["a", "b", "c"] {
+            let manifest = #"{"schema": 1, "id": "\#(id)", "name": "\#(id)", "version": "1", "commands": {"go": {"shell": "true"}}, "#
+                + #""quick": [{"type": "button", "label": "Go", "command": "go"}]}"#
+            _ = try await fixture.installConfirmed(try fixture.modFolder(id, manifest), id: id)
+        }
+        let model = fixture.model, preferences = model.preferences
+        #expect(model.menuEntries.map(\.id) == ["a", "b", "c"])
+        let group = preferences.addGroup(named: "Work")
+        preferences.setGroup(group, of: "c")
+        #expect(model.mods(in: preferences.lists[0]).map(\.id) == ["c"])
+        #expect(model.mods(in: preferences.lists[1]).map(\.id) == ["a", "b"])
+        #expect(model.menuEntries.map(\.id) == ["c", "a", "b"], "groups come before the mods in none")
+        preferences.listPlace = .aboveDashboard
+        #expect(model.menuEntries.map(\.id) == ["a", "b", "c"], "what is above the widgets comes first")
+        await fixture.cleanUp()
+    }
+
+    @Test func aTileCanBeAmongTheWidgetsOrInAnyList() async throws {
+        let fixture = try Fixture()
+        for id in ["a", "b", "c"] { try await fixture.installConfirmed(try fixture.modFolder(id, plainManifest(id)), id: id) }
+        let model = fixture.model, preferences = model.preferences, a = try #require(model.mod(id: "a"))
+        let work = preferences.addGroup(named: "Work"), main = { preferences.lists.first { $0.id == nil }! }
+        #expect(model.homes.map(\.value) == [.dashboard, .list(nil), .list(work)])
+        #expect(model.home(of: a) == .list(nil))
+
+        // Among the widgets it is in no list, and has its options there.
+        model.move(a, to: .dashboard)
+        #expect(fixture.dashboard.contains(.tile(ofMod: "a")))
+        #expect(model.mods(in: main()).map(\.id) == ["b", "c"])
+        let shown = WidgetInfo.resolve(.tile(ofMod: "a"), metrics: [], mods: model)
+        #expect(shown?.name == "Mod a" && shown?.defaultSize == .small)
+        model.setTileSize(.large, of: a)
+        #expect(WidgetInfo.resolve(.tile(ofMod: "a"), metrics: [], mods: model)?.defaultSize == .large)
+
+        // Dropped into a list it goes where it was dropped, and off the dashboard.
+        model.place(a, inList: nil, at: 1, among: ["b", "c"])
+        #expect(!fixture.dashboard.contains(.tile(ofMod: "a")))
+        #expect(model.mods(in: main()).map(\.id) == ["b", "a", "c"])
+        model.place(a, inList: work, at: 0, among: [])
+        #expect(model.mods(in: preferences.lists[0]).map(\.id) == ["a"])
+        #expect(model.home(of: a) == .list(work))
+
+        // Uninstalled, it leaves the dashboard too.
+        model.move(a, to: .dashboard)
+        model.remove(a)
+        _ = try await fixture.waitForDialog()
+        fixture.panel.dismissDialog(confirmed: true)
+        try await fixture.waitUntil("the removal") { model.mod(id: "a") == nil }
+        #expect(!fixture.dashboard.contains(.tile(ofMod: "a")))
+        await fixture.cleanUp()
+    }
+
+    @Test func theMenuBarShowsTheModsTheUserPutThere() async throws {
+        let fixture = try Fixture()
+        let manifest = #"{"schema": 1, "id": "v", "name": "VPN", "version": "1", "icon": "network", "settings": {"place": "DE"}, "#
+            + #""commands": {"on": {"shell": "true"}, "off": {"shell": "true"}}, "lifecycle": {"enable": "on", "disable": "off"}, "#
+            + #""widgets": [{"id": "place", "value": "{{place}} · 42 ms"}, {"id": "long", "value": "a value too long for the menu bar"}]}"#
+        let mod = try await fixture.installConfirmed(try fixture.modFolder("v", manifest), id: "v")
+        let model = fixture.model
+        #expect(model.menuBarReadings.isEmpty && model.store.watchedMods.isEmpty)
+        model.setMenuBar(.value, of: mod)
+        #expect(model.store.watchedMods == ["v"], "its value has to stay fresh with the panel closed")
+        #expect(model.menuBarReadings == [MenuBarReading(name: "VPN", symbol: "network", value: nil, isOn: false)], "off, it has no value")
+        model.setEnabled(mod, true)
+        try await fixture.waitUntil("the switch") { mod.isEnabled }
+        #expect(model.menuBarReadings.map(\.value) == ["DE · 42 ms"])
+        model.preferences.setReading(ModReading(widget: "long"), of: "v")
+        #expect(model.menuBarReadings.map(\.value) == ["a value too l…"], "the value its tile shows, as far as there is room")
+        model.setMenuBar(.icon, of: mod)
+        #expect(model.menuBarReadings.map(\.value) == [nil] && model.store.watchedMods.isEmpty)
+        model.setMenuBar(nil, of: mod)
+        #expect(model.menuBarReadings.isEmpty)
+        #expect(MenuBarReading.brief(" — ") == nil && MenuBarReading.brief(" 5 min ") == "5 min")
+        await fixture.cleanUp()
+    }
+
+    @Test func aTileSaysNothingTwice() {
+        #expect(ModTileFace.status("36 min left", beyond: "36 min left") == nil)
+        #expect(ModTileFace.status("Wi-Fi · 192.168.1.20", beyond: "192.168.1.20") == "Wi-Fi")
+        #expect(ModTileFace.status("DE · 42 ms · Connected", beyond: "DE · 42 ms") == "Connected")
+        #expect(ModTileFace.status("Connected, 42 ms", beyond: "42") == "Connected, 42 ms", "a part of a value is no repetition")
+        #expect(ModTileFace.status("Ready", beyond: nil) == "Ready")
+        #expect(ModTileFace.status("Ready", beyond: "") == "Ready")
+    }
+
+    @Test func aTileDrawsTheValueTheUserChose() async throws {
+        let fixture = try Fixture()
+        let manifest = #"{"schema": 1, "id": "g", "name": "Gauges", "version": "1", "settings": {"share": 40}, "#
+            + #""widgets": [{"id": "text", "value": "Fine"}, {"id": "level", "value": "{{share}}%", "gauge": {"bind": "share"}}, "#
+            + #"{"id": "wave", "value": "{{share}}", "chart": {"series": [{"bind": "share"}], "style": "line"}}]}"#
+        let mod = try await fixture.installConfirmed(try fixture.modFolder("g", manifest), id: "g")
+        let model = fixture.model
+        #expect(model.tileReading(of: mod)?.widget.id == "text" && model.tileReading(of: mod)?.style == nil)
+        model.preferences.setReading(ModReading(widget: "level"), of: "g")
+        #expect(model.tileReading(of: mod)?.style == .gauge(.edge))
+        fixture.dashboard.setGauges(.scale)
+        #expect(model.tileReading(of: mod)?.style == .gauge(.scale), "as all gauges are drawn")
+        model.preferences.setReading(ModReading(widget: "level", gaugeStyle: .level), of: "g")
+        #expect(model.tileReading(of: mod)?.style == .gauge(.level))
+        model.preferences.setReading(ModReading(widget: "wave", gaugeStyle: .level), of: "g")
+        #expect(model.tileReading(of: mod)?.style == .chart(.line), "a chart is drawn as the mod has it until a chart style is chosen")
+        model.preferences.setShows(false, .reading, of: "g")
+        #expect(model.tileReading(of: mod) == nil)
         await fixture.cleanUp()
     }
 

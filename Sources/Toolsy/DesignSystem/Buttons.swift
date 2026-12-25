@@ -72,6 +72,34 @@ struct GlassButton: View {
     }
 }
 
+/// A `GlassButton` in a place too narrow for its title: its symbol alone, round or as wide as it is offered.
+struct SymbolButton: View {
+    let symbol: String
+    let label: String
+    var kind = ButtonKind.normal
+    var tint = Color.accentColor
+    var isBusy = false
+    var fillsWidth = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(role: kind == .destructive ? .destructive : nil, action: action) {
+            SymbolImage(symbol)
+                .font(.system(size: 13, weight: .medium))
+                .opacity(isBusy ? 0 : 1)
+                .overlay { if isBusy { ProgressView().controlSize(.small) } }
+                .frame(width: fillsWidth ? nil : Metrics.controlHeight, height: Metrics.controlHeight)
+                .frame(maxWidth: fillsWidth ? .infinity : nil)
+        }
+        .buttonStyle(LiquidGlassButtonStyle(shape: Capsule(), tint: kind == .prominent ? tint : nil,
+                                            foreground: kind == .destructive ? .red : nil, pressedScale: fillsWidth ? 1.04 : 1.1))
+        .disabled(isBusy)
+        .help(label)
+        .accessibilityLabel(label)
+        .accessibilityValue(isBusy ? String(localized: "In progress") : "")
+    }
+}
+
 /// A round button of Liquid Glass with a symbol, for headers and toolbars.
 struct IconButton: View {
     private let symbol: String
@@ -91,6 +119,77 @@ struct IconButton: View {
                 .frame(width: Metrics.iconButtonSize, height: Metrics.iconButtonSize)
         }
         .buttonStyle(LiquidGlassButtonStyle(shape: Circle(), pressedScale: 1.1))
+        .help(label)
+        .accessibilityLabel(label)
+    }
+}
+
+/// A small round button on the corner of a tile that is being arranged, half over its edge, where it covers nothing of
+/// the tile. `hoverTint` is its colour under the pointer.
+struct CornerBadge: View {
+    let symbol: String
+    let label: String
+    var hoverTint = Color.accentColor
+    let action: () -> Void
+    @State private var isHovered = false
+    @Environment(\.colorScheme) private var colorScheme
+
+    private static let size: CGFloat = 20
+
+    var body: some View {
+        let dark = colorScheme == .dark
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 9.5, weight: .bold))
+                .foregroundStyle(isHovered ? .white : .primary.opacity(0.8))
+                .contentTransition(.symbolEffect(.replace))
+                .frame(width: Self.size, height: Self.size)
+                .background {
+                    // Opaque: what the tile draws along its edge runs under it.
+                    Circle().fill(isHovered ? hoverTint : Color(white: dark ? 0.32 : 1))
+                        .shadow(color: .black.opacity(dark ? 0.35 : 0.16), radius: 3, y: 1)
+                    GlassRim(shape: Circle(), intensity: 0.9, lineWidth: 0.75)
+                }
+                .scaleEffect(isHovered ? 1.12 : 1)
+                .padding(5)
+                .contentShape(.circle)
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .animation(Motion.snappy, value: isHovered)
+        .help(label)
+        .accessibilityLabel(label)
+        .offset(x: 10, y: -10)
+    }
+}
+
+/// A round button like `IconButton` that opens a menu.
+struct IconMenu<Items: View>: View {
+    private let symbol: String
+    private let label: String
+    private let items: Items
+    @State private var isHovered = false
+
+    init(_ symbol: String, label: String, @ViewBuilder items: () -> Items) {
+        self.symbol = symbol
+        self.label = label
+        self.items = items()
+    }
+
+    var body: some View {
+        Menu { items } label: {
+            SymbolImage(symbol)
+                .font(.system(size: 13, weight: .semibold))
+                .frame(width: Metrics.iconButtonSize, height: Metrics.iconButtonSize)
+                .background { GlassChip(shape: Circle(), isHovered: isHovered) }
+                .contentShape(.circle)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .onHover { isHovered = $0 }
+        .animation(Motion.fade, value: isHovered)
         .help(label)
         .accessibilityLabel(label)
     }
@@ -179,7 +278,8 @@ struct SymbolImage: View {
 
     private static var known: [String: Bool] = [:]
 
-    private static func exists(_ name: String) -> Bool {
+    /// Whether macOS has a symbol of this name.
+    static func exists(_ name: String) -> Bool {
         if let cached = known[name] { return cached }
         let exists = NSImage(systemSymbolName: name, accessibilityDescription: nil) != nil
         known[name] = exists

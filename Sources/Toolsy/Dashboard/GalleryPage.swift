@@ -18,11 +18,6 @@ struct GalleryPage: View {
     @State private var samples = GalleryPage.seed(60, base: 40)
     @State private var secondSamples = GalleryPage.seed(60, base: 20)
     @State private var bars = GalleryPage.seed(24, base: 50)
-    @State private var arranged = [
-        GalleryRow(name: String(localized: "Morning"), symbol: "sun.max.fill", tint: .orange),
-        GalleryRow(name: String(localized: "Focus"), symbol: "moon.fill", tint: .indigo),
-        GalleryRow(name: String(localized: "Travel"), symbol: "airplane", tint: .teal),
-    ]
 
     private let modes = [
         PickerOption(value: "auto", label: String(localized: "Auto"), icon: "wand.and.stars"),
@@ -45,7 +40,6 @@ struct GalleryPage: View {
             buttonsSection
             displaysSection
             listSection
-            reorderSection
             gaugesSection
             chartsSection
             tilesSection
@@ -167,25 +161,6 @@ struct GalleryPage: View {
         }
     }
 
-    private var reorderSection: some View {
-        SectionGroup(String(localized: "Reorderable rows"), footer: String(localized: "Drag a row into another place.")) {
-            ReorderableRows(arranged, rowHeight: 40) { id, index in
-                guard let from = arranged.firstIndex(where: { $0.id == id }) else { return }
-                arranged.insert(arranged.remove(at: from), at: index)
-            } row: { row in
-                HStack(spacing: 10) {
-                    IconBadge(row.symbol, tint: row.tint, size: 24)
-                    Text(row.name).font(.rowLabel)
-                    Spacer(minLength: 8)
-                    Image(systemName: "line.3.horizontal")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.tertiary)
-                }
-                .contentShape(.rect)
-            }
-        }
-    }
-
     private var gaugesSection: some View {
         SectionGroup(String(localized: "Gauges")) {
             BarGauge(String(localized: "Download"), icon: "arrow.down.circle", value: volume, text: formatNumber(volume.rounded(), unit: "%"))
@@ -285,14 +260,5 @@ struct GalleryPage: View {
         values.append(value)
         if values.count > limit { values.removeFirst(values.count - limit) }
     }
-}
-
-/// A row of the gallery's reorderable list.
-private struct GalleryRow: Identifiable {
-    var name: String
-    var symbol: String
-    var tint: Color
-
-    var id: String { symbol }
 }
 #endif

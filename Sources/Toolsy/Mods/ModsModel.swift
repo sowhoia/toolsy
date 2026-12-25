@@ -48,6 +48,7 @@ final class ModsModel {
         self.panel = panel
         self.dashboard = dashboard
         preferences = ModPreferences(file: directories.root.appending(path: "ModPreferences.json"))
+        watchMenuBarMods()
         panel.addVisibilityHandler { [weak self] visible in
             self?.store.isPanelVisible = visible
             // Closing the panel answers the open confirmation with Cancel; the rest of the queue goes too.
@@ -113,6 +114,49 @@ final class ModsModel {
     /// The installed mods in the user's order, hidden ones included.
     var arrangedMods: [Mod] {
         preferences.arranged(store.mods, id: \.id, name: { self.appearance(of: $0).name })
+    }
+
+    /// The mods of a list of the root page, in the user's order, hidden ones included but not those whose tile is among the
+    /// widgets.
+    func mods(in list: ModList) -> [Mod] {
+        arrangedMods.filter { preferences.groupID(of: $0.id) == list.id && !isOnDashboard($0) }
+    }
+
+    /// What the mod's tile is made of now.
+    func surface(of mod: Mod) -> TileSurface {
+        let appearance = appearance(of: mod)
+        let finish = appearance.finish ?? preferences.tileFinish
+        let isOn = mod.hasSwitch && isSwitchedOn(mod)
+        return switch finish {
+        case .quiet: mod.hasSwitch ? TileSurface(tint: appearance.tint, hasLamp: true, isLit: isOn) : TileSurface()
+        case .tinted: TileSurface(finish: finish, tint: appearance.tint, hasLamp: mod.hasSwitch, isLit: isOn)
+        // A mod without a switch is never off.
+        case .solid, .outline: TileSurface(finish: finish, tint: appearance.tint, hasLamp: mod.hasSwitch, isLit: isOn || !mod.hasSwitch)
+        }
+    }
+
+    // MARK: The menu bar
+
+    /// What the menu bar shows of the mods the user put there, in the user's order. The value of a mod that is off is not
+    /// shown: it would be that of the last time it was on.
+    var menuBarReadings: [MenuBarReading] {
+        arrangedMods.compactMap { mod in
+            guard let style = preferences.menuBar[mod.id] else { return nil }
+            let appearance = appearance(of: mod)
+            let isOn = !mod.hasSwitch || isSwitchedOn(mod)
+            let value = style == .value && isOn ? tileWidget(of: mod).map { mod.render($0.value) } : nil
+            return MenuBarReading(name: appearance.name, symbol: appearance.symbol, value: value.flatMap(MenuBarReading.brief), isOn: isOn)
+        }
+    }
+
+    func setMenuBar(_ style: MenuBarStyle?, of mod: Mod) {
+        preferences.setMenuBar(style, of: mod.id)
+        watchMenuBarMods()
+    }
+
+    /// A value in the menu bar is seen with the panel closed, so its mod keeps it fresh then too.
+    func watchMenuBarMods() {
+        store.watchedMods = Set(preferences.menuBar.filter { $0.value == .value }.keys)
     }
 
     // MARK: Using a mod
@@ -188,10 +232,15 @@ final class ModsModel {
         mod.manifest.quick.enumerated().filter { mod.isVisible($0.element) }.map { (index: $0.offset, control: $0.element) }
     }
 
-    /// The mods the menu bar icon's menu lists, in the user's order but the hidden ones: each with a switch or a quick
+    /// The mods the menu bar icon's menu lists, as the panel lists them but the hidden ones: each with a switch or a quick
     /// control shown now.
     var menuEntries: [ModMenuEntry] {
-        arrangedMods.filter { !preferences.isHidden($0.id) }.compactMap { mod in
+        func listed(_ place: ModPlace) -> [Mod] {
+            preferences.lists.filter { $0.place == place }.flatMap(mods(in:)).filter { !preferences.isHidden($0.id) }
+        }
+        let ordered = listed(.aboveDashboard) + dashboard.layout.widgets.compactMap { $0.id.modTile.flatMap(mod(id:)) }
+            + listed(.belowDashboard)
+        return ordered.compactMap { mod in
             let quick = shownQuickControls(of: mod).compactMap { menuItem(of: $0.control, at: $0.index, of: mod) }
             guard mod.hasSwitch || !quick.isEmpty else { return nil }
             let appearance = appearance(of: mod)

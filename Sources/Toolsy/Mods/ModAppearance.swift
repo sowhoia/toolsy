@@ -7,6 +7,8 @@ struct ModAppearance: Equatable {
     var name: String
     var symbol: String
     var tint: Color
+    /// The finish of the mod's tile when it has one of its own.
+    var finish: TileFinish?
     /// The manifest's name, shown beside a name of the user's own.
     let originalName: String
 
@@ -17,6 +19,7 @@ struct ModAppearance: Equatable {
         name = look.name ?? manifest.name
         symbol = look.icon ?? manifest.icon ?? Self.defaultSymbol
         tint = Tint.resolve(look.tint) ?? Tint.color(manifest.tint)
+        finish = look.finish
     }
 
     var isRenamed: Bool { name != originalName }

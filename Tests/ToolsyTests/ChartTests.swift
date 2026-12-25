@@ -91,6 +91,29 @@ struct PlotDataTests {
         #expect(area == rect, "the area under a line reaches the bottom edge")
     }
 
+    @Test func aSmoothLineNeverSwingsPastItsSamples() {
+        let samples: [Double] = [0, 100, 100, 3, 40, 0, 0, 90]
+        let data = PlotData(values: [samples], capacity: samples.count, fixedMin: 0, fixedMax: 100)
+        let line = data.line(ofSeries: 0, in: rect).boundingBoxOfPath
+        #expect(abs(line.minY - rect.minY) < 0.001 && abs(line.maxY - rect.maxY) < 0.001)
+        #expect(line.minX == rect.minX && line.maxX == rect.maxX)
+        // Between two equal samples it is level.
+        let level = PlotData(values: [[0, 50, 50, 100]], capacity: 4, fixedMin: 0, fixedMax: 100).line(ofSeries: 0, in: rect)
+        #expect(level.contains(CGPoint(x: 55, y: 20.2), using: .winding) || level.copy(strokingWithWidth: 1, lineCap: .butt, lineJoin: .miter, miterLimit: 1)
+            .contains(CGPoint(x: 55, y: 20)))
+    }
+
+    @Test func aTilesLineSpansItFromTheFirstSample() {
+        #expect(TileChart.spanned([[]], capacity: 30).capacity == 2)
+        let one = TileChart.spanned([[7]], capacity: 30)
+        #expect(one.values == [[7, 7]] && one.capacity == 2, "a single sample is a level line")
+        let some = TileChart.spanned([[1, 2, 3], [4]], capacity: 30)
+        #expect(some.capacity == 3)
+        #expect(TileChart.spanned([Array(repeating: 1, count: 60)], capacity: 30).values[0].count == 30)
+        // Each sample continues the ones before it, so the line slides rather than jumps.
+        #expect(PlotData.isAppend(one.values[0], TileChart.spanned([[7, 8]], capacity: 30).values[0]))
+    }
+
     @Test func aSeriesWithoutSamplesDrawsNothing() {
         let data = PlotData(values: [[]], capacity: 4)
         #expect(data.line(ofSeries: 0, in: rect).isEmpty)

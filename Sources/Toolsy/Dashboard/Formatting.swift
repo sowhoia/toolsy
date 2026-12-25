@@ -28,6 +28,17 @@ enum Format {
         fileFormatter.string(fromByteCount: bytes)
     }
 
+    /// The two for a tile: three digits, which is what a glance takes in ("13.6 GB", "245 GB"). `isChanging` keeps the
+    /// third where it is a zero ("13.0 GB"), so a reading does not change its width from one second to the next.
+    static func briefMemory(_ bytes: UInt64, isChanging: Bool = false) -> String {
+        briefMemoryFormatter.zeroPadsFractionDigits = isChanging
+        return briefMemoryFormatter.string(fromByteCount: Int64(clamping: bytes))
+    }
+
+    static func briefStorage(_ bytes: Int64) -> String {
+        briefFileFormatter.string(fromByteCount: bytes)
+    }
+
     /// Upper bound for byte rates so `Int64(...)` and `log10(bits)` can never trap on extreme counter deltas.
     private static let maxRateBytesPerSecond = Double(Int64.max / 2)
 
@@ -51,14 +62,18 @@ enum Format {
 
     private static let memoryFormatter = byteCountFormatter(.memory)
     private static let fileFormatter = byteCountFormatter(.file)
+    private static let briefMemoryFormatter = byteCountFormatter(.memory, isBrief: true)
+    private static let briefFileFormatter = byteCountFormatter(.file, isBrief: true)
     /// A rate is never counted in single bytes: below a kilobyte a second the digits only flicker.
     private static let rateFormatter = byteCountFormatter(.file, units: [.useKB, .useMB, .useGB, .useTB])
 
     private static func byteCountFormatter(_ style: ByteCountFormatter.CountStyle,
-                                           units: ByteCountFormatter.Units = .useAll) -> ByteCountFormatter {
+                                           units: ByteCountFormatter.Units = .useAll, isBrief: Bool = false) -> ByteCountFormatter {
         let formatter = ByteCountFormatter()
         formatter.countStyle = style
         formatter.allowedUnits = units
+        // Not adaptive, the formatter shows three significant digits rather than two decimals.
+        formatter.isAdaptive = !isBrief
         // English would otherwise spell nothing out: "Zero KB".
         formatter.allowsNonnumericFormatting = false
         return formatter

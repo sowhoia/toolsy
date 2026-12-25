@@ -213,25 +213,132 @@ struct BatteryHealthTests {
     }
 }
 
-struct RowReorderingTests {
-    @Test func aDraggedRowLandsAtTheNearestBoundaryWithinTheList() {
-        let height: CGFloat = 40
-        #expect(RowReordering.target(start: 3, translation: -80, rowHeight: height, count: 4) == 1)
-        #expect(RowReordering.target(start: 3, translation: -19, rowHeight: height, count: 4) == 3)
-        #expect(RowReordering.target(start: 3, translation: -21, rowHeight: height, count: 4) == 2)
-        #expect(RowReordering.target(start: 0, translation: 61, rowHeight: height, count: 4) == 2)
-        #expect(RowReordering.target(start: 1, translation: 1000, rowHeight: height, count: 4) == 3)
-        #expect(RowReordering.target(start: 1, translation: -1000, rowHeight: height, count: 4) == 0)
-        #expect(RowReordering.target(start: 0, translation: 50, rowHeight: 0, count: 4) == 0)
+struct FittedRowTests {
+    private func item(_ ideal: CGFloat, _ order: Int?) -> FittedRow.Item {
+        FittedRow.Item(ideal: ideal, least: 28, collapseOrder: order)
     }
 
-    @Test func theRowsBetweenStepTowardsWhereTheDraggedOneCameFrom() {
-        let height: CGFloat = 40
-        // The last of four rows over the second: the second and third step down.
-        #expect((0..<4).map { RowReordering.shift(of: $0, start: 3, target: 1, rowHeight: height) } == [0, 40, 40, 0])
-        // The first over the third: the second and third step up.
-        #expect((0..<4).map { RowReordering.shift(of: $0, start: 0, target: 2, rowHeight: height) } == [0, -40, -40, 0])
-        // Over its own place, nothing moves.
-        #expect((0..<4).map { RowReordering.shift(of: $0, start: 2, target: 2, rowHeight: height) } == [0, 0, 0, 0])
+    @Test func controlsThatFitShareWhatIsLeft() {
+        #expect(FittedRow.widths(of: [item(60, 0), item(80, nil)], in: 200) == [90, 110])
+        #expect(FittedRow.widths(of: [], in: 200).isEmpty)
+    }
+
+    @Test func buttonsBecomeSymbolsBeforeTogglesAndPickersNever() {
+        // A button, a picker and a toggle that do not all fit: the button gives up its text.
+        #expect(FittedRow.widths(of: [item(134, 0), item(64, nil), item(138, 1)], in: 300) == [28, 99, 173])
+        // Still too narrow: the toggle too.
+        #expect(FittedRow.widths(of: [item(134, 0), item(64, nil), item(138, 1)], in: 150) == [28, 94, 28])
+        // Of two alike the wider one goes first.
+        #expect(FittedRow.widths(of: [item(80, 0), item(120, 0)], in: 180) == [152, 28])
+    }
+
+    @Test func whatHasOnlyItsTextSharesWhatThereIs() {
+        #expect(FittedRow.widths(of: [item(100, nil), item(100, nil)], in: 150) == [75, 75])
+        #expect(FittedRow.widths(of: [item(60, 0)], in: 40) == [28], "a symbol does not stretch")
+    }
+}
+
+/// Where a tile dragged over the grids of a page goes.
+@MainActor
+struct TileBoardTests {
+    private final class Received {
+        var calls: [String] = []
+    }
+
+    private func grid(_ keys: [String], shape: GridShape = .tiles, y: CGFloat, height: CGFloat, takes: @escaping (String) -> Bool = { _ in true },
+                      received: Received = Received()) -> TileBoard.Grid {
+        TileBoard.Grid(geometry: GridGeometry(width: 336, tileHeight: shape.emptyRowHeight, shape: shape),
+                       frame: CGRect(x: 0, y: y, width: 336, height: height), tiles: keys.map { ($0, TileSpan(columns: 1)) },
+                       span: { takes($0) ? TileSpan(columns: 1) : nil }, face: { _, _ in AnyView(EmptyView()) },
+                       receive: { key, position, among in received.calls.append("\(key)@\(position) of \(among.joined(separator: ","))") })
+    }
+
+    @Test func aTileGoesIntoTheClosestGridThatTakesIt() {
+        let grids = ["top": grid(["a", "b"], y: 0, height: 88, takes: { $0 != "x" }), "list": grid(["m", "n"], shape: .icons, y: 130, height: 86)]
+        #expect(TileBoard.target(for: "m", at: CGPoint(x: 20, y: 40), in: grids) == TileBoard.Target(grid: "top", index: 0))
+        #expect(TileBoard.target(for: "m", at: CGPoint(x: 130, y: 170), in: grids) == TileBoard.Target(grid: "list", index: 1))
+        // In the title between two lists it belongs to the nearer one.
+        #expect(TileBoard.target(for: "m", at: CGPoint(x: 20, y: 95), in: grids)?.grid == "top")
+        #expect(TileBoard.target(for: "m", at: CGPoint(x: 20, y: 125), in: grids)?.grid == "list")
+        // A widget has no place in the list, nor a tile far from all grids.
+        #expect(TileBoard.target(for: "x", at: CGPoint(x: 20, y: 40), in: grids) == nil)
+        #expect(TileBoard.target(for: "m", at: CGPoint(x: 420, y: 40), in: grids) == nil)
+    }
+
+    @Test func aDropTellsTheGridItLandsIn() {
+        let board = TileBoard(), top = Received(), list = Received(), owner = UUID()
+        board.reduceMotion = true
+        board.update("top", grid(["a", "b"], y: 0, height: 88, received: top), by: owner)
+        board.update("list", grid(["m", "n"], y: 130, height: 88, received: list), by: owner)
+        board.lift("m", from: "list", at: 0, frame: CGRect(x: 0, y: 130, width: 107, height: 88), location: CGPoint(x: 50, y: 170))
+        #expect(board.drag?.target == TileBoard.Target(grid: "list", index: 0))
+        board.drag(to: CGPoint(x: 160, y: 40))
+        #expect(board.drag?.target == TileBoard.Target(grid: "top", index: 1))
+        // The grid it left keeps its height, so nothing moves under the pointer.
+        #expect(board.reservedHeights["list"] == 88)
+        board.drop()
+        #expect(top.calls == ["m@1 of a,b"] && list.calls.isEmpty)
+        #expect(board.drag == nil, "nothing on screen to glide: it is in its place at once")
+    }
+
+    @Test func aTileLetGoWhereItWasOrOutsideMovesNothing() {
+        let board = TileBoard(), received = Received(), owner = UUID()
+        board.update("list", grid(["m", "n"], y: 0, height: 88, received: received), by: owner)
+        for location in [CGPoint(x: 52, y: 45), CGPoint(x: 900, y: 45)] {
+            board.lift("m", from: "list", at: 0, frame: CGRect(x: 0, y: 0, width: 107, height: 88), location: CGPoint(x: 50, y: 40))
+            board.drag(to: location)
+            #expect(board.drag?.isInside == (location.x < 336))
+            board.drop()
+            #expect(received.calls.isEmpty)
+        }
+    }
+
+    @Test func aViewThatGoesAwayTakesNoGridOfAnotherAlong() {
+        let board = TileBoard(), old = UUID(), new = UUID()
+        board.update("list", grid(["m"], y: 0, height: 88), by: old)
+        board.update("list", grid(["m"], y: 0, height: 88), by: new)
+        board.remove("list", by: old)
+        board.lift("m", from: "list", at: 0, frame: CGRect(x: 0, y: 0, width: 107, height: 88), location: .zero)
+        #expect(board.drag != nil)
+    }
+
+    @Test func thePageScrollsForATileAtItsEdge() {
+        let viewport = CGRect(x: 0, y: 50, width: 336, height: 600)
+        #expect(TileBoard.scrollSpeed(at: 300, in: viewport) == 0)
+        #expect(TileBoard.scrollSpeed(at: 60, in: viewport) < TileBoard.scrollSpeed(at: 80, in: viewport))
+        #expect(TileBoard.scrollSpeed(at: 80, in: viewport) < 0)
+        #expect(TileBoard.scrollSpeed(at: 640, in: viewport) > 0)
+        #expect(TileBoard.scrollSpeed(at: 10, in: CGRect(x: 0, y: 0, width: 336, height: 90)) == 0, "a page that small is all edge")
+    }
+}
+
+struct TickScaleTests {
+    @Test func aScaleEndsWhereItsLengthDoes() {
+        for length in stride(from: 40.0, through: 320, by: 7) {
+            let scale = TickScale(length: length, isClosed: false)
+            #expect(abs(scale.pitch * CGFloat(scale.count - 1) + TickScale.tick - length) < 0.001)
+            #expect(abs(scale.pitch - TickScale.tick - TickScale.gap) < 0.5)
+            // A dial closes: the gap after its last tick is like the others.
+            let dial = TickScale(length: length, isClosed: true)
+            #expect(abs(dial.pitch * CGFloat(dial.count) - length) < 0.001)
+        }
+    }
+
+    @Test func onlyWholeTicksAreLit() {
+        let scale = TickScale(length: 82, isClosed: false)
+        #expect(scale.lit(0) == 0)
+        #expect(scale.lit(1) == 1)
+        // The least there is lights one tick, and almost full is not full.
+        #expect(scale.lit(0.001) * 82 > TickScale.tick && scale.lit(0.001) * 82 < scale.pitch)
+        #expect(scale.lit(0.999) * 82 < scale.pitch * CGFloat(scale.count - 1))
+        for fraction in stride(from: 0.05, to: 1, by: 0.05) {
+            let end = (scale.lit(fraction) * 82).truncatingRemainder(dividingBy: scale.pitch)
+            #expect(end > TickScale.tick, "the light ends in a gap")
+        }
+    }
+
+    @Test func aScaleTooShortForTicksHasNone() {
+        #expect(TickScale(length: 0, isClosed: false).count == 0)
+        #expect(TickScale(length: 0, isClosed: true).lit(0.5) == 0)
     }
 }

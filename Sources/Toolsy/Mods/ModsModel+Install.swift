@@ -103,6 +103,7 @@ extension ModsModel {
             dashboard.removeWidgets(ofMod: mod.id)
             sectionFolds.forget(modID: mod.id)
             preferences.forget(modID: mod.id)
+            watchMenuBarMods()
             if panel.currentPage == .mod(mod.id) { panel.pop() }
         } catch {
             removing.remove(mod.id)
@@ -124,6 +125,7 @@ extension ModsModel {
                 dashboard.removeWidgets(ofMod: problem.folder)
                 sectionFolds.forget(modID: problem.folder)
                 preferences.forget(modID: problem.folder)
+                watchMenuBarMods()
             } catch {
                 await notify(String(localized: "Couldn’t remove “\(problem.folder)”"), error.localizedDescription)
             }

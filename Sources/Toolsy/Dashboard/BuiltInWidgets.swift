@@ -7,20 +7,31 @@ import SwiftUI
 /// The tile face of a built-in widget.
 struct MetricFace: View {
     let metric: SystemMetric
-    let size: WidgetSize
-    let chartStyle: ChartStyle
+    let span: TileSpan
+    let style: WidgetStyle
     let rateUnit: RateUnit
 
     var body: some View {
         switch metric {
-        case .cpu: CPUFace(size: size, style: chartStyle)
-        case .memory: MemoryFace()
-        case .battery: BatteryFace()
-        case .network: NetworkFace(size: size, style: chartStyle, unit: rateUnit)
-        case .storage: StorageFace()
-        case .gpu: GPUFace(size: size, style: chartStyle)
-        case .disk: DiskFace(size: size, style: chartStyle)
+        case .cpu: CPUFace(span: span, style: style)
+        case .memory: MemoryFace(span: span, style: style.gauge)
+        case .battery: BatteryFace(span: span, style: style.gauge)
+        case .network: NetworkFace(span: span, style: style.chart, unit: rateUnit)
+        case .storage: StorageFace(span: span, style: style.gauge)
+        case .gpu: GPUFace(span: span, style: style)
+        case .disk: DiskFace(span: span, style: style.chart)
         }
+    }
+}
+
+extension WidgetStyle {
+    /// The chart it is, or the standard one: the detail of a widget drawn as a gauge has its chart all the same.
+    var chart: ChartStyle {
+        if case .chart(let style) = self { style } else { .area }
+    }
+
+    var gauge: GaugeStyle {
+        if case .gauge(let style) = self { style } else { .edge }
     }
 }
 

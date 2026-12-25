@@ -32,9 +32,18 @@ struct WidgetIDTests {
         }
     }
 
+    @Test func theTileOfAModHasAnIdOfItsOwn() {
+        #expect(WidgetID.tile(ofMod: "net.ping-2").rawValue == "mod:net.ping-2")
+        #expect(WidgetID.tile(ofMod: "ping").modTile == "ping")
+        #expect(WidgetID.mod("ping", widget: "a").modTile == nil)
+        for raw in ["", "mod:", "cpu", "mod:ping/", "warp-drive"] {
+            #expect(WidgetID(rawValue: raw).modTile == nil, "\(raw)")
+        }
+    }
+
     @Test func manifestSizesMapOntoColumns() {
         for size in ModWidget.Size.allCases {
-            #expect(WidgetSize(size).columns == size.columns)
+            #expect(WidgetSize(size).span == TileSpan(columns: size.columns))
         }
     }
 }
@@ -42,8 +51,13 @@ struct WidgetIDTests {
 // MARK: - Packing
 
 struct GridPackingTests {
+    /// Tiles of one row.
+    private func low(_ spans: [Int]) -> [TileSpan] {
+        spans.map { TileSpan(columns: $0) }
+    }
+
     private func rows(_ spans: [Int]) -> [[Int]] {
-        let slots = GridPacking.pack(spans)
+        let slots = GridPacking.pack(low(spans))
         return (0..<GridPacking.rowCount(slots)).map { row in slots.filter { $0.row == row }.map(\.span) }
     }
 
@@ -52,11 +66,14 @@ struct GridPackingTests {
         #expect(GridPacking.rowCount([]) == 0)
     }
 
-    @Test func standardLayoutsLookAsBefore() {
-        // CPU, memory, battery / network, storage.
-        #expect(rows([1, 1, 1, 2, 1]) == [[1, 1, 1], [2, 1]])
-        // Without a battery: CPU, memory, storage / network across the whole row.
-        #expect(rows([1, 1, 1, 2]) == [[1, 1, 1], [3]])
+    @Test func theStandardLayoutsFillThreeRows() {
+        for hasBattery in [true, false] {
+            let slots = GridPacking.pack(DashboardLayout.standard(hasBattery: hasBattery).widgets.map { ($0.size ?? .small).span })
+            // The CPU with the memory beside it, over a row of the others.
+            #expect(slots.prefix(2) == [GridSlot(row: 0, column: 0, span: 2, rows: 2), GridSlot(row: 0, column: 2, span: 1, rows: 2)])
+            #expect(slots.dropFirst(2).allSatisfy { $0.row == 2 && $0.rows == 1 })
+            #expect(slots.dropFirst(2).map(\.span) == (hasBattery ? [1, 1, 1] : [2, 1]))
+        }
     }
 
     @Test func lastTileOfAnUnfilledRowStretches() {
@@ -82,13 +99,13 @@ struct GridPackingTests {
         }
         for length in 0...6 {
             for spans in sequences(length) {
-                let slots = GridPacking.pack(spans)
+                let slots = GridPacking.pack(low(spans))
                 #expect(slots.count == spans.count)
                 var expected = (row: 0, column: 0)
                 for (index, slot) in slots.enumerated() {
                     if slot.row != expected.row {
                         #expect(slot.row == expected.row + 1, "\(spans)")
-                        #expect(expected.column == 0 || expected.column == GridPacking.columns, "\(spans)")
+                        #expect(expected.column == 0 || expected.column == GridShape.tiles.columns, "\(spans)")
                         expected = (slot.row, 0)
                     }
                     #expect(slot.column == expected.column, "\(spans)")
@@ -96,11 +113,11 @@ struct GridPackingTests {
                     expected.column += slot.span
                     let endsRow = index == slots.count - 1 || slots[index + 1].row != slot.row
                     if endsRow {
-                        #expect(expected.column == GridPacking.columns, "\(spans)")
+                        #expect(expected.column == GridShape.tiles.columns, "\(spans)")
                         if index < slots.count - 1 {
                             // The next tile did not fit next to what the row wanted.
                             let wanted = slots.indices.filter { slots[$0].row == slot.row }.map { spans[$0] }.reduce(0, +)
-                            #expect(wanted + spans[index + 1] > GridPacking.columns, "\(spans)")
+                            #expect(wanted + spans[index + 1] > GridShape.tiles.columns, "\(spans)")
                         }
                     } else {
                         #expect(slot.span == spans[index], "\(spans)")
@@ -111,7 +128,7 @@ struct GridPackingTests {
     }
 
     @Test func slotsHaveFramesInTheGrid() {
-        let geometry = GridGeometry(width: 336, tileHeight: 70, spacing: 8)
+        let geometry = GridGeometry(width: 336, tileHeight: 70)
         #expect(geometry.columnWidth == 320.0 / 3)
         let frame = geometry.frame(of: GridSlot(row: 1, column: 1, span: 2))
         #expect(frame.minX == 320.0 / 3 + 8)
@@ -123,18 +140,125 @@ struct GridPackingTests {
     }
 
     @Test func aDraggedTileLandsUnderThePointer() {
-        let geometry = GridGeometry(width: 336, tileHeight: 70, spacing: 8)
-        let spans = [1, 1, 1, 2, 1]  // CPU, memory, battery / network, storage
+        let geometry = GridGeometry(width: 336, tileHeight: 70)
+        let spans = low([1, 1, 1, 2, 1])  // CPU, memory, battery / network, storage
+        func index(of dragged: Int, at point: CGPoint) -> Int {
+            var others = spans
+            let span = others.remove(at: dragged)
+            return GridPacking.insertionIndex(of: span, among: others, at: point, in: geometry)
+        }
         // CPU onto storage: it takes storage's slot and storage moves on to a row of its own.
-        #expect(GridPacking.dropIndex(of: 0, spans: spans, at: CGPoint(x: 300, y: 110), in: geometry) == 3)
+        #expect(index(of: 0, at: CGPoint(x: 300, y: 110)) == 3)
         // Resting where it was: stays.
-        #expect(GridPacking.dropIndex(of: 0, spans: spans, at: CGPoint(x: 40, y: 30), in: geometry) == 0)
+        #expect(index(of: 0, at: CGPoint(x: 40, y: 30)) == 0)
         // Storage onto the battery slot.
-        #expect(GridPacking.dropIndex(of: 4, spans: spans, at: CGPoint(x: 300, y: 30), in: geometry) == 2)
+        #expect(index(of: 4, at: CGPoint(x: 300, y: 30)) == 2)
         // Far below the grid: the nearest slot, the end.
-        #expect(GridPacking.dropIndex(of: 1, spans: spans, at: CGPoint(x: 300, y: 900), in: geometry) == 4)
+        #expect(index(of: 1, at: CGPoint(x: 300, y: 900)) == 4)
+        // Into a grid with nothing in it.
+        #expect(GridPacking.insertionIndex(of: TileSpan(columns: 2), among: [], at: CGPoint(x: 90, y: 50), in: geometry) == 0)
     }
 
+    @Test func tallTilesKeepTheOrderAndTheirNeighboursFillUp() {
+        func pack(_ sizes: [WidgetSize]) -> [GridSlot] { GridPacking.pack(sizes.map(\.span)) }
+        // A large tile with a tall one beside it, then a full row.
+        #expect(pack([.large, .tall, .wide]) == [GridSlot(row: 0, column: 0, span: 2, rows: 2),
+                                                 GridSlot(row: 0, column: 2, span: 1, rows: 2), GridSlot(row: 2, column: 0, span: 3)])
+        // The small tiles after a tall one go beside it, the third under the second.
+        #expect(pack([.tall, .small, .small, .medium]) == [GridSlot(row: 0, column: 0, span: 1, rows: 2), GridSlot(row: 0, column: 1, span: 1),
+                                                           GridSlot(row: 0, column: 2, span: 1), GridSlot(row: 1, column: 1, span: 2)])
+        // What nothing fits into is taken by the tile above.
+        #expect(pack([.small, .tall, .small, .wide]).prefix(3).allSatisfy { $0.rows == 2 })
+    }
+
+    /// Every sequence of up to five tiles of every size: they cover the grid without a hole or an overlap, in order, none
+    /// smaller than it asked to be.
+    @Test func everyCombinationOfSizesCoversTheGrid() {
+        func sequences(_ length: Int) -> [[WidgetSize]] {
+            length == 0 ? [[]] : sequences(length - 1).flatMap { prefix in WidgetSize.allCases.map { prefix + [$0] } }
+        }
+        for sizes in (1...5).flatMap(sequences) {
+            let slots = GridPacking.pack(sizes.map(\.span))
+            var cells: [Int] = []
+            for (size, slot) in zip(sizes, slots) {
+                #expect(slot.span >= size.span.columns && slot.rows >= size.span.rows, "\(sizes)")
+                #expect(slot.column + slot.span <= 3, "\(sizes)")
+                for row in slot.row...slot.lastRow { cells += (slot.column..<slot.column + slot.span).map { row * 3 + $0 } }
+            }
+            #expect(cells.sorted() == Array(0..<GridPacking.rowCount(slots) * 3), "\(sizes)")
+            #expect(zip(slots, slots.dropFirst()).allSatisfy { ($0.row, $0.column) < ($1.row, $1.column) }, "\(sizes)")
+        }
+    }
+
+    @Test func iconsAreFourToARowAndDoNotStretch() {
+        let slots = GridPacking.pack(low([1, 1, 1, 1, 1]), in: .icons)
+        #expect(slots.map(\.row) == [0, 0, 0, 0, 1])
+        #expect(slots.allSatisfy { $0.span == 1 })
+    }
+
+    @Test func anAccessoryNeverCutsThroughATallTile() {
+        // Beside a tall tile the accessory of the small one opens under both.
+        let slots = GridPacking.pack([WidgetSize.small, .tall, .small, .medium].map(\.span))
+        #expect(slots.map { GridPacking.accessoryRow(of: $0, in: slots) } == [1, 1, 1, 2])
+        let staggered = GridPacking.pack([WidgetSize.tall, .medium, .tall, .small].map(\.span))
+        for slot in staggered {
+            let row = GridPacking.accessoryRow(of: slot, in: staggered)
+            #expect(row >= slot.lastRow)
+            #expect(!staggered.contains { $0.row <= row && $0.lastRow > row })
+        }
+    }
+
+    @Test func aTallTileIsAsTallAsItsRowsAndTheSpaceBetween() {
+        let geometry = GridGeometry(width: 336, tileHeight: 88)
+        #expect(geometry.frame(of: GridSlot(row: 1, column: 0, span: 1, rows: 2)).height == 184)
+        #expect(geometry.rowHeight(ofTile: 184, rows: 2) == 88)
+    }
+}
+
+// MARK: - Readings
+
+struct ReadingTests {
+    private func runs(_ text: String) -> [String] {
+        Reading.runs(of: text).map { $0.isFigure ? "[\($0.text)]" : $0.text }
+    }
+
+    @Test func figuresAreToldFromUnits() {
+        #expect(runs("11,3 ГБ") == ["[11,3]", "ГБ"])
+        #expect(runs("82\u{a0}%") == ["[82]", "%"])
+        #expect(runs("28:14") == ["[28:14]"])
+        #expect(runs("192.168.1.20") == ["[192.168.1.20]"])
+        #expect(runs("1 ч 5 мин") == ["[1]", "ч", "[5]", "мин"])
+        #expect(runs("1\u{a0}024 KB/s") == ["[1\u{a0}024]", "KB/s"])
+        #expect(runs("-4.5°") == ["[-4.5]", "°"])
+    }
+
+    @Test func aShortWordCanLeadToAFigureWithAUnit() throws {
+        #expect(try #require(Reading("36 min left")).lead == nil)
+        #expect(try #require(Reading("Ещё 43 мин")).lead == "Ещё")
+        let place = try #require(Reading("DE · 42 ms"))
+        #expect(place.lead == "DE", "without the mark between them")
+        #expect(place.runs.map(\.text) == ["42", "ms"])
+    }
+
+    @Test func aTextThatMeasuresNothingIsPlain() {
+        for text in ["Connected", "Wi-Fi 6", "—", "  ", "", "A place with a long name 42 ms"] {
+            #expect(Reading(text) == nil, "\(text)")
+        }
+    }
+
+    @Test func onlyAnAddressIsLong() throws {
+        #expect(try #require(Reading("192.168.1.20")).isLong)
+        for text in ["28:14", "1 024 KB/s", "100%", "13.6 GB"] {
+            #expect(try !#require(Reading(text)).isLong, "\(text)")
+        }
+    }
+
+    @Test func aTileHasThreeDigitsAndAChangingOneKeepsThem() {
+        let gigabyte: UInt64 = 1 << 30
+        #expect(Reading.runs(of: Format.briefMemory(16 * gigabyte)).first?.text == "16")
+        #expect(Reading.runs(of: Format.briefMemory(13 * gigabyte, isChanging: true)).first?.text.filter(\.isNumber) == "130")
+        #expect(Reading.runs(of: Format.briefStorage(245_110_000_000)).first?.text == "245")
+    }
 }
 
 // MARK: - Store
@@ -174,9 +298,9 @@ struct DashboardStoreTests {
 
     @Test func standardLayoutDependsOnTheBattery() {
         let folder = DashboardFolder()
-        #expect(ids(folder.store(hasBattery: true)) == ["cpu", "memory", "battery", "network", "storage"])
-        #expect(ids(folder.store(hasBattery: false)) == ["cpu", "memory", "storage", "network"])
-        #expect(folder.store().layout.widgets.first { $0.id == .builtIn(.network) }?.size == .medium)
+        #expect(ids(folder.store(hasBattery: true)) == ["cpu", "memory", "network", "battery", "storage"])
+        #expect(ids(folder.store(hasBattery: false)) == ["cpu", "memory", "network", "storage"])
+        #expect(folder.store().layout.widgets.first { $0.id == .builtIn(.cpu) }?.size == .large)
         #expect(folder.store().layout.showsDeviceLine)
         #expect(!folder.exists, "nothing is written before the user changes something")
     }
@@ -187,14 +311,18 @@ struct DashboardStoreTests {
         store.add(.builtIn(.gpu))
         store.add(.mod("ping", widget: "latency"))
         store.setSize(.wide, of: .builtIn(.gpu))
-        store.setChartStyle(.bar, of: .builtIn(.cpu))
+        store.setStyle(.chart(.bar), of: .builtIn(.cpu))
+        store.setStyle(.gauge(.level), of: .builtIn(.gpu))
+        store.setFigures(.serif)
         store.setRateUnit(.bits, of: .builtIn(.network))
         store.move(.builtIn(.storage), to: 0)
         store.setShowsDeviceLine(false)
         let reloaded = folder.store()
         #expect(reloaded.layout == store.layout)
-        #expect(ids(reloaded) == ["storage", "cpu", "memory", "battery", "network", "gpu", "mod:ping/latency"])
+        #expect(ids(reloaded) == ["storage", "cpu", "memory", "network", "battery", "gpu", "mod:ping/latency"])
         #expect(!reloaded.layout.showsDeviceLine)
+        #expect(reloaded.layout.figures == .serif)
+        #expect(reloaded.layout.widgets.first { $0.id == .builtIn(.gpu) }?.gaugeStyle == .level)
         let saved = try JSONSerialization.jsonObject(with: Data(contentsOf: folder.file)) as? [String: Any]
         #expect(saved?["version"] as? Int == DashboardStore.version)
     }
@@ -204,7 +332,7 @@ struct DashboardStoreTests {
         let store = folder.store()
         store.setSize(.wide, of: .builtIn(.cpu))
         store.add(.builtIn(.cpu))
-        #expect(ids(store) == ["cpu", "memory", "battery", "network", "storage"])
+        #expect(ids(store) == ["cpu", "memory", "network", "battery", "storage"])
         #expect(store.layout.widgets[0].size == .wide)
         #expect(store.contains(.builtIn(.cpu)))
         #expect(!store.contains(.builtIn(.gpu)))
@@ -216,15 +344,17 @@ struct DashboardStoreTests {
         store.add(.mod("ping", widget: "a"))
         store.add(.mod("ping", widget: "b"))
         store.add(.mod("ping-pong", widget: "a"))
+        store.add(.tile(ofMod: "ping"))
         store.remove(.builtIn(.memory))
         store.removeWidgets(ofMod: "ping")
-        #expect(ids(store) == ["cpu", "battery", "network", "storage", "mod:ping-pong/a"])
+        #expect(ids(store) == ["cpu", "network", "battery", "storage", "mod:ping-pong/a"])
         store.remove(.builtIn(.gpu))  // not placed: nothing happens
         #expect(ids(store).count == 5)
     }
 
-    @Test func movingClampsAndKeepsHiddenEntriesInPlace() {
+    @Test func movingClampsAndKeepsHiddenEntriesInPlace() throws {
         let folder = DashboardFolder()
+        try folder.write(#"{"version": 1, "showsDeviceLine": true, "widgets": [{"id": "cpu"}, {"id": "memory"}, {"id": "battery"}, {"id": "network"}, {"id": "storage"}]}"#)
         let store = folder.store()
         store.move(.builtIn(.cpu), to: 99)
         #expect(ids(store) == ["memory", "battery", "network", "storage", "cpu"])
@@ -246,6 +376,49 @@ struct DashboardStoreTests {
         #expect(ids(store) == ["memory", "mod:gone/w", "battery", "cpu", "network", "storage"])
     }
 
+    @Test func aTileFromElsewhereIsPutWhereItWasDropped() {
+        let folder = DashboardFolder()
+        let store = folder.store()
+        let shown = store.layout.widgets.map(\.id)
+        store.move(.tile(ofMod: "ping"), toPosition: 2, among: shown)
+        #expect(ids(store) == ["cpu", "memory", "mod:ping", "network", "battery", "storage"])
+        store.move(.tile(ofMod: "ping"), toPosition: 99, among: shown)
+        #expect(ids(folder.store()) == ["cpu", "memory", "network", "battery", "storage", "mod:ping"])
+    }
+
+    @Test func aStyleForAllGaugesTakesTheirOwn() {
+        let folder = DashboardFolder()
+        let store = folder.store()
+        store.setStyle(.gauge(.dial), of: .builtIn(.memory))
+        store.setStyle(.chart(.line), of: .builtIn(.cpu))
+        store.setGauges(.scale)
+        #expect(store.layout.widgets.allSatisfy { $0.gaugeStyle == nil })
+        #expect(store.layout.widgets[0].chartStyle == .line, "a chart is no gauge")
+        func style(_ metric: SystemMetric) -> WidgetStyle? {
+            let placed = store.layout.widgets.first { $0.id == .builtIn(metric) }!
+            return WidgetInfo(id: placed.id, content: .metric(metric)).style(of: placed, gauges: store.layout.gauges)
+        }
+        #expect(style(.memory) == .gauge(.scale))
+        #expect(style(.cpu) == .chart(.line))
+        // The CPU's load is both: as a gauge it stays one until a chart is chosen again.
+        store.setStyle(.gauge(.edge), of: .builtIn(.cpu))
+        #expect(style(.cpu) == .gauge(.edge))
+        store.setStyle(.chart(.bar), of: .builtIn(.cpu))
+        #expect(style(.cpu) == .chart(.bar))
+        // A style the widget has not is no choice.
+        store.setStyle(.chart(.bar), of: .builtIn(.memory))
+        #expect(style(.memory) == .gauge(.scale))
+    }
+
+    @Test func aFileOfTheLastVersionHasTheStandardLooks() throws {
+        let folder = DashboardFolder()
+        try folder.write(#"{"version": 1, "showsDeviceLine": true, "widgets": [{"id": "cpu", "chartStyle": "line"}, {"id": "memory"}]}"#)
+        #expect(folder.store().layout == DashboardLayout(widgets: [PlacedWidget(id: .builtIn(.cpu), chartStyle: .line), PlacedWidget(id: .builtIn(.memory))]))
+        // What a newer version added costs only itself.
+        try folder.write(#"{"version": 1, "showsDeviceLine": true, "widgets": [{"id": "memory", "gaugeStyle": "hologram"}], "figures": "runes", "gauges": 7}"#)
+        #expect(folder.store().layout == DashboardLayout(widgets: [PlacedWidget(id: .builtIn(.memory))]))
+    }
+
     @Test func resetRestoresTheStandardLayout() {
         let folder = DashboardFolder()
         let store = folder.store(hasBattery: false)
@@ -264,7 +437,7 @@ struct DashboardStoreTests {
             #expect(store.layout == .standard(hasBattery: true), "\(damaged)")
             #expect(try folder.contents() == damaged, "the file is left alone")
             store.add(.builtIn(.gpu))
-            #expect(ids(folder.store()) == ["cpu", "memory", "battery", "network", "storage", "gpu"])
+            #expect(ids(folder.store()) == ["cpu", "memory", "network", "battery", "storage", "gpu"])
         }
     }
 
@@ -342,11 +515,11 @@ struct WidgetAvailabilityTests {
         #expect(latency.symbol == "bolt")
         #expect(latency.source == "Ping")
         #expect(latency.defaultSize == .medium)
-        #expect(latency.defaultChartStyle == .bar)
+        #expect(latency.styles.first == .chart(.bar))
         let loss = try #require(WidgetInfo.resolve(.mod("ping", widget: "loss"), metrics: [], mods: model))
         #expect(loss.name == "Ping", "without a title, the mod's name")
         #expect(loss.defaultSize == .small)
-        #expect(loss.defaultChartStyle == nil)
+        #expect(loss.styles == WidgetStyle.gauges)
 
         #expect(WidgetInfo.resolve(.mod("ping", widget: "jitter"), metrics: [], mods: model) == nil)
         #expect(WidgetInfo.resolve(.mod("gone", widget: "latency"), metrics: [], mods: model) == nil)

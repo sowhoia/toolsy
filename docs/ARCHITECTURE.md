@@ -147,25 +147,50 @@ approved this way: a privileged mod edited in place loses its administrator acce
 
 ## The dashboard
 
-`DashboardStore` owns the layout: whether the device line is shown, and the widgets in reading order,
-each a `PlacedWidget` (its `WidgetID` and the options the user chose: size, chart style, network rate
-unit; an option left unset follows the widget's own default, for a mod widget its manifest, so an
-update can change it). A built-in widget's id is its metric (`cpu`, `memory`, `battery`, `network`,
-`storage`, `gpu`, `disk`), a mod's is `mod:<mod id>/<widget id>`. The layout is saved to
-`Dashboard.json` (`{"version": 1, "showsDeviceLine", "widgets"}`) after every change. Loading never
-fails: a missing, unreadable, damaged or newer file gives the standard layout and is left alone until
-the user changes something; ids that cannot be shown (a mod that is not installed) are kept in place,
-so the layout survives a mod being reinstalled.
+`DashboardStore` owns the layout: whether the device line is shown, the face of the figures and the
+style of the gauges on every tile, and the widgets in reading order, each a `PlacedWidget` (its
+`WidgetID` and the options the user chose: size, chart or gauge style, network rate unit; an option left
+unset follows the widget's own default, for a mod widget its manifest, so an update can change it). A
+built-in widget's id is its metric (`cpu`, `memory`, `battery`, `network`, `storage`, `gpu`, `disk`), a
+mod's is `mod:<mod id>/<widget id>`, and `mod:<mod id>` is the tile of a mod that is among the widgets
+rather than in a list. The layout is saved to `Dashboard.json` (`{"version": 1, "showsDeviceLine",
+"widgets", "figures", "gauges"}`) after every change. Loading never fails: a missing, unreadable, damaged
+or newer file gives the standard layout and is left alone until the user changes something; ids that
+cannot be shown (a mod that is not installed) are kept in place, so the layout survives a mod being
+reinstalled. `figures`, `gauges` and a widget's `gaugeStyle` came after 1.2.1: they are optional, and a
+value that is not known costs only itself.
 
-Packing the grid is a pure function of the widgets and their sizes: rows of three columns fill in
-order, and the last tile of a row that is not full stretches, so the grid has no holes. In edit mode
-tiles are dragged, selected for their options and removed, and added back from a list. The grid itself
-(`TileGrid`: the packing, every row as tall as its tallest tile, a detail or options under a row, and
-dragging) is generic and lays out the mods too.
+Packing the grid is a pure function of the widgets and their sizes (`GridPacking.pack`). A size is a
+`TileSpan` of columns and rows: small, medium and wide take one row, tall and large two. Tiles keep
+their order and take the first free cells; a tile stretches right over cells no later one can take, and
+at the end down, so the grid has no holes. `TileGrid` lays out the dashboard and every list of mods: the
+packing, every row as tall as its tallest tile, and a detail or options under the last row of a tile. Its
+`GridShape` is three columns of tiles, which fill their rows, four of icons, which do not, or the rows of
+a list.
+
+In Customise tiles are dragged within a grid and between them. A `TileBoard` spans the page: each grid
+tells it where it is, what it holds, which tiles it takes (a list of mods only those of mods) and how it
+shows one. The board follows the pointer, picks the closest grid and the place in it
+(`GridPacking.insertionIndex`), draws the floating tile above all grids as the one under it would show it,
+and tells that grid when it is let go. A tile has the same key everywhere (`mod:<mod id>`), and the view a
+drag began in stays in its grid without a place, for the gesture belongs to it. While a drag lasts a grid
+only grows, so nothing moves away under the pointer, and at the top or bottom edge the page scrolls.
+
+A tile's content is a `TileFace`: a caption, `Readout`s (large figures in the face the user chose, small
+units; `Reading` tells them apart) and one `TileVisual`, part of the tile rather than a picture on it. A
+gauge is drawn by `GaugeFill` with Core Animation layers: ticks along the edge of the tile, under the
+figure or around a dial are one dashed line, a level is one stroke as wide as the tile. A line is a
+monotone cubic through its samples, so it shows no peak that was not measured, and spans the tile from
+its first sample on (`TileChart.spanned`): the panel is open for a few seconds, in which a chart of a
+fixed minute would stay all but empty. Gauges come up from nothing and lines are traced once when the
+panel opens (`panelOpenedAt`), unless Reduce Motion is on.
+
+Toolsy 1.2.1 and earlier do not know the sizes `tall` and `large`: they read a `Dashboard.json` that
+has one as damaged, so they show the standard layout, and leave the file alone until something changes.
 
 A mod's widget is drawn from its manifest and the mod's state on every change, like a page: the
-caption, the rendered `value`, a sparkline from `Mod.history(of:)` or a level bar, in the mod's tint,
-dimmed while a mod with a switch is off. Expanding it lays out its `detail` controls with the same
+caption, the rendered `value`, a chart from `Mod.history(of:)`, a gauge, or for a widget with neither the
+symbol, large and faint, in the widget's tint, dimmed while a mod with a switch is off. Expanding it lays out its `detail` controls with the same
 views as the mod's page, followed by a row that opens the page; without `detail` the tile opens the
 page.
 
@@ -173,21 +198,34 @@ page.
 
 `ModPreferences` keeps what the user changes about the mods apart from each mod's own settings: the
 order (the ids the user placed; the other mods follow by the name they are shown with), the mods
-hidden from the list, the list's style (a grid of tiles or compact rows), the size the user chose for
-a mod's tile, and a look per mod (`ModLook`: a name, an SF Symbol and a colour as `Tint` reads it, each
-nil to follow the manifest). It is saved to `ModPreferences.json` (`{"version": 1, "listStyle", "order",
-"hidden", "looks", "tileSizes"}`) after every change and loads like `Dashboard.json`: a missing,
+hidden from the list, the user's groups (`ModGroup`) and which mod is in which, the style (a grid of
+tiles, compact rows or icons) and the place (above or below the dashboard) of each list, the size the
+user chose for a mod's tile, the parts left out of it (`ModTilePart`) and the value it shows
+(`ModReading`: a widget and its style), the mods in the menu bar, the finish of the tiles, and a look per
+mod (`ModLook`: a name, an SF Symbol, a colour as `Tint` reads it and a finish, each nil to follow the
+manifest or, for the finish, the one of all tiles). It is saved to `ModPreferences.json`
+(`{"version": 1, "listStyle", "order", "hidden", "looks", "tileSizes", "leftOutParts", "readings",
+"menuBar", "groups", "groupIDs", "listPlace", "tileFinish"}`) after every change and loads like `Dashboard.json`: a missing,
 unreadable, damaged or newer file gives the defaults and is left alone until the user changes
 something. The `cards` that 1.1.1 wrote as its style, a full-width card per mod, read as the grid that
-replaced them; 1.1.1 reads `grid`, which it does not know, as its cards and ignores `tileSizes`.
+replaced them; 1.1.1 reads `grid`, which it does not know, as its cards and ignores `tileSizes`. The
+fields after `tileSizes` came later and are optional, and a value in them that is not known costs only
+itself; an older Toolsy ignores them and drops them when it saves.
+
+The mods in no group are a list of their own after the groups (`ModPreferences.lists`), and a list's
+mods keep the one order all mods share, so a mod that changes groups keeps its place among its
+neighbours. A mod whose tile is among the widgets is in no list; that it is there is the dashboard's to
+know (`ModsModel.home(of:)`), and its size and look stay with the mod. `TileSurface` turns a finish, the mod's tint and whether it is on into what a tile is drawn
+on: `quiet` is lit by the badge (`LampLight`) only while the mod is on, `solid` is filled then, and
+`onTile` picks black or white labels by the luminance of the fill.
 
 The grid of mods is a `TileGrid` like the dashboard's. A tile asks for the size the user chose, else
 small for a mod without quick controls or with only a button with an icon, which fits its corner, and
 medium for any other, read from the manifest so that a tile never changes size by itself; choosing that
 size is no choice, so the tile follows an update of the mod. It draws what fits the columns it gets
-(`ModTileControls`).
-Its round badge is the mod's switch, laid over the tile's button with the quick controls so that a
-click on them is theirs. In Customise the same grid holds every mod, hidden ones dimmed, and its
+(`ModTileControls`), and `FittedRow` shares the width among the controls by what their texts need.
+The tile's button lies under its face (`tileButton`), whose texts let clicks through, so that a click on
+the badge, which is the mod's switch, or on a quick control is theirs. In Customise the same grid holds every mod, hidden ones dimmed, and its
 accessory under a tile's row is that tile's options. Moving a mod among the listed ones keeps the places
 of ids that are not listed, as the dashboard does. Removing a mod forgets its entries.
 
@@ -196,11 +234,15 @@ installed mod uses it; the mod's colour reaches its controls through the `modTin
 A widget's own title, icon or colour still wins over the mod's. The install confirmation shows what
 the package says it is, never the user's look. The menu bar icon's menu is built each time it opens
 (`AppDelegate.makeMenu`) from `ModsModel.menuEntries`: the listed mods that have a switch or a quick
-control shown, in the user's order, each with what its submenu holds.
+control shown, in the user's order, each with what its submenu holds. The mods beside the icon are
+`ModsModel.menuBarReadings`, drawn with it as one template image whenever one of them changes. The ids of
+those that show a value are the engine's `ModStore.watchedMods`: while such a mod is on, its `refresh`
+schedule runs with the panel closed too, as with `background`.
 
 A mod's `quick` controls are the controls of its page reduced to three kinds. A tile draws them with
-the page's components (a toggle as a chip), as many as fit: two on a medium tile, four on a wide one,
-and on a small one a first button with an icon, in its corner. The context menus draw them all as
+the page's components (a toggle as a chip), as many as fit: two on a medium or large tile, four on a
+wide one, two under each other on a tall one (one when it shows a value too), and on a small one a
+first button with an icon, in its corner. The context menus draw them all as
 SwiftUI menu items, the menu bar icon's submenu as `NSMenuItem`s that call `ModsModel.useQuickControl`.
 Every button of a mod, on the page, a tile or a menu, goes through `ModsModel.press`, which asks a
 `confirm` in the panel and, from
@@ -387,8 +429,8 @@ Removing it (from Settings) needs no password: the helper deletes its own files.
 
 ## Performance rules
 
-- No polling while the panel is closed, except what an enabled mod explicitly declares, the disk
-  alert while it is on (every 30 minutes), and the check for updates (about daily, unless off),
+- No polling while the panel is closed, except what an enabled mod explicitly declares or the user has
+  in the menu bar, the disk alert while it is on (every 30 minutes), and the check for updates (about daily, unless off),
   both coalesced by `NSBackgroundActivityScheduler`.
 - System metrics are sampled only while the panel is visible, and only those a widget on the
   dashboard shows; processes only while a list of them is on screen.

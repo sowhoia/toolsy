@@ -47,7 +47,8 @@ private struct ModPageContent: View {
         PageScaffold(
             appearance.name,
             subtitle: subtitle.joined(separator: " · "),
-            badge: PageBadge(symbol: appearance.symbol, tint: appearance.tint, isLit: !mod.hasSwitch || model.isSwitchedOn(mod))
+            badge: PageBadge(symbol: appearance.symbol, tint: appearance.tint, isLit: !mod.hasSwitch || model.isSwitchedOn(mod),
+                             isLamp: mod.hasSwitch)
         ) {
             AttentionBanners(mod: mod)
             if manifest.ui.isEmpty {
@@ -181,7 +182,7 @@ private struct PresentationSection: View {
         let appearance = model.appearance(of: mod)
         let preferences = model.preferences
         SectionGroup {
-            ListRow(String(localized: "Appearance"), subtitle: String(localized: "Name, colour and icon"),
+            ListRow(String(localized: "Appearance"), subtitle: String(localized: "Name, colour, icon and tile"),
                     value: preferences.look(of: mod.id).isEmpty ? nil : String(localized: "Your own"),
                     icon: appearance.symbol, tint: appearance.tint) {
                 panel.push(.modAppearance(mod.id))
@@ -192,13 +193,6 @@ private struct PresentationSection: View {
                 set: { shown in withAnimation(Motion.resolve(Motion.gentle, reduceMotion: reduceMotion)) { preferences.setHidden(!shown, mod.id) } }
             ))
             .debugAnchor("mod-listed")
-            if preferences.listStyle == .grid, !preferences.isHidden(mod.id) {
-                PickerRow(String(localized: "Tile Size"), icon: "square.resize", selection: Binding(
-                    get: { model.tileSize(of: mod) },
-                    set: { model.setTileSize($0, of: mod) }
-                ), options: WidgetSize.pickerOptions)
-                .debugAnchor("mod-tile-size")
-            }
         }
     }
 }

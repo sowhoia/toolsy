@@ -185,12 +185,13 @@ struct LensedScene<Scene: View>: View, Animatable {
 extension Color {
     /// Whether a label on this colour reads better in black than in white. Only light tints need it
     /// (yellow; mint, cyan and teal in Dark Mode): like Apple, white stays on blue, green, orange and red.
-    func prefersDarkLabel(in colorScheme: ColorScheme) -> Bool {
+    /// `limit` is the luminance from which it does.
+    func prefersDarkLabel(in colorScheme: ColorScheme, above limit: Double = 0.5) -> Bool {
         var environment = EnvironmentValues()
         environment.colorScheme = colorScheme
         let resolved = resolve(in: environment)
         let luminance = 0.2126 * Double(resolved.linearRed) + 0.7152 * Double(resolved.linearGreen)
             + 0.0722 * Double(resolved.linearBlue)
-        return luminance > 0.5
+        return luminance > limit
     }
 }

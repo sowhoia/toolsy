@@ -2,32 +2,52 @@ import SwiftUI
 import ToolsyEngine
 import ToolsyShared
 
-/// A mod's quick controls on its card (MOD_FORMAT.md, "Quick controls"): buttons, toggles and pickers side by side in
-/// equal columns, in the mod's colour.
+/// A mod's quick controls along the bottom of its tile (MOD_FORMAT.md, "Quick controls"): buttons, toggles and pickers
+/// side by side, in the mod's colour.
 struct ModQuickRow: View {
     let mod: Mod
     let controls: [(index: Int, control: ModControl)]
 
     var body: some View {
-        EqualColumns(spacing: 6) {
+        FittedRow {
             ForEach(controls, id: \.index) { item in
-                ModQuickControl(mod: mod, control: item.control)
+                ModQuickControl(mod: mod, control: item.control, place: .tile)
                     .debugAnchor("quick:\(mod.id)/\(item.index)")
+                    .collapseOrder(ModQuickControl.collapseOrder(of: item.control))
             }
         }
+        .frame(height: Metrics.controlHeight)
     }
 }
 
-/// One quick control. On a card a toggle is a chip whose check fills in the mod's colour while it is on, so it never
-/// reads as a prominent button beside it; `inRow`, at the end of a compact row, it is a switch, and a button with an
-/// icon is a round one that leaves the row to the mod's name.
+/// One quick control. On a tile a toggle is a chip whose check fills in the mod's colour while it is on, so it never
+/// reads as a prominent button beside it. Where a button or a toggle has no room for its text it is its symbol alone.
 struct ModQuickControl: View {
+    enum Place {
+        /// Among others in the row of a tile, or alone at the end of a wide one.
+        case tile
+        /// Across a tile of one column.
+        case column
+        /// At the end of a compact row or in the corner of a small tile: a switch, or a round button.
+        case end
+    }
+
     let mod: Mod
     let control: ModControl
-    var inRow = false
+    let place: Place
     @Environment(ModsModel.self) private var model
     @Environment(\.modTint) private var tint
     @State private var copied = CopyFeedback()
+
+    /// Which control gives up its text first: what a button does its symbol tells best, a toggle's text says what is on,
+    /// and a picker has to show the choice.
+    static func collapseOrder(of control: ModControl) -> Int? {
+        switch control.kind {
+        case .button(let button): button.icon == nil ? nil : 0
+        case .toggle(let toggle): toggle.icon == nil ? nil : 1
+        default: nil
+        }
+    }
 
     var body: some View {
         content
@@ -40,16 +60,24 @@ struct ModQuickControl: View {
         switch control.kind {
         case .button(let button):
             let label = mod.render(button.label)
+            let icon = copied.isShowing ? "checkmark" : button.icon
+            let kind = ButtonKind(rawValue: button.style.rawValue) ?? .normal
+            let isBusy = button.command.map(mod.runningCommands.contains) ?? false
+            let press = { model.press(button, of: mod) { copied.copy($0) } }
             Group {
-                if inRow, let icon = button.icon {
-                    IconButton(copied.isShowing ? "checkmark" : icon, label: label) {
-                        model.press(button, of: mod) { copied.copy($0) }
-                    }
+                if place == .end, let icon {
+                    IconButton(icon, label: label, action: press)
                 } else {
-                    GlassButton(copied.isShowing ? String(localized: "Copied") : label, icon: copied.isShowing ? "checkmark" : button.icon,
-                                kind: ButtonKind(rawValue: button.style.rawValue) ?? .normal, tint: tint,
-                                isBusy: button.command.map(mod.runningCommands.contains) ?? false, fillsWidth: !inRow) {
-                        model.press(button, of: mod) { copied.copy($0) }
+                    let full = GlassButton(copied.isShowing ? String(localized: "Copied") : label, icon: icon, kind: kind, tint: tint,
+                                           isBusy: isBusy, fillsWidth: place != .end, action: press)
+                    if let icon, place != .end {
+                        ViewThatFits(in: .horizontal) {
+                            full
+                            SymbolButton(symbol: icon, label: label, kind: kind, tint: tint, isBusy: isBusy, fillsWidth: place == .column,
+                                         action: press)
+                        }
+                    } else {
+                        full
                     }
                 }
             }
@@ -59,11 +87,11 @@ struct ModQuickControl: View {
         case .toggle(let toggle):
             let label = mod.render(toggle.label)
             let isOn = ModInterface.isOn(mod.state[toggle.bind])
-            if inRow {
+            if place == .end {
                 GlassSwitch(isOn: Binding(get: { isOn }, set: { set(toggle, $0) }), tint: tint, label: label)
             } else {
-                ToggleChip(label: label, isOn: isOn, tint: tint) { set(toggle, !isOn) }
-                    // A narrow chip cuts its text short; the tooltip has all of it.
+                ToggleChip(label: label, symbol: toggle.icon, isOn: isOn, tint: tint, fillsWidth: place == .column) { set(toggle, !isOn) }
+                    // A narrow chip has no room for its text; the tooltip has all of it.
                     .help(control.help.flatMap { $0.isEmpty ? nil : $0 } ?? label)
             }
         case .picker(let picker):
@@ -74,7 +102,7 @@ struct ModQuickControl: View {
                                    set: { model.setValue($0, for: picker.bind, command: picker.command, of: mod) }),
                 options: options.map { PickerOption(value: $0.value, label: $0.label, icon: $0.icon) },
                 label: label,
-                fillsWidth: !inRow
+                fillsWidth: place != .end
             )
             // The capsule shows the choice; what is chosen is said by its tooltip.
             .help(control.help ?? label)
@@ -89,34 +117,64 @@ struct ModQuickControl: View {
     }
 }
 
-/// A toggle among a card's quick controls: a capsule of glass with a check that fills in the mod's colour, over a wash
-/// of it, while the toggle is on. Its text shrinks or ends in "…" before the check goes.
+/// A toggle among a tile's quick controls: a capsule of glass with a check that fills in the mod's colour, over a wash
+/// of it, while the toggle is on. Without room for its text it is its symbol, lit like the badge of a mod that is on.
 private struct ToggleChip: View {
     let label: String
+    let symbol: String?
     let isOn: Bool
     let tint: Color
+    let fillsWidth: Bool
     let action: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        Group {
+            if let symbol {
+                ViewThatFits(in: .horizontal) {
+                    full(isCut: false)
+                    lamp(symbol)
+                }
+            } else {
+                full(isCut: true)
+            }
+        }
+        .animation(Motion.snappy, value: isOn)
+        .accessibilityLabel(label)
+        .accessibilityValue(isOn ? String(localized: "On") : String(localized: "Off"))
+        .accessibilityAddTraits(.isToggle)
+    }
+
+    /// `isCut` for a text that has nothing to give way to and ends in "…".
+    private func full(isCut: Bool) -> some View {
         Button(action: action) {
             HStack(spacing: 5) {
                 Image(systemName: isOn ? "checkmark.circle.fill" : "circle")
                     .foregroundStyle(isOn ? tint : Color.secondary)
                     .contentTransition(.symbolEffect(.replace))
-                Text(label)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
+                if isCut {
+                    Text(label).lineLimit(1).minimumScaleFactor(0.75)
+                } else {
+                    Text(label).lineLimit(1).fixedSize()
+                }
             }
             .font(.system(size: 13))
+            .padding(.horizontal, 10)
             .frame(maxWidth: .infinity)
             .frame(height: Metrics.controlHeight)
-            .padding(.horizontal, 10)
+        }
+        .buttonStyle(ChipStyle(wash: isOn ? tint.opacity(0.16) : nil))
+    }
+
+    private func lamp(_ symbol: String) -> some View {
+        Button(action: action) {
+            SymbolImage(symbol, renderingMode: .monochrome)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(isOn ? (tint.prefersDarkLabel(in: colorScheme) ? .black : .white) : Color.primary)
+                .frame(width: fillsWidth ? nil : Metrics.controlHeight, height: Metrics.controlHeight)
+                .frame(maxWidth: fillsWidth ? .infinity : nil)
         }
         .buttonStyle(ChipStyle(wash: isOn ? tint : nil))
-        .animation(Motion.snappy, value: isOn)
-        .accessibilityLabel(label)
-        .accessibilityValue(isOn ? String(localized: "On") : String(localized: "Off"))
-        .accessibilityAddTraits(.isToggle)
     }
 }
 
@@ -133,7 +191,7 @@ private struct ChipStyle: ButtonStyle {
             .foregroundStyle(.primary)
             .background {
                 GlassChip(shape: Capsule(), isHovered: isHovered && isEnabled, isPressed: configuration.isPressed)
-                if let wash { Capsule().fill(wash.opacity(0.16)) }
+                if let wash { Capsule().fill(wash) }
             }
             .contentShape(.capsule)
             .contentShape(.focusEffect, .capsule)

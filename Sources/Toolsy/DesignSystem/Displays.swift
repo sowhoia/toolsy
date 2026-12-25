@@ -25,7 +25,7 @@ struct StyledText: View, Equatable {
 /// An SF Symbol on a tinted rounded square of glass, like the icons in System Settings. Unlit, for a mod that is
 /// switched off, the symbol keeps the colour on a faint wash of it, as a lamp that is out; it lights up when the
 /// mod comes on. `isRound` makes it a circle, the shape of a switch in Control Center (a mod's tile); `isBusy` puts a
-/// spinner in the symbol's place.
+/// spinner in the symbol's place. On a tile filled with its own colour (`tileIsFilled`) the two change places.
 struct IconBadge: View {
     private let symbol: String
     private let tint: Color
@@ -33,6 +33,7 @@ struct IconBadge: View {
     private let isLit: Bool
     private let isRound: Bool
     private let isBusy: Bool
+    @Environment(\.tileIsFilled) private var tileIsFilled
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -49,7 +50,7 @@ struct IconBadge: View {
     var body: some View {
         SymbolImage(symbol, renderingMode: .monochrome)
             .font(.system(size: size * 0.5, weight: .medium))
-            .foregroundStyle(isLit ? .white : unlitSymbol)
+            .foregroundStyle(tileIsFilled ? tint : isLit ? .white : unlitSymbol)
             .symbolEffect(.bounce, options: .nonRepeating, value: isLit)
             .symbolEffectsRemoved(reduceMotion)
             .opacity(isBusy ? 0 : 1)
@@ -58,15 +59,19 @@ struct IconBadge: View {
                     // On the colour the spinner is light, as the symbol is.
                     ProgressView()
                         .controlSize(.small)
-                        .environment(\.colorScheme, isLit ? .dark : colorScheme)
+                        .environment(\.colorScheme, tileIsFilled ? (colorScheme == .dark ? .light : .dark) : isLit ? .dark : colorScheme)
                 }
             }
             .frame(width: size, height: size)
             .background {
                 let shape = RoundedRectangle(cornerRadius: isRound ? size / 2 : size * 0.28, style: isRound ? .circular : .continuous)
-                shape.fill(tint.opacity(isLit ? 1 : colorScheme == .dark ? 0.2 : 0.15))
-                shape.fill(LinearGradient(colors: [.white.opacity(0.24), .white.opacity(0)], startPoint: .top, endPoint: .center))
-                    .opacity(isLit ? 1 : 0)
+                let glows = isRound && isLit && !tileIsFilled
+                shape.fill(tileIsFilled ? .primary : tint.opacity(isLit ? 1 : colorScheme == .dark ? 0.2 : 0.15))
+                    // A round badge is a lamp: lit, it shines on what is around it.
+                    .shadow(color: tint.opacity(glows ? (colorScheme == .dark ? 0.7 : 0.4) : 0), radius: size * 0.28)
+                shape.fill(RadialGradient(colors: [.white.opacity(isRound ? 0.4 : 0.26), .white.opacity(0)],
+                                          center: UnitPoint(x: 0.5, y: 0), startRadius: 0, endRadius: size * 0.7))
+                    .opacity(isLit && !tileIsFilled ? 1 : 0)
                 GlassRim(shape: shape, intensity: 0.7, lineWidth: 0.75)
             }
             .animation(Motion.fade, value: isLit)
@@ -243,25 +248,50 @@ struct RowButtonStyle: ButtonStyle {
 struct StatusLabel: View, Equatable {
     private let text: String
     private let level: StatusLevel
+    @Environment(\.tileIsFilled) private var tileIsFilled
 
     init(_ text: String, level: StatusLevel) {
         self.text = text
         self.level = level
     }
 
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.text == rhs.text && lhs.level == rhs.level
+    }
+
     var body: some View {
         HStack(spacing: 6) {
             Circle()
-                .fill(level.color)
+                .fill(tileIsFilled ? .primary : level.color)
                 .frame(width: 7, height: 7)
                 .overlay { Circle().strokeBorder(Color.primary.opacity(level == .off ? 0.3 : 0), lineWidth: 1) }
-            Text(text)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+            StatusText(text)
         }
         .accessibilityElement(children: .combine)
         .animation(Motion.fade, value: level)
+    }
+}
+
+/// The status of a mod where there may be little room for it: rather than cut a status of several parts short, it keeps
+/// the first whole ("Wi-Fi" of "Wi-Fi · 192.168.1.20").
+struct StatusText: View {
+    private let text: String
+
+    init(_ text: String) {
+        self.text = text
+    }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            Text(text).fixedSize()
+            Text(text).fontWidth(.condensed).fixedSize()
+            if let end = text.range(of: " · ") { Text(text[..<end.lowerBound]).fixedSize() }
+            Text(text)
+        }
+        .font(.caption)
+        .tileSecondary()
+        .lineLimit(1)
+        .accessibilityLabel(text)
     }
 }
 

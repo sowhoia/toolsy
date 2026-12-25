@@ -24,6 +24,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let options: LaunchOptions
     private let hasBattery: Bool
     private var statusItem: NSStatusItem?
+    /// The mods the menu bar shows beside Toolsy's icon.
+    private var menuBarReadings: [MenuBarReading] = []
     /// Created on first open: the window, the SwiftUI tree and the system monitor cost nothing
     /// until the user asks for them.
     private(set) var panelController: PanelController?
@@ -126,6 +128,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             button.addSubview(dropView)
         }
         statusItem = item
+        followMenuBarReadings()
         panelState.addVisibilityHandler { [weak self] visible in
             self?.statusItem?.button?.highlight(visible)
         }
@@ -215,7 +218,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private static func statusImage(dropTarget: Bool) -> NSImage? {
-        let image = NSImage(systemSymbolName: dropTarget ? "square.and.arrow.down.fill" : "wrench.and.screwdriver",
+        let image = NSImage(systemSymbolName: dropTarget ? "square.and.arrow.down.fill" : MenuBarImage.icon,
                             accessibilityDescription: "Toolsy")
         image?.isTemplate = true
         return image
@@ -224,8 +227,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// While a file is dragged over the menu bar icon, it turns into a highlighted "drop here" symbol.
     func showDropTarget(_ targeted: Bool) {
         guard let button = statusItem?.button else { return }
-        button.image = Self.statusImage(dropTarget: targeted)
+        button.image = targeted || menuBarReadings.isEmpty ? Self.statusImage(dropTarget: targeted) : MenuBarImage.make(menuBarReadings)
         button.highlight(targeted || panelState.isPresented)
+    }
+
+    /// Keeps the mods beside the icon up to date: reads what they show now and again once any of it has changed.
+    private func followMenuBarReadings() {
+        let readings = withObservationTracking { mods.menuBarReadings } onChange: { [weak self] in
+            Task { @MainActor in self?.followMenuBarReadings() }
+        }
+        guard readings != menuBarReadings, let item = statusItem, let button = item.button else { return }
+        menuBarReadings = readings
+        item.length = readings.isEmpty ? NSStatusItem.squareLength : NSStatusItem.variableLength
+        button.image = readings.isEmpty ? Self.statusImage(dropTarget: false) : MenuBarImage.make(readings)
+        let texts = readings.map { [$0.name, $0.value].compactMap(\.self).joined(separator: ": ") }
+        button.toolTip = (["Toolsy"] + texts).joined(separator: "\n")
+        // The view that takes dropped files lies over the button, and the pointer is over it.
+        for case let dropView as StatusItemDropView in button.subviews { dropView.toolTip = button.toolTip }
+        button.setAccessibilityLabel((["Toolsy"] + texts).joined(separator: ", "))
     }
 
     /// Opens the panel, optionally on a given page. `anchor` is the status bar window that was
@@ -263,7 +282,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // A mod whose switch is changing has its item disabled, which autoenabling would undo.
         menu.autoenablesItems = false
         menu.addItem(withTitle: String(localized: "Open Toolsy"), action: #selector(openFromMenu), keyEquivalent: "")
-            .image = NSImage(systemSymbolName: "wrench.and.screwdriver", accessibilityDescription: nil)
+            .image = NSImage(systemSymbolName: MenuBarImage.icon, accessibilityDescription: nil)
         let entries = mods.menuEntries
         if !entries.isEmpty {
             menu.addItem(.separator())

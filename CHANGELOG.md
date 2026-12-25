@@ -5,6 +5,45 @@ All notable changes to Toolsy are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Dashboard
+
+- A new look. A tile is an instrument: the scale of a gauge runs along the tile's own edge, a line
+  reaches from side to side, and figures are large and wide, as on the face of a watch. When the panel
+  opens the gauges come up like needles as the ignition is turned. Tiles are clear glass, lit from above.
+- **Look** in Customise changes all tiles at once: five faces for the figures, and gauges along the edge,
+  as a scale, as a level that fills the tile or as a dial. Each widget can have a style of its own, and
+  the CPU and the GPU can be drawn as a chart or as a gauge.
+- Two new sizes, tall and large, take two rows.
+- A chart fills its tile from the first second instead of growing in from the right.
+- The header names the Mac, with its chip, thermal state and uptime below. The standard layout is new
+  too; a dashboard you arranged stays as it is.
+
+### Your mods
+
+- Customise is the page itself with its tiles loose: drag a mod into another place, into another list or
+  among the widgets. The page scrolls when a tile is held at its edge.
+- Groups: lists of mods with a name of your own. Each list is a grid, rows or, new, icons, and stands
+  above or below the widgets.
+- A mod can be in the menu bar beside Toolsy's icon, with the value it measures.
+- Tile finishes, for all tiles or one mod: quiet, tinted, solid or outline. The light of a mod's badge
+  spreads over the tile as the mod is switched on.
+- Tall and large tiles show a value the mod measures, which one and how it is drawn is yours to choose,
+  and each tile can leave out its status, its quick controls or its value.
+- Quick controls share their row by what their texts need, and show their symbol where there is no room,
+  instead of ending in "…". A tile no longer says its status twice.
+- Appearance has a live preview, any colour from a spectrum or a hex value, and any SF Symbol by name.
+  The size of a mod's tile moved there from its page.
+
+### Mod format
+
+- `refresh` also runs with the panel closed while the user has the mod's value in the menu bar and the
+  mod is on.
+
+Going back to 1.2.1: a dashboard with a tall or large tile shows the standard layout there, a mod whose
+tile was among the widgets is back in the list, and groups, finishes and the menu bar are ignored.
+
 ## [1.2.1] - 2026-12-25
 
 A hardening release: the administrator helper, the mod packages, updates and the panel check more of

@@ -7,10 +7,13 @@ struct ShownWidget: Identifiable {
     let info: WidgetInfo
     /// In edit mode a mod widget whose `when` is false is shown dimmed, so it can still be arranged.
     var isConditionHidden = false
+    /// How a gauge without a style of its own is drawn.
+    var gauges = GaugeStyle.edge
 
     var id: WidgetID { placed.id }
-    var size: WidgetSize { placed.size ?? info.defaultSize }
-    var chartStyle: ChartStyle { placed.chartStyle ?? info.defaultChartStyle ?? .line }
+    /// The tile of a mod has the size it has in the list of mods.
+    var size: WidgetSize { placed.id.modTile == nil ? placed.size ?? info.defaultSize : info.defaultSize }
+    var style: WidgetStyle? { info.style(of: placed, gauges: gauges) }
     var rateUnit: RateUnit { placed.rateUnit ?? .bytes }
 
     /// A mod widget without `detail` opens the mod's page instead.
@@ -19,8 +22,7 @@ struct ShownWidget: Identifiable {
     }
 }
 
-/// A brief summary of the Mac at the top of the root page: a device line and the grid of widgets the
-/// user arranged. Clicking a tile opens its details right under its row; clicking it again (or another
+/// A brief summary of the Mac on the root page: the grid of widgets the user arranged. Clicking a tile opens its details right under its row; clicking it again (or another
 /// tile) closes them. Every tile reads only the readings it shows, so a new sample re-renders only what
 /// changed, and details that are closed cost nothing. In edit mode the tiles are moved by dragging,
 /// selected for their options and removed.
@@ -34,12 +36,8 @@ struct DashboardView: View {
 
     var body: some View {
         let widgets = shownWidgets
-        VStack(spacing: Metrics.tileSpacing) {
-            if store.layout.showsDeviceLine {
-                DeviceLine()
-                    .transition(.opacity)
-            }
-            if widgets.isEmpty {
+        Group {
+            if widgets.isEmpty, !store.isEditing {
                 EmptyDashboard()
             } else {
                 WidgetGrid(widgets: widgets, expanded: $expanded, selected: $selected)
@@ -67,7 +65,7 @@ struct DashboardView: View {
     private var shownWidgets: [ShownWidget] {
         store.layout.widgets.compactMap { placed in
             guard let info = WidgetInfo.resolve(placed.id, metrics: monitor.availableMetrics, mods: mods) else { return nil }
-            var widget = ShownWidget(placed: placed, info: info)
+            var widget = ShownWidget(placed: placed, info: info, gauges: store.layout.gauges)
             if case .mod(let mod, let modWidget, _) = info.content, mod.hiddenWidgets.contains(modWidget.id) {
                 guard store.isEditing else { return nil }
                 widget.isConditionHidden = true
@@ -84,21 +82,17 @@ private struct EmptyDashboard: View {
 
     var body: some View {
         Tile {
-            if store.isEditing {
-                EmptyState(String(localized: "No widgets"), symbol: "square.grid.2x2",
-                           message: String(localized: "Add widgets from the list below."))
-            } else {
-                EmptyState(String(localized: "No widgets"), symbol: "square.grid.2x2",
-                           actionTitle: String(localized: "Customise")) {
-                    withAnimation(Motion.resolve(Motion.gentle, reduceMotion: reduceMotion)) { store.isEditing = true }
-                }
+            EmptyState(String(localized: "No widgets"), symbol: "square.grid.2x2",
+                       actionTitle: String(localized: "Customise")) {
+                withAnimation(Motion.resolve(Motion.gentle, reduceMotion: reduceMotion)) { store.isEditing = true }
             }
         }
     }
 }
 
 /// The widgets in the grid. Out of edit mode a click on a tile opens its details under its row, or the page of a mod
-/// whose widget has none; in edit mode tiles are dragged into another place, selected for their options and removed.
+/// whose widget has none; in edit mode tiles are dragged into another place, selected for their options and removed. The
+/// tile of a mod can be among them: it is dragged here from the list of mods, and back.
 private struct WidgetGrid: View {
     let widgets: [ShownWidget]
     @Binding var expanded: WidgetID?
@@ -114,40 +108,56 @@ private struct WidgetGrid: View {
     }
 
     var body: some View {
-        TileGrid(widgets, span: \.size.columns, isEditing: store.isEditing, accessoryID: store.isEditing ? $selected : $expanded,
-                 editHint: String(localized: "Shows its options"),
-                 onMove: { id, position, among in store.move(id, toPosition: position, among: among) }) { widget, _ in
-            cell(widget)
+        TileGrid(widgets, span: \.size.span, isEditing: store.isEditing, accessoryID: store.isEditing ? $selected : $expanded,
+                 editHint: String(localized: "Shows its options"), dragging: dragging) { widget, span in
+            cell(widget, span: span)
         } accessory: { widget in
             accessory(widget)
-        } lifted: { widget, _ in
-            WidgetFaceView(widget: widget)
-                .padding(10)
         } editActions: { widget in
             Button(String(localized: "Remove")) { remove(widget) }
         }
     }
 
+    private var dragging: TileDragging<ShownWidget> {
+        TileDragging(grid: "dashboard", emptyHint: String(localized: "Drag a mod here, or add widgets from the list below."),
+                     key: \.id.rawValue) { key in
+            widget(of: key)?.size.span
+        } face: { key, span in
+            AnyView(Group {
+                if let widget = widget(of: key) { WidgetFaceView(widget: widget, span: span) }
+            })
+        } receive: { key, position, among in
+            store.move(WidgetID(rawValue: key), toPosition: position, among: among.map(WidgetID.init(rawValue:)))
+        }
+    }
+
+    /// A tile of the grid, or that of a mod which is not on it yet.
+    private func widget(of key: String) -> ShownWidget? {
+        if let widget = widgets.first(where: { $0.id.rawValue == key }) { return widget }
+        let id = WidgetID(rawValue: key)
+        guard id.modTile != nil, let info = WidgetInfo.resolve(id, metrics: [], mods: mods) else { return nil }
+        return ShownWidget(placed: PlacedWidget(id: id), info: info)
+    }
+
     // MARK: Tiles
 
     @ViewBuilder
-    private func cell(_ widget: ShownWidget) -> some View {
+    private func cell(_ widget: ShownWidget, span: TileSpan) -> some View {
         if store.isEditing {
-            WidgetFaceView(widget: widget)
-                .environment(\.tileCaptionInset, 14)
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .groupSurface(tint: selected == widget.id ? .accentColor : nil)
+            WidgetFaceView(widget: widget, span: span)
+                .groupSurface(surface(of: widget))
                 .opacity(widget.isConditionHidden ? 0.5 : 1)
                 .overlay(alignment: .topTrailing) {
-                    RemoveBadge(name: widget.info.name) { remove(widget) }
+                    CornerBadge(symbol: "minus", label: String(localized: "Remove “\(widget.info.name)”"), hoverTint: .red) { remove(widget) }
                         .debugAnchor("widget-remove:\(widget.id.rawValue)")
                 }
                 .debugAnchor("widget:\(widget.id.rawValue)")
+        } else if case .modTile(let mod, _, _) = widget.info.content {
+            ModTile(mod: mod, span: span)
         } else {
             let isExpanded = expanded == widget.id
-            Tile(tint: isExpanded ? .accentColor : nil, padding: 10, action: { activate(widget) }) {
-                WidgetFaceView(widget: widget)
+            Tile(tint: isExpanded ? .accentColor : nil, padding: 0, action: { activate(widget) }) {
+                WidgetFaceView(widget: widget, span: span)
             }
             .accessibilityHint(!widget.hasDetail ? String(localized: "Opens the mod")
                 : isExpanded ? String(localized: "Hides details") : String(localized: "Shows details"))
@@ -174,14 +184,23 @@ private struct WidgetGrid: View {
         }
     }
 
+    private func surface(of widget: ShownWidget) -> TileSurface {
+        if selected == widget.id { return TileSurface(tint: .accentColor) }
+        if case .modTile(let mod, _, _) = widget.info.content { return mods.surface(of: mod) }
+        return TileSurface()
+    }
+
     @ViewBuilder
     private func accessory(_ widget: ShownWidget) -> some View {
-        if store.isEditing {
+        if case .modTile(let mod, _, _) = widget.info.content {
+            ModTileOptions(mod: mod)
+        } else if store.isEditing {
             WidgetOptions(widget: widget) { remove(widget) }
         } else {
             switch widget.info.content {
-            case .metric(let metric): MetricDetail(metric: metric, chartStyle: widget.chartStyle, rateUnit: widget.rateUnit)
+            case .metric(let metric): MetricDetail(metric: metric, chartStyle: widget.style?.chart ?? .area, rateUnit: widget.rateUnit)
             case .mod(let mod, let modWidget, _): ModWidgetDetail(mod: mod, widget: modWidget)
+            case .modTile: EmptyView()
             }
         }
     }
@@ -206,36 +225,22 @@ private struct WidgetGrid: View {
     }
 }
 
-/// The face of any widget's tile.
+/// The face of any widget's tile, only to be looked at.
 struct WidgetFaceView: View {
     let widget: ShownWidget
+    let span: TileSpan
+    @Environment(ModsModel.self) private var mods
 
     var body: some View {
         switch widget.info.content {
         case .metric(let metric):
-            MetricFace(metric: metric, size: widget.size, chartStyle: widget.chartStyle, rateUnit: widget.rateUnit)
+            MetricFace(metric: metric, span: span, style: widget.style ?? .gauge(.edge), rateUnit: widget.rateUnit)
         case .mod(let mod, let modWidget, let appearance):
-            ModWidgetFace(mod: mod, widget: modWidget, appearance: appearance, size: widget.size, chartStyle: widget.chartStyle)
+            ModWidgetFace(mod: mod, widget: modWidget, appearance: appearance, span: span, style: widget.style)
+        case .modTile(let mod, let appearance, _):
+            ModTileFace(mod: mod, span: span)
+                .onTile(mods.surface(of: mod))
+                .environment(\.modTint, appearance.tint)
         }
-    }
-}
-
-/// The badge in the corner of a tile in edit mode that takes it off the dashboard.
-private struct RemoveBadge: View {
-    let name: String
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: "minus.circle.fill")
-                .symbolRenderingMode(.palette)
-                .foregroundStyle(.white, .red)
-                .font(.system(size: 15, weight: .semibold))
-                .padding(6)
-                .contentShape(.circle)
-        }
-        .buttonStyle(.plain)
-        .help(String(localized: "Remove"))
-        .accessibilityLabel(String(localized: "Remove “\(name)”"))
     }
 }

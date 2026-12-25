@@ -10,6 +10,8 @@ struct WidgetInfo: Identifiable {
         case metric(SystemMetric)
         /// A mod's widget, and how the user has the mod look.
         case mod(Mod, ModWidget, ModAppearance)
+        /// The mod's own tile, which is among the widgets rather than in the list of mods, and its size.
+        case modTile(Mod, ModAppearance, WidgetSize)
     }
 
     let id: WidgetID
@@ -30,6 +32,9 @@ struct WidgetInfo: Identifiable {
         if let metric = id.metric {
             return metrics.contains(metric) ? WidgetInfo(id: id, content: .metric(metric)) : nil
         }
+        if let mod = id.modTile.flatMap(mods.mod(id:)) {
+            return WidgetInfo(id: id, content: .modTile(mod, mods.appearance(of: mod), mods.tileSize(of: mod)))
+        }
         guard let (modID, widgetID) = id.modWidget, let mod = mods.mod(id: modID),
               let widget = mod.manifest.widgets.first(where: { $0.id == widgetID }) else { return nil }
         return WidgetInfo(id: id, content: .mod(mod, widget, mods.appearance(of: mod)))
@@ -39,6 +44,7 @@ struct WidgetInfo: Identifiable {
         switch content {
         case .metric(let metric): metric.widgetName
         case .mod(let mod, let widget, let appearance): ModInterface.widgetTitle(widget, of: mod, appearance: appearance)
+        case .modTile(_, let appearance, _): appearance.name
         }
     }
 
@@ -46,6 +52,7 @@ struct WidgetInfo: Identifiable {
         switch content {
         case .metric(let metric): metric.widgetSymbol
         case .mod(let mod, let widget, let appearance): ModInterface.widgetSymbol(widget, of: mod, appearance: appearance)
+        case .modTile(_, let appearance, _): appearance.symbol
         }
     }
 
@@ -53,6 +60,7 @@ struct WidgetInfo: Identifiable {
         switch content {
         case .metric(let metric): metric.widgetTint
         case .mod(let mod, let widget, let appearance): ModInterface.widgetTint(widget, of: mod, appearance: appearance)
+        case .modTile(_, let appearance, _): appearance.tint
         }
     }
 
@@ -60,7 +68,7 @@ struct WidgetInfo: Identifiable {
     var source: String {
         switch content {
         case .metric: String(localized: "Built-in")
-        case .mod(_, _, let appearance): appearance.name
+        case .mod(_, _, let appearance), .modTile(_, let appearance, _): appearance.name
         }
     }
 
@@ -68,17 +76,39 @@ struct WidgetInfo: Identifiable {
         switch content {
         case .metric(let metric): metric == .network || metric == .disk ? .medium : .small
         case .mod(_, let widget, _): WidgetSize(widget.size)
+        case .modTile(_, _, let size): size
         }
     }
 
-    /// How its chart is drawn unless the user chooses otherwise; nil for a widget without a chart.
-    var defaultChartStyle: ChartStyle? {
+    /// The ways it can be drawn, its own first; none for a widget that only shows a text.
+    var styles: [WidgetStyle] {
         switch content {
-        case .metric(.cpu), .metric(.gpu): .area
-        case .metric(.network), .metric(.disk): .line
-        case .metric: nil
-        case .mod(_, let widget, _): widget.chart.map { ChartStyle(rawValue: $0.style.rawValue) ?? .area }
+        // A share of something that changes from moment to moment is both a chart and a gauge.
+        case .metric(.cpu), .metric(.gpu): WidgetStyle.charts + WidgetStyle.gauges
+        case .metric(.network), .metric(.disk): WidgetStyle.charts
+        case .metric: WidgetStyle.gauges
+        case .mod(_, let widget, _): Self.styles(of: widget)
+        case .modTile: []
         }
+    }
+
+    static func styles(of widget: ModWidget) -> [WidgetStyle] {
+        if let chart = widget.chart {
+            let own = WidgetStyle.chart(ChartStyle(rawValue: chart.style.rawValue) ?? .area)
+            return [own] + WidgetStyle.charts.filter { $0 != own }
+        }
+        return widget.gauge == nil ? [] : WidgetStyle.gauges
+    }
+
+    /// How it is drawn as `placed`: as the user chose, or in its own way, which for a gauge is that of all (`gauges`).
+    func style(of placed: PlacedWidget, gauges: GaugeStyle) -> WidgetStyle? {
+        Self.style(chart: placed.chartStyle, gauge: placed.gaugeStyle, among: styles, gauges: gauges)
+    }
+
+    static func style(chart: ChartStyle?, gauge: GaugeStyle?, among styles: [WidgetStyle], gauges: GaugeStyle) -> WidgetStyle? {
+        let chosen = [gauge.map(WidgetStyle.gauge), chart.map(WidgetStyle.chart)].compactMap(\.self).first(where: styles.contains)
+        if case .gauge = styles.first { return chosen ?? .gauge(gauges) }
+        return chosen ?? styles.first
     }
 
     var offersRateUnit: Bool {

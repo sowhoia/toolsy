@@ -57,6 +57,8 @@ final class PanelState {
     /// The tallest the panel's content may be on the current screen.
     var maxHeight: CGFloat = 600
     private(set) var isVisible = false
+    /// When the panel last opened (`EnvironmentValues.panelOpenedAt`).
+    private(set) var openedAt: TimeInterval = 0
     /// A file is dragged over the panel; it shows where to drop it.
     var isDropTargeted = false
     /// The id of a view the page on screen scrolls to; the page clears it once it has. The view must be laid out by
@@ -158,6 +160,7 @@ final class PanelState {
     func setVisible(_ visible: Bool) {
         guard visible != isVisible else { return }
         isVisible = visible
+        if visible { openedAt = CACurrentMediaTime() }
         // A scroll asked for just before the panel closed belongs to that opening.
         if !visible { scrollTarget = nil }
         for handler in visibilityHandlers { handler(visible) }

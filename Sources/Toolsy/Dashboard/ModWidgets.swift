@@ -8,33 +8,39 @@ struct ModWidgetFace: View {
     let mod: Mod
     let widget: ModWidget
     let appearance: ModAppearance
-    let size: WidgetSize
-    let chartStyle: ChartStyle
+    let span: TileSpan
+    /// Nil for a widget that only shows a text.
+    let style: WidgetStyle?
 
     var body: some View {
         let tint = ModInterface.widgetTint(widget, of: mod, appearance: appearance)
         TileFace(
             title: ModInterface.widgetTitle(widget, of: mod, appearance: appearance),
             symbol: ModInterface.widgetSymbol(widget, of: mod, appearance: appearance),
-            value: mod.render(widget.value)
-        ) {
-            if let chart = widget.chart {
-                Sparkline(
-                    series: ModInterface.chartSeries(chart.series, mod: mod, primaryTint: tint),
-                    style: chartStyle,
-                    min: chart.min,
-                    max: chart.max,
-                    size: size,
-                    capacity: ModInterface.chartCapacity(chart, tileCapacity: Sparkline.capacity(size), state: mod.state)
-                )
-            } else if let gauge = widget.gauge {
-                MiniBar(fraction: fraction(of: mod.state[gauge.bind]?.numberValue, in: gauge), tint: tint)
-            }
-        }
+            readings: [Readout(text: mod.render(widget.value))],
+            visual: Self.visual(of: widget, mod: mod, tint: tint, columns: span.columns, style: style),
+            tint: tint,
+            span: span
+        )
         .opacity(mod.hasSwitch && !mod.isEnabled ? 0.5 : 1)
     }
 
-    private func fraction(of value: Double?, in gauge: ModWidget.Gauge) -> Double {
+    /// The widget's chart or gauge with what the mod's state holds for it now, in `tint`.
+    static func visual(of widget: ModWidget, mod: Mod, tint: Color, columns: Int, style: WidgetStyle?) -> TileVisual {
+        if let chart = widget.chart {
+            let chartStyle = style?.chart ?? .area
+            let tileCapacity = TileChart.capacity(columns: columns, style: chartStyle)
+            return .chart(ModInterface.chartSeries(chart.series, mod: mod, primaryTint: tint), style: chartStyle,
+                          min: chart.min, max: chart.max,
+                          capacity: ModInterface.chartCapacity(chart, tileCapacity: tileCapacity, state: mod.state))
+        }
+        if let gauge = widget.gauge {
+            return .gauge(fraction(of: mod.state[gauge.bind]?.numberValue, in: gauge), tint: tint, style: style?.gauge ?? .edge)
+        }
+        return .none
+    }
+
+    private static func fraction(of value: Double?, in gauge: ModWidget.Gauge) -> Double {
         guard let value, value.isFinite, gauge.max > gauge.min else { return 0 }
         return min(max((value - gauge.min) / (gauge.max - gauge.min), 0), 1)
     }

@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Layout constants. Spacing follows an 8-pt rhythm; radii are concentric: an inner shape's
 /// radius is its container's radius minus the padding between them.
-enum Metrics {
+nonisolated enum Metrics {
     /// Outer width of the glass panel.
     static let panelWidth: CGFloat = 352
     /// Space between the window edge and the glass, so its rim and shadow are not clipped.
@@ -11,14 +11,25 @@ enum Metrics {
     static let panelPadding: CGFloat = 8
     static let panelRadius: CGFloat = tileRadius + panelPadding
     static let tileSpacing: CGFloat = 8
-    static let tileRadius: CGFloat = 24
+    static let tileRadius: CGFloat = 20
+    /// The padding of a group of rows.
     static let tilePadding: CGFloat = 14
-    static let innerRadius: CGFloat = tileRadius - tilePadding
+    /// The padding of a tile of a grid, and how tall one row of a grid is at least.
+    static let gridTilePadding: CGFloat = 12
+    static let gridTileHeight: CGFloat = 88
+    static let innerRadius: CGFloat = tileRadius - gridTilePadding
     static let rowMinHeight: CGFloat = 28
     static let headerHeight: CGFloat = 40
     static let badgeSize: CGFloat = 26
     static let controlHeight: CGFloat = 28
     static let iconButtonSize: CGFloat = 30
+}
+
+extension TileSpan {
+    /// How tall a tile is at least.
+    @MainActor var minHeight: CGFloat {
+        Metrics.gridTileHeight * CGFloat(rows) + Metrics.tileSpacing * CGFloat(rows - 1)
+    }
 }
 
 /// Springs shared by every component, so the whole panel moves with one character.
@@ -30,6 +41,8 @@ enum Motion {
     static let liquid = Animation.spring(response: 0.3, dampingFraction: 0.58)
     /// A thumb or a selection travelling to its new place.
     static let travel = Animation.spring(response: 0.32, dampingFraction: 0.78)
+    /// Light spreading over a tile.
+    static let light = Animation.spring(response: 0.5, dampingFraction: 0.92)
 
     /// With Reduce Motion, movement becomes a short cross-fade-like ease.
     static func resolve(_ animation: Animation, reduceMotion: Bool) -> Animation {

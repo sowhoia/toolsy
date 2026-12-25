@@ -1,10 +1,15 @@
 import SwiftUI
 
 extension View {
-    /// The quiet surface of a group inside the glass panel: a faint fill that separates
-    /// content without competing with the material. Increase Contrast adds a visible edge.
-    func groupSurface(tint: Color? = nil, radius: CGFloat = Metrics.tileRadius) -> some View {
-        modifier(GroupSurface(tint: tint, radius: radius))
+    /// The surface of a group inside the glass panel: a thin pane of clear glass, lit from above, that separates content
+    /// without competing with the material, or the finish a mod's tile was given. Increase Contrast adds a visible edge.
+    func groupSurface(_ surface: TileSurface = TileSurface(), radius: CGFloat = Metrics.tileRadius) -> some View {
+        modifier(GroupSurface(surface: surface, radius: radius))
+    }
+
+    /// The quiet surface with a wash of `tint`.
+    func groupSurface(tint: Color?, radius: CGFloat = Metrics.tileRadius) -> some View {
+        groupSurface(TileSurface(tint: tint), radius: radius)
     }
 
     /// The Liquid Glass material of the panel itself and of layers floating above it.
@@ -13,26 +18,215 @@ extension View {
     }
 }
 
+/// How the tiles of the mods are finished; the user chooses one for all of them, and another for a mod that should
+/// stand out.
+enum TileFinish: String, Codable, CaseIterable, Sendable {
+    /// The neutral surface of the panel. The badge of a mod that is on lights it.
+    case quiet
+    /// Always washed in the mod's colour.
+    case tinted
+    /// Filled with the mod's colour while the mod is on.
+    case solid
+    /// Only an edge, in the mod's colour while the mod is on.
+    case outline
+}
+
+/// What a tile is made of.
+struct TileSurface: Equatable {
+    var finish = TileFinish.quiet
+    /// A wash over the quiet surface (a selected tile), the colour of the light of a lamp, or the mod's colour of the
+    /// other finishes.
+    var tint: Color?
+    /// The tile has a lamp in its top corner, the badge of a mod with a switch, which lights it while the mod is on.
+    var hasLamp = false
+    /// The mod is on.
+    var isLit = false
+
+    /// Whether the tile is filled with its colour, and its texts and controls have to be read on that.
+    var isFilled: Bool { finish == .solid && isLit && tint != nil }
+}
+
+extension EnvironmentValues {
+    /// The content lies on a tile filled with its own colour (`TileSurface.isFilled`).
+    @Entry var tileIsFilled = false
+}
+
+extension View {
+    /// Makes content readable on a tile of `surface`: on one filled with its colour the labels are black or white,
+    /// whichever reads better on it, and the controls take that for their colour.
+    func onTile(_ surface: TileSurface) -> some View {
+        modifier(TileLabels(surface: surface))
+    }
+
+    /// The colour of the lesser texts of a tile: the secondary one, or on a tile filled with its colour, where that is
+    /// too faint to read, nearly the label's.
+    func tileSecondary() -> some View {
+        modifier(TileSecondary())
+    }
+}
+
+private struct TileSecondary: ViewModifier {
+    @Environment(\.tileIsFilled) private var tileIsFilled
+
+    func body(content: Content) -> some View {
+        content.foregroundStyle(tileIsFilled ? AnyShapeStyle(Color.primary.opacity(0.9)) : AnyShapeStyle(.secondary))
+    }
+}
+
+private struct TileLabels: ViewModifier {
+    let surface: TileSurface
+    @Environment(\.modTint) private var modTint
+    @Environment(\.colorScheme) private var colorScheme
+
+    func body(content: Content) -> some View {
+        let isFilled = surface.isFilled
+        // A tile has small texts on its colour, so white gives way sooner than on a button (orange and green too).
+        let isDark = surface.tint?.prefersDarkLabel(in: colorScheme, above: 0.36) == true
+        let label: Color = isDark ? .black : .white
+        content
+            .foregroundStyle(isFilled ? AnyShapeStyle(label) : AnyShapeStyle(.primary))
+            .environment(\.colorScheme, isFilled ? (isDark ? .light : .dark) : colorScheme)
+            .environment(\.modTint, isFilled ? label : modTint)
+            .environment(\.tileIsFilled, isFilled)
+    }
+}
+
 private struct GroupSurface: ViewModifier {
-    let tint: Color?
+    let surface: TileSurface
     let radius: CGFloat
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.colorScheme) private var colorScheme
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        let dark = colorScheme == .dark
+        let tint = surface.tint
         content
             .background {
-                shape.fill(Color.primary.opacity(colorScheme == .dark ? 0.07 : 0.05))
-                if let tint { shape.fill(tint.opacity(0.14)) }
-            }
-            .overlay {
-                if contrast == .increased {
-                    shape.strokeBorder(Color.primary.opacity(0.35), lineWidth: 1)
-                } else {
-                    GlassRim(shape: shape, intensity: 0.45)
+                switch surface.finish {
+                case .quiet:
+                    pane(shape)
+                    if surface.hasLamp {
+                        lamp.clipShape(shape)
+                    } else if let tint {
+                        shape.fill(tint.opacity(0.18))
+                    }
+                case .tinted:
+                    pane(shape)
+                    shape.fill((tint ?? .primary).opacity(dark ? 0.2 : 0.17))
+                    if surface.hasLamp { lamp.clipShape(shape) }
+                case .solid:
+                    pane(shape)
+                    SolidLight(tint: tint ?? .accentColor, isLit: surface.isLit, radius: radius).clipShape(shape)
+                case .outline:
+                    shape.strokeBorder(surface.isLit ? AnyShapeStyle((tint ?? .accentColor).opacity(0.9))
+                                                     : AnyShapeStyle(Color.primary.opacity(0.18)),
+                                       lineWidth: surface.isLit ? 1.75 : 1)
                 }
             }
+            .overlay {
+                Group {
+                    // The upper edge of the pane catches the light.
+                    if surface.finish != .outline {
+                        shape.strokeBorder(LinearGradient(colors: dark ? [.white.opacity(0.2), .white.opacity(0.04)]
+                                                                       : [.white.opacity(0.95), .white.opacity(0.3)],
+                                                          startPoint: .top, endPoint: .bottom), lineWidth: 0.75)
+                    }
+                    if contrast == .increased {
+                        shape.strokeBorder(Color.primary.opacity(0.4), lineWidth: 1)
+                    }
+                }
+                .allowsHitTesting(false)
+            }
+    }
+
+    private var lamp: some View {
+        LampLight(tint: surface.tint ?? .accentColor, isLit: surface.isLit, geometry: LampGeometry(radius: radius))
+    }
+
+    private func pane(_ shape: RoundedRectangle) -> some View {
+        shape.fill(LinearGradient(colors: colorScheme == .dark ? [.white.opacity(0.105), .white.opacity(0.055)]
+                                                               : [.white.opacity(0.7), .white.opacity(0.45)],
+                                  startPoint: .top, endPoint: .bottom))
+    }
+}
+
+/// Where a lamp is, from the top left corner of what it lights, and how far its light goes.
+struct LampGeometry {
+    var centre: CGPoint
+    var reach: CGFloat
+
+    init(centre: CGPoint, reach: CGFloat) {
+        self.centre = centre
+        self.reach = reach
+    }
+
+    /// On a tile with corners of `radius`, the middle of its badge.
+    init(radius: CGFloat) {
+        self.init(centre: CGPoint(x: radius * 1.5, y: radius * 1.5), reach: radius * 12)
+    }
+
+    /// Puts a circle as large as the light goes over the lamp of the view it is overlaid on. It is drawn `size` wide and
+    /// scaled by `scale` times what it takes, so that a soft light costs no picture of its full size.
+    func place(_ light: some View, size: CGFloat, scale: CGFloat) -> some View {
+        light
+            .frame(width: size, height: size)
+            .scaleEffect(reach * 2 / size * scale)
+            .offset(x: centre.x - size / 2, y: centre.y - size / 2)
+    }
+}
+
+/// The light a mod's badge throws over its tile or its page while the mod is on: brightest around the badge, a rest of it
+/// everywhere. It spreads from the badge as the mod is switched on and goes back into it.
+struct LampLight: View {
+    let tint: Color
+    let isLit: Bool
+    let geometry: LampGeometry
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let strength = colorScheme == .dark ? 0.5 : 0.44
+        tint.opacity(isLit ? strength * 0.13 : 0)
+            .overlay(alignment: .topLeading) {
+                let size: CGFloat = 96
+                geometry.place(
+                    Circle().fill(RadialGradient(stops: [
+                        .init(color: tint.opacity(strength), location: 0),
+                        .init(color: tint.opacity(strength * 0.52), location: 0.24),
+                        .init(color: tint.opacity(strength * 0.2), location: 0.56),
+                        .init(color: tint.opacity(0), location: 1),
+                    ], center: .center, startRadius: 0, endRadius: size / 2))
+                    .opacity(isLit ? 1 : 0),
+                    size: size, scale: isLit || reduceMotion ? 1 : 0.1
+                )
+            }
+            .animation(Motion.resolve(Motion.light, reduceMotion: reduceMotion), value: isLit)
+            // Clipped to its tile it is only drawn there: the rest would take the clicks of the tiles around it.
+            .allowsHitTesting(false)
+    }
+}
+
+/// A tile filled with its colour: it runs over the tile from the badge as the mod is switched on.
+private struct SolidLight: View {
+    let tint: Color
+    let isLit: Bool
+    let radius: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Color.clear
+            .overlay(alignment: .topLeading) {
+                let geometry = LampGeometry(radius: radius)
+                // Large enough to reach the far corner of the largest tile.
+                geometry.place(Circle().fill(tint).opacity(isLit ? 1 : 0), size: geometry.reach * 2, scale: isLit || reduceMotion ? 1.7 : 0.02)
+            }
+            .overlay {
+                LinearGradient(colors: [.white.opacity(0.16), .white.opacity(0)], startPoint: .top, endPoint: .bottom)
+                    .opacity(isLit ? 1 : 0)
+            }
+            .animation(Motion.resolve(Motion.light, reduceMotion: reduceMotion), value: isLit)
+            .allowsHitTesting(false)
     }
 }
 
@@ -62,17 +256,22 @@ private struct PanelGlass: ViewModifier {
     }
 }
 
-/// A tile: the basic group of the panel. Pass `action` for a clickable tile, `tint` for a
-/// mod's colour.
+/// A tile: the basic group of the panel. Pass `action` for a clickable tile, `tint` for a wash of colour, `surface` for
+/// the finish of a mod's tile.
 struct Tile<Content: View>: View {
-    private let tint: Color?
+    private let surface: TileSurface
     private let padding: CGFloat
     private let action: (() -> Void)?
     private let content: Content
 
     init(tint: Color? = nil, padding: CGFloat = Metrics.tilePadding, action: (() -> Void)? = nil,
          @ViewBuilder content: () -> Content) {
-        self.tint = tint
+        self.init(surface: TileSurface(tint: tint), padding: padding, action: action, content: content)
+    }
+
+    init(surface: TileSurface, padding: CGFloat = Metrics.tilePadding, action: (() -> Void)? = nil,
+         @ViewBuilder content: () -> Content) {
+        self.surface = surface
         self.padding = padding
         self.action = action
         self.content = content()
@@ -81,9 +280,9 @@ struct Tile<Content: View>: View {
     var body: some View {
         if let action {
             Button(action: action) { padded }
-                .buttonStyle(TileButtonStyle(tint: tint))
+                .buttonStyle(TileButtonStyle(surface: surface))
         } else {
-            padded.groupSurface(tint: tint)
+            padded.groupSurface(surface)
         }
     }
 
@@ -94,16 +293,50 @@ struct Tile<Content: View>: View {
     }
 }
 
+extension View {
+    /// Makes the view the face of a tile that does `action` when it is clicked. The button lies under the face, so that
+    /// controls on it keep their clicks; whatever else is on it has to let them through (`allowsHitTesting`).
+    func tileButton(_ surface: TileSurface, label: String, value: String = "", hint: String, action: @escaping () -> Void) -> some View {
+        modifier(ButtonBehindTile(surface: surface, label: label, value: value, hint: hint, action: action))
+    }
+}
+
+private struct ButtonBehindTile: ViewModifier {
+    let surface: TileSurface
+    let label: String
+    let value: String
+    let hint: String
+    let action: () -> Void
+    @State private var isPressed = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content
+            .background {
+                Button(action: action) { Color.clear }
+                    .buttonStyle(TileButtonStyle(surface: surface, isPressed: $isPressed))
+                    .accessibilityLabel(label)
+                    .accessibilityValue(value)
+                    .accessibilityHint(hint)
+            }
+            .scaleEffect(isPressed && !reduceMotion ? 0.985 : 1)
+            .animation(Motion.snappy, value: isPressed)
+    }
+}
+
 private struct TileButtonStyle: ButtonStyle {
-    let tint: Color?
+    let surface: TileSurface
+    /// For a button under a face, which gives under the press with it.
+    var isPressed: Binding<Bool>?
 
     func makeBody(configuration: Configuration) -> some View {
-        TileButtonBody(configuration: configuration, tint: tint)
+        TileButtonBody(configuration: configuration, surface: surface, isPressed: isPressed)
     }
 
     private struct TileButtonBody: View {
         let configuration: Configuration
-        let tint: Color?
+        let surface: TileSurface
+        let isPressed: Binding<Bool>?
         @State private var isHovered = false
         @Environment(\.isEnabled) private var isEnabled
         @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -115,12 +348,14 @@ private struct TileButtonStyle: ButtonStyle {
                     RoundedRectangle(cornerRadius: Metrics.tileRadius, style: .continuous)
                         .fill(Color.primary.opacity(configuration.isPressed ? 0.08 : isHovered ? 0.045 : 0))
                 }
-                .groupSurface(tint: tint)
-                .scaleEffect(configuration.isPressed && !reduceMotion ? 0.985 : 1)
+                .groupSurface(surface)
+                .contentShape(.focusEffect, .rect(cornerRadius: Metrics.tileRadius))
+                .scaleEffect(isPressed == nil && configuration.isPressed && !reduceMotion ? 0.985 : 1)
                 .opacity(isEnabled ? 1 : 0.5)
                 .animation(Motion.snappy, value: configuration.isPressed)
                 .animation(Motion.fade, value: isHovered)
                 .onHover { isHovered = $0 }
+                .onChange(of: configuration.isPressed) { _, pressed in isPressed?.wrappedValue = pressed }
         }
     }
 }

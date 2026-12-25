@@ -33,23 +33,30 @@ To remove one, open its page and choose **Remove mod…**.
 
 ## The dashboard
 
-The panel opens on a line about the Mac (model, chip, system, uptime, thermal state) and a grid of
-three columns. Click a tile to unfold its details under its row: CPU lists the apps and the system's
-own processes (such as WindowServer) using the most of it, memory the apps holding the most, the
-battery its cycles and how much it holds next to when it was new, and the memory detail can also
-free up memory (below).
+The panel opens on the name of the Mac, a line with its chip, thermal state and uptime, and a grid
+of tiles, three columns wide. A tile reads like an instrument: a large figure inside a scale that runs
+along the tile's own edge, or over a line that reaches from side to side. Click a tile to unfold its
+details under its row: CPU lists the apps and the system's own processes (such as WindowServer) using
+the most of it, memory the apps holding the most, the battery its cycles and how much it holds next
+to when it was new, and the memory detail can also free up memory (below).
 
-Choose **Customise** (the grid button, or a tile's context menu) to arrange the dashboard: drag
-tiles to a new place, select one for its options (size, chart style, bytes or bits for the network
-rate) or remove it, add widgets back from the list underneath, hide the line about the Mac, or reset
-everything to the standard layout. The mods are arranged there too (see [Your mods](#your-mods)). The built-in widgets are CPU, Memory, Battery (on a Mac
-with one), Network, Storage, GPU and Disk Activity. Only the widgets on the dashboard are measured,
-and only while the panel is open.
+**Customise** (the grid button, or a tile's context menu) shows the same page with its tiles loose.
+Under **Arrangement** you drag any tile where you want it, the widgets on the dashboard and the mods
+anywhere (see [Your mods](#your-mods)); click one for its options or remove it with the badge on its
+corner, and add widgets from the list underneath. A tile is small, medium or wide (one, two or three
+columns), or tall or large (one or two columns and two rows). A chart is an area, a line or bars; a
+gauge runs along the edge, lies under the figure as a scale, fills the tile up or is a round dial; the
+CPU and the GPU can be drawn both ways. Under **Look** you choose, for all tiles at once, the face of
+the figures (extended, plain, rounded, mono or serif), the style of the gauges and the finish of the
+mods' tiles, and whether the header names the Mac.
+
+The built-in widgets are CPU, Memory, Battery (on a Mac with one), Network, Storage, GPU and Disk
+Activity. Only the widgets on the dashboard are measured, and only while the panel is open.
 
 Mods can add widgets of their own. A mod's widgets are placed on the dashboard when the mod is
 installed for the first time; afterwards you switch each one on or off on the mod's page or in the
-editor. A mod's tile unfolds the quick controls the mod gives it, or opens the mod's page; its context
-menu opens the mod or turns it on or off.
+list of Customise. A mod's widget unfolds the quick controls the mod gives it, or opens the mod's page;
+its context menu opens the mod or turns it on or off.
 
 ## Freeing up memory
 
@@ -125,32 +132,46 @@ update that names another author.
 
 ### Your mods
 
-The mods under the dashboard are tiles in its grid of three columns, a bento box you arrange
-yourself. The round badge of a mod is its switch: a click turns the mod on or off, and while it is on
-the badge is lit and the tile glows in its colour, as the switches of Control Center do; one that is
-off keeps its icon, unlit. A square badge marks a mod without a switch. A click anywhere else on a tile
-opens the mod's page.
+The mods are tiles in a grid like the dashboard's, a bento box you arrange yourself. The round badge of
+a mod is its switch: a click turns the mod on or off, and while it is on the badge is a lamp that lights
+the tile in the mod's colour; one that is off keeps its icon, unlit. A square badge marks a mod without a
+switch. A click anywhere else on a tile opens the mod's page.
 
-A mod can put a few **quick controls** on its tile: buttons, toggles and pickers for what you do with
-it most, such as resetting the timer, copying the address or choosing how long to keep the Mac awake.
-A medium tile shows two of them along its bottom and a wide one four; a small tile shows a button with
-an icon in its corner. A mod starts as a small tile when it has no quick control or only such a button,
-and as a medium tile otherwise. Each mod's context menu turns it on or off, offers all its quick
-controls, opens it, hides it, sets the size of its tile or leads to:
+A mod can put a few **quick controls** on its tile: buttons, toggles and pickers for what you do with it
+most, such as resetting the timer, copying the address or choosing how long to keep the Mac awake. A
+medium tile shows two of them along its bottom and a wide one four, or one alone at its end; where their
+texts do not all fit, buttons and then toggles show their symbol alone. A small tile shows a button with
+an icon in its corner. A tall or large tile also shows a value the mod measures, with its chart or gauge.
+A mod starts as a small tile when it has no quick control or only such a button, and as a medium tile
+otherwise.
 
-- **Appearance**, also on the mod's page: give the mod a name, a colour and an icon of your own. They
-  apply wherever Toolsy shows the mod — the list, its page, its widgets and its controls — and each
-  falls back to the mod's own, which **Use the Mod's Own Look** brings back. The page's subtitle then
-  names the mod as its author did.
-- **Arrange Mods**, also the arrows beside **+**, which opens **Customise** at the mods: drag the
-  tiles into the order you like, click one for its size (small, medium or wide), hide the ones you
-  rarely open with the eye in their corner, and choose how the mods are shown, as a **Grid** of tiles
-  or a **List** of compact rows. A hidden mod keeps working and keeps its widgets; it waits in
-  **Hidden** at the end of the list. A mod's page sets the size of its tile too.
+**Where a mod is** you decide by dragging its tile in Customise: into another place of its list, into
+one of your groups, or onto the dashboard among the widgets.
 
-A right click on the menu bar icon lists the mods in the list that have a switch or quick controls,
-ticked while on: one click switches a mod that has only its switch, and a mod with quick controls has
-a submenu with its switch, its quick controls and a way to its page. Nothing of this needs the panel
+- **New Group** makes a list with a name of your own. Each list, and the one of the mods in no group, is
+  a **Grid** of tiles, a **List** of rows or **Icons**, four badges to a row, and stands above or below
+  the widgets. Deleting a group keeps its mods.
+- The eye on the corner of a tile hides a mod you rarely open. It keeps working and keeps its widgets,
+  and waits in **Hidden** at the end of the list.
+- **In the Menu Bar**, among a tile's options, shows the mod's icon beside Toolsy's, with its value if you
+  like: a timer's time left, a VPN's latency. A value there stays fresh with the panel closed, so its mod
+  reads it as often as it does with the panel open, while the mod is on.
+
+**How a mod looks** is set on its **Appearance** page, from its tile's options, its context menu or its
+page, with a live preview:
+
+- **Look**: a name, a colour (one of the palette, any point of the spectrum or a hex value) and an icon
+  (one of those offered or any SF Symbol by its name). They apply wherever Toolsy shows the mod, and
+  each falls back to the mod's own, which **Use the Mod's Own Look** brings back. The mod's page then
+  names it as its author did under your name.
+- **Tile**: a finish, **Quiet** (lit only while the mod is on), **Tinted**, **Solid** or **Outline**,
+  which wins over the one of all tiles; its size; and what it shows: the status, the quick controls, and
+  which value, drawn how.
+- **Place**: the same places as above, without dragging.
+
+A right click on the menu bar icon lists the mods that have a switch or quick controls, but the hidden
+ones, ticked while on: one click switches a mod that has only its switch, and a mod with quick controls
+has a submenu with its switch, its quick controls and a way to its page. Nothing of this needs the panel
 open.
 
 ## Writing mods
@@ -205,8 +226,8 @@ design and its threat model are described in [docs/ARCHITECTURE.md](docs/ARCHITE
 | `~/Library/Application Support/Toolsy/Data/` | Each mod's own files |
 | `~/Library/Application Support/Toolsy/Run/` | The running service of each mod, so a crash leaves none behind |
 | `~/Library/Application Support/Toolsy/Signers/` | The key that signed each installed mod, for mods that came signed |
-| `~/Library/Application Support/Toolsy/Dashboard.json` | The dashboard's widgets, order and options |
-| `~/Library/Application Support/Toolsy/ModPreferences.json` | The order of the mods, the hidden ones, the list's style, the size of each tile, and the names, colours and icons you gave them |
+| `~/Library/Application Support/Toolsy/Dashboard.json` | The dashboard's widgets, the mods' tiles among them, their order and options, and the face of the figures and the style of the gauges |
+| `~/Library/Application Support/Toolsy/ModPreferences.json` | The order of the mods, the hidden ones and those in the menu bar, your groups, the style and place of each list, the size, finish, parts and value of each tile, and the names, colours and icons you gave them |
 | `~/Library/Application Support/Toolsy/Settings.json` | The alerts switched on, whether to check for updates and the version that ran last |
 | `~/Library/Application Support/Toolsy/DeveloperMode` | Present while developer mode is on |
 | `/Library/PrivilegedHelperTools/app.toolsy.helper` | The helper (only after administrator access was set up) |
