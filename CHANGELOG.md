@@ -5,7 +5,10 @@ All notable changes to Toolsy are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.3.0] - 2026-12-26
+
+A new look with much more of it yours to choose, and pages that help the Mac when it is busy, short of
+memory or full.
 
 ### Optimising the Mac
 
@@ -21,9 +24,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Overload Protection**, off until you switch it on, slows down the heaviest programs in the
   background while far more work is waiting than the Mac can do, and brings them back by itself.
 - **Clean Up** removes caches, build products, browsers for tests and old logs, and says of each
-  what removing it costs.
-  It deletes nothing without asking, leaves alone what is in use, and measures what the disk has
-  gained.
+  what removing it costs. It deletes nothing without asking, leaves alone what is in use, and
+  measures what the disk has gained.
 - The alerts about memory, heat and the disk open the page that helps.
 
 ### Dashboard
