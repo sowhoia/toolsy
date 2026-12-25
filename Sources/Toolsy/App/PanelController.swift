@@ -302,6 +302,9 @@ final class PanelController: NSObject, NSWindowDelegate {
 /// outside a scroll view, such as the switch in a page header, only take focus on the first click.
 final class PanelHostingView<Content: View>: NSHostingView<Content> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    // Written out for the compiler of Xcode 26 (Swift 6.3.3), which crashes optimising the one it would make itself.
+    deinit {}
 }
 
 /// The window behind the panel. All drawing is SwiftUI's; the window itself is clear.
