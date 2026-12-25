@@ -74,7 +74,7 @@ nonisolated struct CleanUpHome: Sendable {
 
     /// Opens the home folder itself.
     func open() throws(Errno) -> OpenFolder {
-        try path.withCString { path throws(Errno) in try OpenFolder(path, in: AT_FDCWD) }
+        try OpenFolder(path, in: AT_FDCWD)
     }
 
     /// Opens a folder below the home folder, if it may be cleaned up: a real one, reached without any symbolic link, the
@@ -83,7 +83,7 @@ nonisolated struct CleanUpHome: Sendable {
         let home: OpenFolder, folder: OpenFolder
         do {
             home = try open()
-            folder = try place.text.withCString { path throws(Errno) in try OpenFolder(path, in: home.descriptor) }
+            folder = try OpenFolder(place.text, in: home.descriptor)
         } catch {
             throw CleanUpRefusal(error)
         }

@@ -25,7 +25,7 @@ struct ProcessesPage: View {
                 withAnimation(Motion.resolve(Motion.snappy, reduceMotion: reduceMotion)) { listing.search(query) }
             }))
             .debugAnchor("processes-search")
-            SegmentedPicker(selection: Binding(get: { listing.measure }, set: listing.rank), options: Self.measures,
+            SegmentedPicker(selection: Binding(get: { listing.measure }, set: { listing.rank(by: $0) }), options: Self.measures,
                             label: String(localized: "Ranked by"))
                 .debugAnchor("processes-measure")
             ProgramTile(listing: listing,

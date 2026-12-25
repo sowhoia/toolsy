@@ -321,7 +321,7 @@ struct ModTileFace: View {
     var body: some View {
         let appearance = model.appearance(of: mod)
         let (controls, reading) = model.tileContent(of: mod, span: span)
-        let visual = reading.map { visual(of: $0, appearance: appearance) } ?? .none
+        let visual: TileVisual = reading.map { visual(of: $0, appearance: appearance) } ?? .none
         let gauge: GaugeStyle? = if case .gauge(_, _, let style) = visual { style } else { nil }
         // A gauge along the edge takes the outermost strip of the tile.
         let inset = gauge == .edge ? EdgeGauge.room + 2 : Metrics.gridTilePadding
