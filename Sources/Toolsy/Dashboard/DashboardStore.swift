@@ -27,6 +27,9 @@ final class DashboardStore {
         /// How they look.
         case look
     }
+    /// The widget whose details are open. Kept here so that they still are on the way back from a page they led to; not saved:
+    /// every opening of the panel starts with all of them closed.
+    var expanded: WidgetID?
 
     @ObservationIgnored let file: URL
     @ObservationIgnored private let standard: DashboardLayout

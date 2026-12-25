@@ -6,14 +6,19 @@ import ToolsyShared
 
 // MARK: - Grouping rules
 
-private func process(_ pid: pid_t, _ path: String, start: UInt64 = 1, responsible: ProcessKey? = nil,
-                     footprint: UInt64 = 100, cpuTime: UInt64 = 0) -> ProcessReading {
+private func process(_ pid: pid_t, _ path: String, start: UInt64 = 1, responsible: ProcessKey? = nil, runs program: ProgramName? = nil,
+                     isToolsys: Bool = false, footprint: UInt64 = 100, cpuTime: UInt64 = 0, energy: UInt64? = nil,
+                     isLeftRunning: Bool = false) -> ProcessReading {
     ProcessReading(
         key: ProcessKey(pid: pid, start: start),
-        identity: ProcessIdentity(executable: path, bundle: ProcessGrouping.outermostBundle(of: path), responsible: responsible),
-        footprint: footprint, cpuTime: cpuTime
+        identity: ProcessIdentity(executable: path, bundle: ProcessGrouping.outermostBundle(of: path), responsible: responsible,
+                                  isToolsys: isToolsys, program: program, isStartedByLaunchd: !isLeftRunning),
+        footprint: footprint, cpuTime: cpuTime, energy: energy, parent: 1
     )
 }
+
+/// A Toolsy that has started nothing, so that the children of these tests are programs of the user.
+private let elsewhere = ToolsyPresence(pid: 0, dataRoot: URL(filePath: "/nonexistent"))
 
 struct ProcessGroupingTests {
     @Test func theOutermostBundleIsTheApp() {
@@ -57,9 +62,56 @@ struct ProcessGroupingTests {
         #expect(byKind[.bundle("/Applications/Browser.app")]?.memory == 1000)
         #expect(byKind[.bundle("/Applications/Browser.app")]?.pids.sorted() == [10, 11, 12])
         #expect(byKind[.bundle("/System/Applications/Utilities/Terminal.app")]?.pids == [30])
-        #expect(byKind[.process(compiler.key, executable: "/usr/bin/clang")]?.memory == 700)
-        #expect(byKind[.process(orphan.key, executable: orphan.identity.executable)]?.pids == [13])
-        #expect(byKind[.process(reused.key, executable: "/usr/bin/vim")]?.pids == [20])
+        #expect(byKind[.program(ProgramName(name: "clang"), role: .program)]?.memory == 700)
+        #expect(byKind[.program(ProgramName(name: "Thumbnails"), role: .system)]?.pids == [13])
+        #expect(byKind[.program(ProgramName(name: "vim"), role: .program)]?.pids == [20])
+        // An XPC service has the role of its app, not that of the system folder it lies in.
+        #expect(byKind[.bundle("/Applications/Browser.app")]?.role == .app)
+    }
+
+    @Test func processesOutsideAppsAreGroupedByWhatTheyRun() {
+        let vite = ProgramName(name: "vite", interpreter: "node")
+        let groups = ProcessGrouping.groups([
+            process(1, "/opt/homebrew/bin/node", runs: vite, footprint: 100),
+            process(2, "/Users/anna/.nvm/versions/node/v22.1.0/bin/node", runs: vite, footprint: 50),
+            process(3, "/opt/homebrew/bin/node", runs: ProgramName(name: "tsserver", interpreter: "node")),
+            // A program of the same name that needs no interpreter is another one.
+            process(4, "/usr/local/bin/vite"),
+            process(5, "/bin/bash", runs: ProgramName(name: "bash")),
+            process(6, "/bin/bash", runs: ProgramName(name: "bash"), isToolsys: true),
+        ], previous: [:], elapsed: 1)
+        let byID = Dictionary(uniqueKeysWithValues: groups.map { (ProcessRules.id(of: $0.kind), $0) })
+        #expect(Set(byID.keys) == ["program:node/vite", "program:node/tsserver", "program:vite", "program:bash", "toolsy:bash"])
+        #expect(byID["program:node/vite"]?.pids.sorted() == [1, 2])
+        #expect(byID["program:node/vite"]?.memory == 150)
+        #expect(byID["toolsy:bash"]?.pids == [6], "a mod's shell is never in a group the user can stop")
+    }
+
+    @Test func wattsAreTheEnergySinceThePreviousSample() {
+        let vite = ProgramName(name: "vite", interpreter: "node")
+        let old = process(1, "/node", runs: vite, energy: 5_000_000_000), idle = process(2, "/node", runs: vite, energy: 700)
+        let new = process(3, "/node", runs: vite, energy: 900), other = process(4, "/usr/bin/yes", energy: 900)
+        let before = [old.key: UInt64(2_000_000_000), idle.key: 700]
+        // Three joules in two seconds.
+        let groups = ProcessGrouping.groups([old, idle, new, other], previous: [:], elapsed: 1, previousEnergy: before, nanoseconds: 2_000_000_000)
+        let byPID = Dictionary(uniqueKeysWithValues: groups.flatMap(\.members).map { ($0.key.pid, $0.power) })
+        #expect(byPID == [1: 1.5, 2: 0, 3: nil, 4: nil], "one that was not there before has no reading yet")
+        #expect(groups.first { $0.pids.contains(1) }?.power == 1.5)
+        #expect(groups.first { $0.pids.contains(4) }?.power == nil, "nil, not 0")
+        // A counter that ran backwards, no time in between.
+        #expect(ProcessGrouping.power(from: 10, to: 5, nanoseconds: 1) == 0)
+        #expect(ProcessGrouping.power(from: 5, to: 10, nanoseconds: 0) == nil)
+    }
+
+    @Test func helpersAreLeftRunningOnlyOnceTheirAppIsGone() {
+        let app = process(1, "/Applications/Browser.app/Contents/MacOS/Browser")
+        let handler = process(2, "/Applications/Browser.app/Contents/Frameworks/Browser.framework/Helpers/crash_handler", isLeftRunning: true)
+        let server = process(3, "/opt/homebrew/bin/node", isLeftRunning: true)
+        func leftRunning(_ processes: [ProcessReading]) -> [pid_t] {
+            ProcessGrouping.groups(processes, previous: [:], elapsed: 1).flatMap(\.members).filter(\.isLeftRunning).map(\.key.pid).sorted()
+        }
+        #expect(leftRunning([app, handler, server]) == [3])
+        #expect(leftRunning([handler, server]) == [2, 3])
     }
 
     @Test func cpuIsCountedSinceThePreviousSample() {
@@ -81,9 +133,10 @@ struct ProcessGroupingTests {
         let daemon = otherUsers(900, "/Library/Application Support/Vendor/Agent.app/Contents/MacOS/Agent", cpuTime: 100)
         let groups = ProcessGrouping.groups([windowServer, daemon], previous: [windowServer.key: 100, daemon.key: 100], elapsed: 1_000)
         let byPID = Dictionary(uniqueKeysWithValues: groups.map { ($0.pids[0], $0) })
-        #expect(byPID[415] == ProcessGroupReading(kind: .otherUser(windowServer.key, executable: windowServer.identity.executable),
-                                                  memory: nil, cpu: 20, pids: [415]))
-        #expect(byPID[900]?.kind == .otherUser(daemon.key, executable: daemon.identity.executable), "an entry of its own, not its bundle's")
+        #expect(byPID[415]?.kind == .program(ProgramName(name: "WindowServer"), role: .otherUser))
+        #expect(byPID[415]?.role == .otherUser)
+        #expect(byPID[415]?.memory == nil && byPID[415]?.power == nil && byPID[415]?.cpu == 20)
+        #expect(byPID[900]?.kind == .program(ProgramName(name: "Agent"), role: .otherUser), "an entry of its own, not its bundle's")
         // A group's memory is the sum of what could be measured.
         let mixed = ProcessGrouping.groups([process(1, "/usr/bin/a", footprint: 30), process(2, "/usr/bin/b", footprint: 12)],
                                            previous: [:], elapsed: 1)
@@ -191,13 +244,8 @@ private func group(containing pid: pid_t, in groups: [ProcessGroupReading]?) -> 
     groups?.first { $0.pids.contains(pid) }
 }
 
-extension ProcessGroupReading.Kind {
-    var executable: String? {
-        switch self {
-        case .bundle: nil
-        case .process(_, let executable), .otherUser(_, let executable): executable
-        }
-    }
+private func member(_ pid: pid_t, in groups: [ProcessGroupReading]?) -> ProcessMember? {
+    group(containing: pid, in: groups)?.members.first { $0.key.pid == pid }
 }
 
 private func waitUntil(_ what: String, within timeout: Duration = .seconds(10), _ condition: () -> Bool) async throws {
@@ -218,12 +266,13 @@ struct ProcessSamplerTests {
             guard let info = Self.usage(of: busy.pid) else { return false }
             return info.ri_user_time + info.ri_system_time > 0
         }
-        let sampler = ProcessSampler()
+        let sampler = ProcessSampler(toolsy: elsewhere)
         let beforeInfo = try #require(Self.usage(of: busy.pid))
         let beforeTime = mach_absolute_time()
         #expect(await sampler.sample(startingOver: true) == nil)
         try await Task.sleep(for: .seconds(1))
-        let found = try #require(group(containing: busy.pid, in: await sampler.sample()))
+        let groups = await sampler.sample()
+        let found = try #require(member(busy.pid, in: groups))
         let afterTime = mach_absolute_time()
         let afterInfo = try #require(Self.usage(of: busy.pid))
         let beforeCPU = beforeInfo.ri_user_time + beforeInfo.ri_system_time
@@ -231,7 +280,73 @@ struct ProcessSamplerTests {
         let elapsed = afterTime > beforeTime ? afterTime - beforeTime : 1
         let expectedCPU = Double(afterCPU > beforeCPU ? afterCPU - beforeCPU : 0) / Double(elapsed) * 100
         #expect(found.cpu > 10 && abs(found.cpu - expectedCPU) < 15, "\(found.cpu) vs expected \(expectedCPU)")
-        #expect(found.kind == .process(ProcessKey(pid: busy.pid, start: try #require(Self.start(of: busy.pid))), executable: "/usr/bin/yes"))
+        #expect(group(containing: busy.pid, in: groups)?.kind == .program(ProgramName(name: "yes"), role: .program))
+        #expect(found.key == ProcessKey(pid: busy.pid, start: try #require(Self.start(of: busy.pid))))
+        #expect(found.executable == "/usr/bin/yes" && found.shortName == "yes" && found.parent == getpid())
+        #expect(!found.isLeftRunning)
+        let started = try #require(found.started)
+        #expect(started <= .now && started > Date(timeIntervalSinceNow: -60))
+        // What a busy core takes, on a Mac that tells: nil on one that does not, never 0.
+        #expect(ProcessSampler.tellsEnergy == (found.power != nil))
+        if let power = found.power { #expect(power > 0.01 && power < 50, "\(power) W") }
+    }
+
+    @Test func aProcessThatTurnsIntoAnotherProgramIsNamedAgain() async throws {
+        let shell = try ChildShell("read line; exec /bin/sleep 30")
+        let sampler = ProcessSampler(toolsy: elsewhere)
+        _ = await sampler.sample(startingOver: true)
+        let before = group(containing: shell.pid, in: await sampler.sample())
+        #expect(before?.kind == .program(ProgramName(name: "bash"), role: .program))
+        let key = try #require(ProcessSampler.key(of: shell.pid))
+        shell.goOn()
+        try await waitUntil("the shell to turn into sleep") { ProcessFacts(of: shell.pid)?.shortName == "sleep" }
+        #expect(ProcessSampler.key(of: shell.pid) == key, "neither pid nor start time tells")
+        let after = group(containing: shell.pid, in: await sampler.sample())
+        #expect(after?.kind == .program(ProgramName(name: "sleep"), role: .program))
+    }
+
+    @Test func aProgramWhoseStarterIsGoneIsLeftRunning() async throws {
+        let shell = try ChildShell("/bin/sleep 30 & echo $!; read line")
+        let orphan = try shell.child()
+        let sampler = ProcessSampler(toolsy: elsewhere)
+        _ = await sampler.sample(startingOver: true)
+        let before = try #require(member(orphan, in: await sampler.sample()))
+        #expect(before.parent == shell.pid && !before.isLeftRunning)
+        shell.goOn()
+        try await waitUntil("the shell to end") { ProcessFacts(of: orphan)?.parent == 1 && ProcessFacts(of: orphan)?.shortName == "sleep" }
+        let after = try #require(member(orphan, in: await sampler.sample()))
+        #expect(after.isLeftRunning && after.key == before.key)
+        // Found by a Toolsy that was started later just as well.
+        let later = ProcessSampler(toolsy: elsewhere)
+        _ = await later.sample(startingOver: true)
+        #expect(try #require(member(orphan, in: await later.sample())).isLeftRunning)
+    }
+
+    @Test func whatToolsyStartsIsNeverTheUsersToStop() async throws {
+        // This process stands in for Toolsy, and the shell for a mod's command.
+        let shell = try ChildShell("/bin/sleep 30 & echo $!; read line")
+        let grandchild = try shell.child()
+        let sampler = ProcessSampler()
+        _ = await sampler.sample(startingOver: true)
+        let groups = await sampler.sample()
+        for pid in [getpid(), shell.pid, grandchild] { #expect(group(containing: pid, in: groups)?.role == .toolsy) }
+        shell.goOn()
+        try await waitUntil("the shell to end") { ProcessFacts(of: grandchild)?.parent == 1 }
+        #expect(group(containing: grandchild, in: await sampler.sample())?.role == .toolsy, "still, with its parent gone")
+        #expect(member(grandchild, in: await sampler.sample())?.isLeftRunning == false)
+    }
+
+    @Test func whatWorksInToolsysFolderIsToolsysEvenAfterItsToolsyIsGone() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "ToolsyData-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder.appending(path: "Mods/vpn"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let mod = folder.appending(path: "Mods/vpn").path(percentEncoded: false)
+        let shell = try ChildShell("cd '\(mod)'; /bin/sleep 30 & echo $!")
+        let orphan = try shell.child()
+        try await waitUntil("the shell to end") { ProcessFacts(of: orphan)?.parent == 1 && ProcessFacts(of: orphan)?.shortName == "sleep" }
+        let sampler = ProcessSampler(toolsy: ToolsyPresence(pid: 0, dataRoot: folder))
+        _ = await sampler.sample(startingOver: true)
+        #expect(group(containing: orphan, in: await sampler.sample())?.role == .toolsy)
     }
 
     @Test func memoryIsWhatTopShows() async throws {
@@ -246,7 +361,7 @@ struct ProcessSamplerTests {
             defer { last = now }
             return now > 300_000_000 && now == last
         }
-        let found = try #require(group(containing: holder.pid, in: await sampler.sample()))
+        let found = try #require(member(holder.pid, in: await sampler.sample()))
         let memory = try #require(found.memory)
         #expect(memory > 300_000_000)
         // top's MEM column is the physical footprint too, as Activity Monitor's Memory column.
@@ -267,30 +382,29 @@ struct ProcessSamplerTests {
         try await Task.sleep(for: .milliseconds(200))
         let withOthers = try #require(await sampler.sample(includingOtherUsers: true))
         let launchd = try #require(group(containing: 1, in: withOthers))
-        guard case .otherUser(let key, "/sbin/launchd") = launchd.kind else {
-            Issue.record("launchd is \(launchd.kind)")
-            return
-        }
-        #expect(key.pid == 1)
-        #expect(launchd.memory == nil, "only root can measure it")
+        #expect(launchd.kind == .program(ProgramName(name: "launchd"), role: .otherUser))
+        #expect(launchd.members.first { $0.key.pid == 1 }?.executable == "/sbin/launchd")
+        #expect(launchd.memory == nil && launchd.power == nil, "only root can measure it")
         #expect(launchd.cpu >= 0 && launchd.cpu < 800)
         #expect(group(containing: getpid(), in: withOthers)?.memory != nil)
         // `ps`, which lists them, is not among them.
-        #expect(!withOthers.contains { $0.kind.executable == "/bin/ps" })
+        #expect(!withOthers.flatMap(\.members).contains { $0.executable == "/bin/ps" && $0.parent == getpid() })
         // Without asking again they are gone.
         #expect(group(containing: 1, in: await sampler.sample()) == nil)
     }
 
     @Test func aBusyProcessOfAnotherUserIsMeasured() async throws {
         // `/usr/bin/top` is setuid root: a process of another user that this test can start. It reads every
-        // process once a second, three times, and exits; the interval below holds the second time.
-        let top = try Child("/usr/bin/top", ["-l", "3", "-s", "1", "-stats", "pid"])
+        // process once a second, ten times, and exits: nobody else could end it, and beside other tests the two samples below
+        // can take a few seconds.
+        let top = try Child("/usr/bin/top", ["-l", "10", "-s", "1", "-stats", "pid"])
         let sampler = ProcessSampler()
         _ = await sampler.sample(startingOver: true, includingOtherUsers: true)
         try await Task.sleep(for: .milliseconds(1_500))
         let groups = try #require(await sampler.sample(includingOtherUsers: true))
-        let found = try #require(group(containing: top.pid, in: groups), "top runs as root, so only `ps` lists it")
-        #expect(found.kind == .otherUser(ProcessKey(pid: top.pid, start: try #require(Self.kernelStart(of: top.pid))), executable: "/usr/bin/top"))
+        let found = try #require(member(top.pid, in: groups), "top runs as root, so only `ps` lists it")
+        #expect(group(containing: top.pid, in: groups)?.kind == .program(ProgramName(name: "top"), role: .otherUser))
+        #expect(found.key == ProcessKey(pid: top.pid, start: try #require(Self.kernelStart(of: top.pid))) && found.executable == "/usr/bin/top")
         #expect(found.memory == nil)
         #expect(found.cpu > 0, "\(found.cpu)")
     }
@@ -338,6 +452,8 @@ struct ProcessMonitorTests {
     @Test func samplesWhileSomethingWantsIt() async throws {
         let panel = PanelState()
         let monitor = ProcessMonitor(panel: panel, interval: 0.2)
+        var handedOn: [[ProcessGroup.ID]] = []
+        monitor.addSampleHandler { handedOn.append($0.map(\.id)) }
         monitor.start(for: .memory)
         monitor.start(for: .memory)
         try await Task.sleep(for: .milliseconds(300))
@@ -345,12 +461,10 @@ struct ProcessMonitorTests {
         #expect(!monitor.isSampling && monitor.groups.isEmpty)
         panel.setVisible(true)
         try await waitUntil("the first groups") { !monitor.groups.isEmpty }
+        #expect(handedOn.last == monitor.groups.map(\.id))
         #expect(monitor.groups.allSatisfy { $0.processCount > 0 })
         #expect(Set(monitor.groups.map(\.id)).count == monitor.groups.count)
-        #expect(monitor.largest(3).count == 3)
-        let largest = monitor.largest(3).compactMap(\.memory)
-        #expect(largest.count == 3 && largest == largest.sorted(by: >))
-        #expect(monitor.busiest(2).count == 2)
+        #expect(ProcessSampler.tellsEnergy == monitor.groups.contains { $0.power != nil })
 
         monitor.stop(for: .memory)
         #expect(monitor.isSampling)
@@ -383,11 +497,11 @@ struct ProcessMonitorTests {
         #expect(others.contains { $0.name == "launchd" })
         for other in others {
             #expect(!other.canQuit && other.applicationPID == nil, "\(other.name)")
-            #expect(!monitor.quit(other))
+            #expect(ProcessMonitor.application(of: other) == nil && other.ending == nil)
         }
         // Memory ranks only what could be measured; CPU ranks everyone.
-        #expect(monitor.largest(monitor.groups.count).allSatisfy { $0.memory != nil })
-        #expect(monitor.busiest(monitor.groups.count).count == monitor.groups.count)
+        #expect(ProcessMeasure.memory.ranked(monitor.groups).allSatisfy { $0.memory != nil })
+        #expect(ProcessMeasure.cpu.ranked(monitor.groups).count == monitor.groups.count)
 
         monitor.stop(for: .cpu)
         try await waitUntil("the user's processes alone") { monitor.groups.allSatisfy { $0.memory != nil } }
@@ -415,27 +529,48 @@ struct ProcessMonitorTests {
             "ObjC.import('AppKit'); $.NSApplication.sharedApplication.setActivationPolicy($.NSApplicationActivationPolicyRegular); $.NSApp.run"])
         let panel = PanelState()
         panel.setVisible(true)
-        let monitor = ProcessMonitor(panel: panel, interval: 0.2)
+        let monitor = ProcessMonitor(panel: panel, interval: 0.2, toolsy: elsewhere)
         monitor.start(for: .memory)
         defer { monitor.stop(for: .memory) }
         try await waitUntil("the app's group") {
             monitor.groups.contains { $0.applicationPID == app.pid && $0.canQuit }
         }
         let group = try #require(monitor.groups.first { $0.applicationPID == app.pid })
-        #expect(group.name == "osascript")
+        #expect(group.name == "osascript" && group.ending == .quit)
         #expect(group.icon != nil)
+        let root = FileManager.default.temporaryDirectory.appending(path: "ToolsyQuit-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let control = ProcessControl(dataRoot: root)
         // A group sampled from an earlier holder of this pid is another app: nothing is asked of this one.
-        let stale = ProcessGroup(id: "\(app.pid)-1", name: group.name, icon: nil, memory: 0, cpu: 0, processCount: 1,
-                                 canQuit: true, applicationPID: app.pid)
-        #expect(!monitor.quit(stale))
+        var stale = group
+        stale.members = [ProcessMember(key: ProcessKey(pid: app.pid, start: 1), executable: "/usr/bin/osascript", parent: 1, cpu: 0)]
+        #expect(!control.quit(stale))
+        stale.members = []
+        #expect(!control.quit(stale), "a group without processes proves nothing")
         let renamed = ProcessGroup(id: "/Applications/Other.app", name: "Other", icon: nil, memory: 0, cpu: 0, processCount: 1,
                                    canQuit: true, applicationPID: app.pid)
-        #expect(!monitor.quit(renamed))
+        #expect(!control.quit(renamed))
         #expect(app.process.isRunning)
 
-        #expect(monitor.quit(group))
+        #expect(control.quit(group))
         try await waitUntil("the app to quit") { !app.process.isRunning }
         #expect(app.process.terminationReason == .exit)
+    }
+
+    @Test func aGroupIsDescribedInFull() throws {
+        let vite = ProgramName(name: "vite", interpreter: "node")
+        func member(_ pid: pid_t, memory: UInt64) -> ProcessMember {
+            ProcessMember(key: ProcessKey(pid: pid, start: 1), executable: "/opt/homebrew/bin/node", parent: 1, memory: memory, cpu: 10, power: 0.5)
+        }
+        var reading = ProcessGroupReading(kind: .program(vite, role: .program), role: .program)
+        // Pids no process can have, so that none of this Mac's applications is taken for them.
+        for process in [member(.max - 1, memory: 10), member(.max - 2, memory: 30), member(.max - 3, memory: 20)] { reading.add(process) }
+        let monitor = ProcessMonitor(panel: PanelState(), toolsy: elsewhere)
+        let group = try #require(monitor.describe([reading]).first)
+        #expect(group.id == "program:node/vite" && group.name == "vite" && group.interpreter == "node" && group.role == .program)
+        #expect(group.memory == 60 && group.cpu == 30 && group.power == 1.5 && group.processCount == 3)
+        #expect(group.members.map(\.memory) == [30, 20, 10], "the one holding the most memory first")
+        #expect(!group.canQuit && group.applicationPID == nil && group.icon == nil)
     }
 
     @Test func aBundleIsNamedForItsOwnAppNotForOneNestedInIt() {
@@ -471,8 +606,9 @@ struct ProcessMonitorTests {
         monitor.start(for: .memory)
         defer { monitor.stop(for: .memory) }
         try await waitUntil("the first groups") { !monitor.groups.isEmpty }
-        for group in monitor.groups where !group.canQuit {
-            #expect(!monitor.quit(group))
+        // Only looked at: these are the programs of whoever runs the tests.
+        for group in monitor.groups where !group.canQuit && group.role != .toolsy {
+            #expect(ProcessMonitor.application(of: group).map(ProcessMonitor.canQuit) != true, "\(group.id)")
         }
         let finder = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first
         #expect(finder.map(ProcessMonitor.canQuit) != true)

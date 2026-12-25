@@ -23,8 +23,9 @@ models that write mods in [MOD_AUTHORING_FOR_AI.md](MOD_AUTHORING_FOR_AI.md).
 ```
 Package.swift            the app (executable target Toolsy)
 Sources/Toolsy/          App/ (shell, panel, system events, notifications), DesignSystem/,
-                         Dashboard/, System/ (readings, processes, memory optimiser), Mods/
-                         (pages, controls, developer mode), Settings/, Debug/ (scripted runs)
+                         Dashboard/, System/ (readings, processes, memory optimiser, overload
+                         protection), Optimize/ (its page, advice, the Processes page), CleanUp/,
+                         Mods/ (pages, controls, developer mode), Settings/, Debug/ (scripted runs)
 Packages/
   ToolsyShared/          the contract: mod format, command protocol, process runner,
                          PrivilegedExecuting. Foundation only.
@@ -109,6 +110,8 @@ Run/<id>.json     pid and start time of the mod's running service
 Signers/<id>      the public key that signed the installed copy, if it came signed (below)
 Dashboard.json    the dashboard's layout (see below)
 ModPreferences.json  how the user arranges and dresses the mods (see below)
+Settings.json     alerts, overload protection and the programs it leaves alone, updates
+Slowed.json       the programs slowed down now, present only while there are any (see below)
 DeveloperMode     an empty marker file, present while developer mode is on
 ```
 
@@ -253,7 +256,8 @@ command needs administrator access the mod lacks.
 
 `SystemMonitor` samples about once a second, only while the panel is visible, and only the metrics
 of the widgets on the dashboard (`shownMetrics`, set by the dashboard): a metric that is not placed
-costs nothing. Rates (CPU, network, disk) take a fresh baseline whenever sampling starts; slow
+costs nothing. A page that shows readings of its own, such as Optimise, asks for them while it is on
+screen (`startShowing`). Rates (CPU, network, disk) take a fresh baseline whenever sampling starts; slow
 readings are taken less often (battery every 5 seconds, storage every 30, the primary interface's
 name and address every 10 and only while something shows them). A chart's history starts empty with
 its metric, so samples of an earlier opening never read as if they ran on into the new ones. GPU
@@ -262,26 +266,82 @@ its cycles) come from the I/O Registry; the dashboard offers only the metrics th
 primary interface comes from the store's global IPv4 entry, or its IPv6 one on a network without
 IPv4, and the interfaces' localized names are read again when one is asked for that they lack.
 
-`ProcessMonitor` lists the user's apps by memory and CPU for the memory and CPU details. It is
-demand-driven like the system monitor: views that show a list start and stop it (counted, so several
-can want it), and it samples only while one wants it and the panel is visible, every 2.5 seconds, off
-the main thread, with libproc. It groups processes the way a person thinks of apps: everything inside
-one outermost `.app` bundle, XPC services with the app macOS holds responsible for them, and every
-other process on its own. Memory is the physical footprint (Activity Monitor's Memory column), CPU is
-per core. libproc tells a process that is not root nothing about other users' processes, so while a
-CPU list is shown each sample also runs `/bin/ps` (setuid root) once for their CPU time and reads the
-kernel's process table for their owner and start: every other user's process (WindowServer,
-`mds_stores`) is an entry of its own, never quit. Their memory is unknown, so the memory list ranks
-the user's processes alone. It can ask a regular app (not Toolsy or Finder) to quit the normal way,
-after a confirmation in the panel.
+`ProcessMonitor` lists what runs by memory, CPU and energy, for the details of the dashboard, the
+Optimise page and the Processes page. It is demand-driven like the system monitor: views that show a
+list start and stop it (counted, so several can want it), and it samples only while one wants it and
+the panel is visible, every 2.5 seconds, off the main thread, with libproc. It groups processes the
+way a person thinks of them: everything inside one outermost `.app` bundle, XPC services with the
+app macOS holds responsible for them, and outside apps by program (`ProgramNaming`): the
+executable's name, or for an interpreter that of the script it runs, so that three dev servers are
+"vite" and not three rows called "node". For that the arguments of interpreters, and of nothing
+else, are read once per process and dropped at once, for they can hold secrets. A group's id names
+the program, not its processes, so it can be saved. Its role (`ProcessRules`) says what may be done
+to it: apps and programs of the user are theirs to slow down and end; parts of macOS, other users'
+processes and what Toolsy or a mod runs are only shown.
 
-`MemoryOptimizer` drives the memory detail's **Free Up Memory** button. With the helper ready it asks
+Memory is the physical footprint (Activity Monitor's Memory column), CPU is per core, energy is
+what the kernel attributes to a process, in watts, where the Mac tells it. libproc tells a process
+that is not root nothing about other users' processes, so while a CPU list is shown each sample
+also runs `/bin/ps` (setuid root) once for their CPU time and reads the kernel's process table for
+their owner and start. Their memory and energy are unknown, so only the CPU list ranks them.
+
+`MemoryOptimizer` drives the **Free Up Memory** buttons. With the helper ready it asks
 it to reclaim memory (below); with the helper missing or outdated it first asks in the panel and
 installs it through `ModStore`, so the mods' access is refreshed too, and a dismissed password prompt
 is an answer, not an error. The result is measured, before and a second after: what it calls freed
 is the fall of memory used (never negative), what the apps gave back; the cached files are reported
 apart, since clearing them frees nothing the system could not take at once; and the helper reports
 which steps it carried out.
+
+## Optimising the Mac
+
+`ProcessControl` slows programs down and ends them, whoever asks: the pages or overload protection.
+Slowed down is macOS's own background state (`setpriority` with `PRIO_DARWIN_PROCESS` and
+`PRIO_DARWIN_BG`): the lowest priority, the efficiency cores alone on Apple silicon, throttled disk
+and network. Nothing is suspended, for a stopped process holds locks and connections others wait
+for. The state belongs to the process and not to Toolsy, which has consequences:
+
+- It outlives Toolsy. `Slowed.json` is written before anything is slowed down, with the kernel's
+  boot session, and the next launch undoes what it names. Quitting restores everything and waits
+  for it.
+- It is handed down to whatever the process starts and stays there when the parent is restored.
+  Restoring a program therefore looks for its heirs (`SlowedLineage`: parents, process groups,
+  responsibility).
+- A process that is just starting another program can lose the restoring call, so what was restored
+  is looked at again after one and ten seconds.
+- What had it before from somebody else (`taskpolicy`, macOS itself) is not touched. What the user
+  puts into it while something is slowed down cannot always be told apart, and may be taken out of it.
+- What a slowed program runs as root (`sudo`) inherits it, and only root could take it out.
+
+Each process is looked up again by pid, start time and name right before anything is done to it.
+The app in front is never slowed down, and switching to a slowed app lifts it at once
+(`AppActivity`, which follows the workspace's notifications). Every system call goes through
+`ProcessCalls`; a debug run on scratch data gets `SimulatedProcessCalls`, which only pretends.
+
+`OverloadGuard` is overload protection, off until switched on. It has a tolerant ten-second timer
+only while it is on and somebody is at the Mac, and reads two numbers with it: how busy the
+processors are, and the load. Only when those say overload does it sample the processes, with how
+many threads of each wait for a core (`ProcessDemand`): in an overload the CPU a program gets says
+little about what it asks for. `OverloadPolicy` decides, a pure state machine stepped with
+readings: the heaviest first, one step at a time, never what is in front, was used in the last five
+minutes, plays sound, keeps the display on (`PowerAssertions`), carries the network connections of
+others (`ConnectionCarrier`), or is on the user's list. It restores after 30 seconds of calm, and
+waits longer after each relapse.
+
+`Advisor` turns samples into at most four suggestions for the Optimise page, also pure. It
+remembers the last samples, so that nothing comes and goes with every one, and offers for each
+program the one action that helps most. There is no score.
+
+`CleanUpModel` finds and removes files the user can do without, most of which programs make again by
+themselves. `CleanUpCatalogue` is a
+closed list of places below the home folder, each with what it costs to remove; no function that
+deletes takes a path or URL from anywhere else. The engine works with open folders and not paths
+(`OpenFolder`, `O_NOFOLLOW_ANY`), so a link put in the way after the scan leads nowhere.
+`CleanUpRemover` checks that nobody uses an item, moves its contents aside into a hidden folder
+within it, checks again, and only then deletes; if a program was faster, everything goes back. The
+free space reported afterwards is measured, not added up. The user's own home folder can only be
+had in a release build of the app; tests and debug runs get a folder of their own (`<data
+root>/Home`), and one that is, holds or lies in the real one is refused.
 
 ## Alerts, updates and the panel
 
@@ -297,7 +357,8 @@ from the release's files the app's archive `Toolsy-X.Y.Z.zip` and its signature 
 downloads of this repository's releases; a release without them is only linked to. It remembers the
 version that ran last in `Settings.json`, so a newer one says once that Toolsy was updated, and the
 version whose offer the user put away on the dashboard. `UpdateInstaller` installs one (below).
-`ModNotifier` posts both in groups of their own.
+`ModNotifier` posts these, and overload protection's, in groups of their own; clicking one opens
+the page that helps.
 
 The panel closes when nobody can see it: the displays or the Mac going to sleep, the session
 switching to another user. An outside press of the left button closes it on release, and only away
@@ -321,7 +382,8 @@ anything downloaded. Nothing on disk changes until every check has passed:
    minimum macOS this Mac meets; code for the architecture the app runs as; a code signature that
    seals every file of every architecture, and, when the running app is signed by a Developer ID
    team, by the same team.
-4. Toolsy waits until no dialog is open and no mod, helper or memory reclaim is in progress, then the
+4. Toolsy waits until no dialog is open and no mod, helper, memory reclaim, clean-up or quitting of
+   apps is in progress, then the
    new app and the running one swap places in one `renamex_np(RENAME_SWAP)`: either is at the app's
    path at every moment, and the old one goes with the staging folder. The running process keeps what
    it has loaded.
@@ -430,10 +492,13 @@ Removing it (from Settings) needs no password: the helper deletes its own files.
 ## Performance rules
 
 - No polling while the panel is closed, except what an enabled mod explicitly declares or the user has
-  in the menu bar, the disk alert while it is on (every 30 minutes), and the check for updates (about daily, unless off),
-  both coalesced by `NSBackgroundActivityScheduler`.
+  in the menu bar, the disk alert while it is on (every 30 minutes), and the check for updates (about
+  daily, unless off), both coalesced by `NSBackgroundActivityScheduler`; and overload protection while
+  it is on (two numbers about every ten seconds while somebody is at the Mac, processes only in an
+  overload).
 - System metrics are sampled only while the panel is visible, and only those a widget on the
-  dashboard shows; processes only while a list of them is on screen.
+  dashboard or a page shows; processes only while a list of them is on screen, something is slowed
+  down, or overload protection sees an overload.
 - Charts are drawn with paths; no charting framework is loaded.
 - Nothing that changes by itself animates in SwiftUI. A reading that ticks every second replaces
   its text at once (`tickingValue()`), and the motion that is worth seeing, a chart sliding by one

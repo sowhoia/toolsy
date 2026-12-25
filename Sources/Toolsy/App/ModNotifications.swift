@@ -27,12 +27,25 @@ final class ModNotifier: NSObject {
     /// Toolsy's own kinds of notification. Each is a group, as a mod is, named so that no mod's id can take it: ids
     /// have no colon.
     enum Topic: String {
-        /// Alerts about the Mac; a click opens the dashboard.
+        /// Alerts about the Mac; a click opens the page that helps with what the alert is about.
         case alerts = "toolsy:alerts"
+        /// Overload protection slowed something down; a click opens the page that says what, and undoes it.
+        case overload = "toolsy:overload"
         /// A new version of Toolsy; a click opens the dashboard, which offers to install it.
         case update = "toolsy:update"
 
-        var page: PanelPage { .root }
+        /// The page a click on the notification `id` of this group opens.
+        func page(for id: String) -> PanelPage {
+            switch self {
+            case .alerts: MacAlert(rawValue: id)?.page ?? .root
+            case .overload: .optimize
+            case .update: .root
+            }
+        }
+
+        func identifier(for id: String) -> String {
+            "\(rawValue):\(id)"
+        }
     }
 
     let center: any UserNotificationCenter
@@ -85,7 +98,7 @@ final class ModNotifier: NSObject {
         content.body = body
         content.threadIdentifier = topic.rawValue
         do {
-            try await center.add(UNNotificationRequest(identifier: "\(topic.rawValue):\(id)", content: content, trigger: nil))
+            try await center.add(UNNotificationRequest(identifier: topic.identifier(for: id), content: content, trigger: nil))
         } catch {
             logger.error("\(topic.rawValue, privacy: .public): the notification was not shown: \(error.localizedDescription, privacy: .public)")
         }
@@ -139,10 +152,11 @@ final class ModNotifier: NSObject {
         return UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
     }
 
-    /// A click on a notification of the group `thread`: Toolsy's own open their page, a mod's its page.
-    func open(thread: String) async {
+    /// A click on the notification `identifier` of the group `thread`: one of Toolsy's own opens its page, a mod's the
+    /// mod's.
+    func open(thread: String, identifier: String) async {
         if let topic = Topic(rawValue: thread) {
-            openPanel(topic.page)
+            openPanel(topic.page(for: String(identifier.dropFirst(topic.identifier(for: "").count))))
         } else {
             await open(modID: thread)
         }
@@ -165,7 +179,8 @@ extension ModNotifier: UNUserNotificationCenterDelegate {
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
-        await open(thread: response.notification.request.content.threadIdentifier)
+        let request = response.notification.request
+        await open(thread: request.content.threadIdentifier, identifier: request.identifier)
     }
 }
 

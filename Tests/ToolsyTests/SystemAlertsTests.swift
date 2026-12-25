@@ -354,6 +354,33 @@ struct AppSettingsTests {
         #expect(reloaded.alerts == [.heat, .memoryPressure])
     }
 
+    @Test func overloadProtectionAndWhatItLeavesAloneAreSaved() throws {
+        let folder = folder()
+        defer { try? FileManager.default.removeItem(at: folder) }  // best effort: a temporary folder
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appending(path: "Settings.json")
+        #expect(!AppSettings(file: file).overloadProtection, "off until the user switches it on")
+        // As a Toolsy without overload protection wrote it.
+        try Data(#"{"version": 1, "alerts": ["heat"], "checksForUpdates": false}"#.utf8).write(to: file)
+        let settings = AppSettings(file: file)
+        #expect(!settings.overloadProtection)
+        #expect(settings.neverSlowDown.isEmpty)
+        let programs = [ProtectedProgram(id: "program:node/vite", name: "vite"),
+                        ProtectedProgram(id: "/Applications/Xcode.app", name: "Xcode")]
+        settings.overloadProtection = true
+        #expect(AppSettings(file: file).overloadProtection)
+        settings.neverSlowDown = programs
+        let reloaded = AppSettings(file: file)
+        #expect(reloaded.overloadProtection)
+        #expect(reloaded.neverSlowDown == programs, "in the order they were added")
+        #expect(reloaded.alerts == [.heat] && !reloaded.checksForUpdates)
+        // The file is a format: a later Toolsy reads what this one wrote.
+        let json = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        #expect(json["overloadProtection"] as? Bool == true)
+        #expect(json["neverSlowDown"] as? [[String: String]] == [["id": "program:node/vite", "name": "vite"],
+                                                                 ["id": "/Applications/Xcode.app", "name": "Xcode"]])
+    }
+
     @Test func aFileThatCannotBeUsedGivesTheDefaultsAndIsLeftAlone() throws {
         let folder = folder()
         defer { try? FileManager.default.removeItem(at: folder) }  // best effort: a temporary folder

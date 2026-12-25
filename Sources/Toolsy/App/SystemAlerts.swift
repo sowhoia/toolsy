@@ -17,6 +17,16 @@ enum MacAlert: String, CaseIterable {
     static let lowFreeSpace: Int64 = 10_000_000_000
     /// Free space must be back at this before the disk alert can notify again: caches and swap come and go.
     static let recoveredFreeSpace: Int64 = 15_000_000_000
+
+    /// Where the panel helps with what the alert is about.
+    var page: PanelPage {
+        switch self {
+        case .memoryPressure: .optimize
+        case .heat: .processes(by: .cpu)
+        case .lowBattery: .root
+        case .lowDiskSpace: .cleanUp
+        }
+    }
 }
 
 /// A reading of what an alert watches.
@@ -53,16 +63,16 @@ enum AlertCondition: Equatable {
         switch self {
         case .memoryPressure:
             (String(localized: "Memory pressure is high"),
-             String(localized: "Apps may slow down. Toolsy’s Memory details show which apps use the most."))
+             String(localized: "Apps may slow down. Click to see what would help."))
         case .thermal:
             (String(localized: "The Mac is hot"),
-             String(localized: "macOS slows it down to cool it. Toolsy’s CPU details show which apps work the hardest."))
+             String(localized: "macOS slows it down to cool it. Click to see which apps work the hardest."))
         case .battery(let percent, _):
             (String(localized: "Battery is low"),
              String(localized: "\(Format.percent(Double(percent) / 100)) left. Connect the power adapter."))
         case .freeSpace(let bytes):
             (String(localized: "Startup disk is almost full"),
-             String(localized: "\(Format.storage(bytes)) free. Apps may fail to save their work."))
+             String(localized: "\(Format.storage(bytes)) free. Apps may fail to save their work. Click to see what can go."))
         }
     }
 }

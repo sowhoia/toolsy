@@ -6,7 +6,7 @@ import ToolsyShared
 @testable import Toolsy
 
 /// A clock that moves only when the test says so.
-nonisolated private final class ManualClock: Clock, Sendable {
+nonisolated final class ManualClock: Clock, Sendable {
     struct Instant: InstantProtocol {
         var offset: Duration
         func advanced(by duration: Duration) -> Instant { Instant(offset: offset + duration) }

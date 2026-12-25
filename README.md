@@ -9,8 +9,9 @@ their tile and in the menu bar icon's menu, send notifications, and do their wor
 privileges without asking for the password every time.
 
 Toolsy is native (Swift, AppKit, SwiftUI, Liquid Glass on macOS 26), has no third-party dependencies
-and idles at zero CPU: nothing runs while the panel is closed except what a mod or an alert you
-switched on needs, and a check for updates about once a day (which you can switch off).
+and idles at zero CPU: nothing runs while the panel is closed except what a mod, an alert or Overload
+Protection you switched on needs, a clean-up you started, and a check for updates about once a day
+(which you can switch off).
 
 ## Install
 
@@ -51,7 +52,7 @@ the figures (extended, plain, rounded, mono or serif), the style of the gauges a
 mods' tiles, and whether the header names the Mac.
 
 The built-in widgets are CPU, Memory, Battery (on a Mac with one), Network, Storage, GPU and Disk
-Activity. Only the widgets on the dashboard are measured, and only while the panel is open.
+Activity. The dashboard measures only the widgets on it, and only while the panel is open.
 
 Mods can add widgets of their own. A mod's widgets are placed on the dashboard when the mod is
 installed for the first time; afterwards you switch each one on or off on the mod's page or in the
@@ -68,6 +69,49 @@ fall of Memory used, and how far the file cache shrank. That cache is memory mac
 moment anything needs it, so clearing it gains nothing by itself, and the Mac reads those files from
 disk again. It needs Toolsy's administrator helper: the first time, Toolsy asks whether to install
 it, and macOS asks for your password once.
+
+## Optimising the Mac
+
+The gauge button at the top of the dashboard, or **Optimise…** in the menu bar icon's menu, opens a
+page that says in words how the Mac is doing, shows the processor, memory and startup disk, and
+lists what would help. There is no score, and nothing is offered that does not help: each
+suggestion comes with its numbers, what it costs and the one button that does it.
+
+- **Apps not used for a while** that hold memory, to quit together or one by one. Never one that
+  plays sound, keeps the display on or is working.
+- **Programs left running** although what started them has ended, such as development servers of a
+  Terminal window that was closed: which folder they run in, since when and how much they hold, to
+  stop one or all.
+- **A program working hard in the background**, to slow down.
+- **Memory is short**, with what holds the most, and **the startup disk is nearly full**, with the
+  way to Clean Up.
+
+**Processes** lists every app and program by CPU, memory or energy (in watts, where the Mac tells
+it), and searches them. Programs are grouped and named after what they run: “vite · node ×3” rather
+than three rows called node. Click one to see what it is, and to slow it down, quit or stop it, or
+reopen an app that has grown too large. What belongs to macOS or runs as another user is listed
+too, as it is what uses the CPU, and left alone.
+
+**Slow Down** gives a program the lowest priority: on Apple silicon it runs on the efficiency
+cores, and its disk access waits for everybody else's. It goes on working, only slower, without
+heating the Mac or holding up what you do. **Full Speed**, switching to the app, or quitting Toolsy
+brings it back; if Toolsy ever crashes, its next start does. Only what the program runs as root,
+through `sudo`, is out of Toolsy's reach and stays slow until it ends.
+
+**Overload Protection**, off until you switch it on, does that by itself. When far more work is
+waiting than the processor can do, it slows down the programs that ask for the most, never the app
+you are using or have just used, one that plays sound or keeps the display on, or one you told it
+to leave alone, and brings them back once there is room. It says so once, with a notification.
+Programs that run at a low priority already give way by themselves, so it does not count them.
+While nothing is wrong it reads two numbers every ten seconds and nothing else. A command in a
+Terminal window is a program of its own, not a part of Terminal: tell Toolsy to leave it alone if
+you wait for it.
+
+**Clean Up** finds files you can do without: Xcode's build data, the caches of package managers and
+apps, browsers for tests, downloaded models and old logs. Each line says what removing it costs;
+only what comes back by itself or nobody needs any more is ticked. You choose what goes; what a
+running program is using cannot be chosen. It deletes nothing else and nothing without asking, and
+says afterwards how much more free space the disk really has.
 
 ## Alerts
 
@@ -91,8 +135,9 @@ downloaded before you click, and nothing changes until every check has passed:
   exactly that archive;
 - the app in it must be Toolsy in that version, for this Mac and its version of macOS, with an
   intact code signature, by the same Developer ID team once Toolsy is signed with one;
-- Toolsy waits until no dialog is open and no mod or helper is being installed, and the new app
-  takes the old one's place in a single rename, so one or the other is there at every moment.
+- Toolsy waits until no dialog is open, no mod or helper is being installed and no clean-up is
+  removing files, and the new app takes the old one's place in a single rename, so one or the other
+  is there at every moment.
 
 A copy that cannot replace itself (one macOS runs from where it was downloaded, or one in a folder
 you may not change) offers the download instead and says why. The check asks GitHub's API for the
@@ -228,7 +273,8 @@ design and its threat model are described in [docs/ARCHITECTURE.md](docs/ARCHITE
 | `~/Library/Application Support/Toolsy/Signers/` | The key that signed each installed mod, for mods that came signed |
 | `~/Library/Application Support/Toolsy/Dashboard.json` | The dashboard's widgets, the mods' tiles among them, their order and options, and the face of the figures and the style of the gauges |
 | `~/Library/Application Support/Toolsy/ModPreferences.json` | The order of the mods, the hidden ones and those in the menu bar, your groups, the style and place of each list, the size, finish, parts and value of each tile, and the names, colours and icons you gave them |
-| `~/Library/Application Support/Toolsy/Settings.json` | The alerts switched on, whether to check for updates and the version that ran last |
+| `~/Library/Application Support/Toolsy/Settings.json` | The alerts switched on, overload protection and the programs it leaves alone, whether to check for updates and the version that ran last |
+| `~/Library/Application Support/Toolsy/Slowed.json` | The programs slowed down now, so that a crash leaves none of them slow; there only while there are any |
 | `~/Library/Application Support/Toolsy/DeveloperMode` | Present while developer mode is on |
 | `/Library/PrivilegedHelperTools/app.toolsy.helper` | The helper (only after administrator access was set up) |
 | `/Library/LaunchDaemons/app.toolsy.helper.plist` | Its launchd job |

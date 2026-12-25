@@ -5,7 +5,15 @@ import ToolsyShared
 
 private let logger = Logger(subsystem: ToolsyPaths.bundleIdentifier, category: "settings")
 
-/// Toolsy's own choices beyond the dashboard and developer mode: the alerts about the Mac and updates.
+/// A program that overload protection leaves at full speed, because the user said so.
+struct ProtectedProgram: Codable, Hashable, Identifiable {
+    /// The id of its `ProcessGroup`.
+    let id: String
+    /// What it was called when it was added: it need not be running when the list is shown.
+    var name: String
+}
+
+/// Toolsy's own choices beyond the dashboard and developer mode: the alerts about the Mac, overload protection and updates.
 /// Saved in `Settings.json` in the data root after every change, so a debug run on scratch data neither sees nor
 /// changes the user's. One instance lives for the life of the app.
 ///
@@ -18,6 +26,17 @@ final class AppSettings {
     /// The alerts that are on; none until the user switches one on.
     var alerts: Set<MacAlert> {
         didSet { if alerts != oldValue { save() } }
+    }
+
+    /// Whether Toolsy slows down heavy programs in the background while the Mac is overloaded (`OverloadGuard`); off until
+    /// the user switches it on.
+    var overloadProtection: Bool {
+        didSet { if overloadProtection != oldValue { save() } }
+    }
+
+    /// The programs it never slows down, in the order the user added them.
+    var neverSlowDown: [ProtectedProgram] {
+        didSet { if neverSlowDown != oldValue { save() } }
     }
 
     /// Whether Toolsy looks for a new version by itself; on until the user switches it off.
@@ -51,6 +70,8 @@ final class AppSettings {
         let saved = Self.load(file)
         keepsUnusableFile = saved == nil && FileManager.default.fileExists(atPath: file.path(percentEncoded: false))
         alerts = saved?.alerts ?? []
+        overloadProtection = saved?.overloadProtection ?? false
+        neverSlowDown = saved?.neverSlowDown ?? []
         checksForUpdates = saved?.checksForUpdates ?? true
         announcedVersion = saved?.announcedVersion
         dismissedUpdate = saved?.dismissedUpdate
@@ -64,19 +85,23 @@ final class AppSettings {
     private struct SavedSettings: Codable {
         var version: Int
         var alerts: Set<MacAlert>
+        var overloadProtection: Bool
+        var neverSlowDown: [ProtectedProgram]
         var checksForUpdates: Bool
         var announcedVersion: String?
         var dismissedUpdate: String?
         var lastRunVersion: String?
 
         private enum CodingKeys: String, CodingKey {
-            case version, alerts, checksForUpdates, announcedVersion, dismissedUpdate, lastRunVersion
+            case version, alerts, overloadProtection, neverSlowDown, checksForUpdates, announcedVersion, dismissedUpdate, lastRunVersion
         }
 
-        init(version: Int, alerts: Set<MacAlert>, checksForUpdates: Bool, announcedVersion: String?, dismissedUpdate: String?,
-             lastRunVersion: String?) {
+        init(version: Int, alerts: Set<MacAlert>, overloadProtection: Bool, neverSlowDown: [ProtectedProgram],
+             checksForUpdates: Bool, announcedVersion: String?, dismissedUpdate: String?, lastRunVersion: String?) {
             self.version = version
             self.alerts = alerts
+            self.overloadProtection = overloadProtection
+            self.neverSlowDown = neverSlowDown
             self.checksForUpdates = checksForUpdates
             self.announcedVersion = announcedVersion
             self.dismissedUpdate = dismissedUpdate
@@ -87,6 +112,8 @@ final class AppSettings {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             version = try container.decode(Int.self, forKey: .version)
             alerts = Set(try container.decodeIfPresent([String].self, forKey: .alerts)?.compactMap(MacAlert.init(rawValue:)) ?? [])
+            overloadProtection = try container.decodeIfPresent(Bool.self, forKey: .overloadProtection) ?? false
+            neverSlowDown = try container.decodeIfPresent([ProtectedProgram].self, forKey: .neverSlowDown) ?? []
             checksForUpdates = try container.decodeIfPresent(Bool.self, forKey: .checksForUpdates) ?? true
             announcedVersion = try container.decodeIfPresent(String.self, forKey: .announcedVersion)
             dismissedUpdate = try container.decodeIfPresent(String.self, forKey: .dismissedUpdate)
@@ -97,6 +124,8 @@ final class AppSettings {
             var container = encoder.container(keyedBy: CodingKeys.self)
             try container.encode(version, forKey: .version)
             try container.encode(alerts.map(\.rawValue).sorted(), forKey: .alerts)
+            try container.encode(overloadProtection, forKey: .overloadProtection)
+            try container.encode(neverSlowDown, forKey: .neverSlowDown)
             try container.encode(checksForUpdates, forKey: .checksForUpdates)
             try container.encodeIfPresent(announcedVersion, forKey: .announcedVersion)
             try container.encodeIfPresent(dismissedUpdate, forKey: .dismissedUpdate)
@@ -109,8 +138,9 @@ final class AppSettings {
     }
 
     private func save() {
-        let saved = SavedSettings(version: Self.version, alerts: alerts, checksForUpdates: checksForUpdates,
-                                  announcedVersion: announcedVersion, dismissedUpdate: dismissedUpdate, lastRunVersion: lastRunVersion)
+        let saved = SavedSettings(version: Self.version, alerts: alerts, overloadProtection: overloadProtection,
+                                  neverSlowDown: neverSlowDown, checksForUpdates: checksForUpdates, announcedVersion: announcedVersion,
+                                  dismissedUpdate: dismissedUpdate, lastRunVersion: lastRunVersion)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         do {

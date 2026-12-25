@@ -28,31 +28,27 @@ struct ShownWidget: Identifiable {
 /// selected for their options and removed.
 struct DashboardView: View {
     @Environment(SystemMonitor.self) private var monitor
-    @Environment(PanelState.self) private var panel
     @Environment(DashboardStore.self) private var store
     @Environment(ModsModel.self) private var mods
-    @State private var expanded: WidgetID?
     @State private var selected: WidgetID?
 
     var body: some View {
+        @Bindable var store = store
         let widgets = shownWidgets
         Group {
             if widgets.isEmpty, !store.isEditing {
                 EmptyDashboard()
             } else {
-                WidgetGrid(widgets: widgets, expanded: $expanded, selected: $selected)
+                WidgetGrid(widgets: widgets, expanded: $store.expanded, selected: $selected)
             }
         }
-        .onChange(of: panel.isVisible) { _, visible in
-            if !visible { expanded = nil }  // every opening starts collapsed
-        }
-        .onChange(of: expanded) { _, id in
+        .onChange(of: store.expanded, initial: true) { _, id in
             monitor.wantsInterfaceUpdates = id == .builtIn(.network)
         }
-        // Another page takes this view's place and its `expanded` with it.
+        // Another page takes this view's place.
         .onDisappear { monitor.wantsInterfaceUpdates = false }
         .onChange(of: store.isEditing) {
-            expanded = nil
+            store.expanded = nil
             selected = nil
         }
         .onChange(of: Set(widgets.compactMap(\.id.metric)), initial: true) { _, metrics in

@@ -2,9 +2,9 @@ import Foundation
 import Testing
 @testable import Toolsy
 
-private func group(_ id: String, memory: UInt64? = 0, cpu: Double = 0, processes: Int = 1, canQuit: Bool = false) -> ProcessGroup {
+private func group(_ id: String, memory: UInt64? = 0, cpu: Double = 0, power: Double? = nil, processes: Int = 1, canQuit: Bool = false) -> ProcessGroup {
     ProcessGroup(id: id, name: id, icon: nil, memory: memory, cpu: cpu, processCount: processes, canQuit: canQuit,
-                 applicationPID: canQuit ? 1 : nil)
+                 applicationPID: canQuit ? 1 : nil, power: power)
 }
 
 private let megabyte: UInt64 = 1 << 20
@@ -21,12 +21,41 @@ struct ProcessRowTests {
         #expect(digits(153.4) == "153")
         #expect(digits(12.6) == "13")
         #expect(digits(4.4) == "44")
+        #expect(digits(9.97) == "10", "not 10.0 %")
         #expect(digits(0) == "00")
+    }
+
+    @Test func energyIsShownInTenthsOfAWattOrNotAtAll() {
+        let value = { (power: Double?) in ProcessRow(group("a", power: power), measure: .energy).value }
+        let tenths = { (watts: Double) in
+            Measurement(value: watts, unit: UnitPower.watts)
+                .formatted(.measurement(width: .abbreviated, usage: .asProvided, numberFormatStyle: .number.precision(.fractionLength(1))))
+        }
+        #expect(value(2.34) == tenths(2.3) && value(12) == tenths(12))
+        #expect(value(0.9014) == tenths(0.9), "not in thousandths, among others in watts")
+        #expect(value(0.012) == "<" + tenths(0.1) && value(0) == value(0.012))
+        #expect(value(nil) == "—", "unknown is not 0 W")
+        #expect(!ProcessRow(group("a", power: 2, canQuit: true), measure: .energy).offersQuit)
     }
 
     @Test func severalProcessesAreCountedDiscreetly() {
         #expect(ProcessRow(group("a", processes: 1), measure: .memory).processCount == nil)
         #expect(ProcessRow(group("a", processes: 12), measure: .memory).processCount == "×12")
+    }
+
+    @Test func whatRunsAProgramStandsBesideTheirNumber() {
+        var vite = group("vite", processes: 3)
+        #expect(ProcessRow(vite, measure: .cpu).caption == "×3")
+        vite.interpreter = "node"
+        #expect(ProcessRow(vite, measure: .cpu).caption == "node ×3")
+        vite.processCount = 1
+        #expect(ProcessRow(vite, measure: .cpu).caption == "node")
+        #expect(ProcessRow(group("a"), measure: .cpu).caption == nil)
+    }
+
+    @Test func whatHasEndedShowsAndOffersNothing() {
+        let ended = ProcessRow(group("a", memory: 5, cpu: 5, processes: 3, canQuit: true), measure: .memory, hasEnded: true)
+        #expect(ended.value == "—" && ended.caption == nil && !ended.offersQuit)
     }
 
     @Test func onlyAppsThatCanBeAskedToQuitOfferItAndOnlyInTheMemoryList() {
@@ -56,6 +85,10 @@ struct ProcessOrderTests {
         #expect(order([group("a", memory: 1030 * megabyte), group("b", memory: 1000 * megabyte)], after: ["b", "a"]) == ["b", "a"])
         // 20 % more: a moves up.
         #expect(order([group("a", memory: 1200 * megabyte), group("b", memory: 1000 * megabyte)], after: ["b", "a"]) == ["a", "b"])
+        // Watts jump as CPU use does: 0.05 W is not even shown, 25 % is noise.
+        #expect(order([group("a", power: 0.15), group("b", power: 0.10)], after: ["b", "a"], by: .energy) == ["b", "a"])
+        #expect(order([group("a", power: 2.4), group("b", power: 2.0)], after: ["b", "a"], by: .energy) == ["b", "a"])
+        #expect(order([group("a", power: 3.0), group("b", power: 2.0)], after: ["b", "a"], by: .energy) == ["a", "b"])
     }
 
     @Test func newRowsRiseAsFarAsTheyHaveMoreAndGoneRowsLeave() {
@@ -65,6 +98,15 @@ struct ProcessOrderTests {
         // A row far below its old place sinks past several rows at once.
         let shrunk = [group("b", memory: 900 * megabyte), group("c", memory: 800 * megabyte), group("a", memory: 10 * megabyte)]
         #expect(order(shrunk, after: ["a", "b", "c"]) == ["b", "c", "a"])
+    }
+
+    @Test func aRowIsNotHeldBackByOneThatHasALittleLess() {
+        // 2.4 % is hardly more than the 0.5 % right above it, but it is than the rows at rest above that.
+        let ranked = [group("busy", cpu: 2.4), group("light", cpu: 0.5), group("a"), group("b")]
+        #expect(order(ranked, after: ["a", "b", "light", "busy"], by: .cpu) == ["busy", "a", "b", "light"])
+        // It does not pass what has more on the way.
+        let close = [group("top", cpu: 124), group("busy", cpu: 120), group("a", cpu: 100), group("b", cpu: 90)]
+        #expect(order(close, after: ["a", "top", "b", "busy"], by: .cpu) == ["a", "top", "busy", "b"])
     }
 
     @Test func anotherUsersProcessRanksAmongTheUsersAppsByCPU() {

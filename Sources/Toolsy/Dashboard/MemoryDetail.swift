@@ -60,7 +60,7 @@ struct OptimizationMessage: Equatable {
         }
     }
 
-    private init(_ tone: Tone, _ title: String, detail: String? = nil) {
+    init(_ tone: Tone, _ title: String, detail: String? = nil) {
         self.tone = tone
         self.title = title
         self.detail = detail
@@ -141,7 +141,7 @@ private struct MemoryMetricsHeader: View {
 }
 
 /// The "Free Up Memory" button, observing only `MemoryOptimizer` so 1 Hz memory ticks skip it.
-private struct MemoryOptimizeButton: View {
+struct MemoryOptimizeButton: View {
     @Environment(MemoryOptimizer.self) private var optimizer
 
     var body: some View {
@@ -152,7 +152,7 @@ private struct MemoryOptimizeButton: View {
 }
 
 /// The optimisation status banner, observing only `MemoryOptimizer` against the constant installed RAM.
-private struct MemoryOptimizerControls: View {
+struct MemoryOptimizerControls: View {
     @Environment(MemoryOptimizer.self) private var optimizer
 
     var body: some View {
@@ -184,8 +184,10 @@ private struct MemoryFactsGrid: View {
 
 /// The line under the optimise button: what it does, then what it is doing, then what it achieved. It
 /// keeps its height in every state but a longer message's.
-private struct OptimizationStatus: View {
+struct OptimizationStatus: View {
     let message: OptimizationMessage
+    /// Scripts find it by this name, as the Optimise page shows two of them.
+    var anchor = "memory"
     let onDismiss: () -> Void
 
     var body: some View {
@@ -217,7 +219,7 @@ private struct OptimizationStatus: View {
                 .foregroundStyle(.secondary)
                 .help(String(localized: "Dismiss"))
                 .accessibilityLabel(String(localized: "Dismiss"))
-                .debugAnchor("memory-dismiss")
+                .debugAnchor("\(anchor)-dismiss")
             }
         }
         .padding(.vertical, 8)
@@ -232,7 +234,7 @@ private struct OptimizationStatus: View {
         .onChange(of: message) { _, message in
             if let announcement = message.announcement { VoiceOver.announce(announcement) }
         }
-        .debugAnchor("memory-status")
+        .debugAnchor("\(anchor)-status")
     }
 
     private var symbol: String {

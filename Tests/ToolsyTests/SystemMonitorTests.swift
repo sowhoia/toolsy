@@ -56,6 +56,31 @@ struct SystemMonitorTests {
         #expect(monitor.cpuHistory.values.count == 2, "the metrics that stayed keep their charts")
     }
 
+    /// A page that takes the dashboard's place shows readings the dashboard may have no widget for.
+    @Test func aPageHasItsOwnMetricsReadWhileItShowsThem() async throws {
+        let monitor = SystemMonitor()
+        monitor.shownMetrics = [.cpu]
+        monitor.start()
+        defer { monitor.stop() }
+        try await waitUntil("the dashboard's reading") { monitor.cpu != nil }
+        #expect(monitor.memory == nil)
+
+        monitor.startShowing([.cpu, .memory])
+        try await waitUntil("the page's reading") { monitor.memory != nil }
+        #expect(!monitor.cpuHistory.values.isEmpty, "a metric the dashboard shows as well keeps its chart")
+
+        // The next page appears before this one is gone, and wants the same.
+        monitor.startShowing([.memory, .network])
+        monitor.stopShowing([.cpu, .memory])
+        try await waitUntil("the next page's reading") { !monitor.downloadHistory.values.isEmpty }
+        monitor.stopShowing([.memory, .network])
+        try await waitUntil("a sample for the dashboard alone") { monitor.cpuHistory.values.count >= 2 }
+        let samples = monitor.downloadHistory.values.count
+        let before = monitor.cpuHistory.values.count
+        try await waitUntil("another one") { monitor.cpuHistory.values.count > before + 1 }
+        #expect(monitor.downloadHistory.values.count <= samples + 1, "nothing shows the network any more")
+    }
+
     @Test func uptimeIsQuantizedToWholeMinutes() {
         let monitor = SystemMonitor()
         monitor.start()

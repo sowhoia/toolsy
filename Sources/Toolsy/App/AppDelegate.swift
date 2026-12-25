@@ -12,6 +12,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let dashboard: DashboardStore
     let processes: ProcessMonitor
     let memoryOptimizer: MemoryOptimizer
+    /// Slows programs down and ends them, at the user's word or overload protection's.
+    let processControl: ProcessControl
+    let activity: AppActivity
+    let overload: OverloadGuard
+    let advice: AdviceModel
+    let cleanUp: CleanUpModel
     /// Mods' system events and notifications.
     let systemEvents: SystemEventMonitor
     let notifier: ModNotifier
@@ -64,8 +70,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.hasBattery = hasBattery
         dashboard = DashboardStore(file: directories.root.appending(path: "Dashboard.json"), hasBattery: hasBattery)
         mods = ModsModel(store: store, directories: directories, panel: panelState, dashboard: dashboard)
-        processes = ProcessMonitor(panel: panelState)
+        let presence = ToolsyPresence(dataRoot: directories.root)
+        processes = ProcessMonitor(panel: panelState, toolsy: presence)
         memoryOptimizer = MemoryOptimizer(helper: privileged, store: store, panel: panelState)
+        var processCalls: any ProcessCalls = MacProcessCalls()
+        #if DEBUG
+        // Nor does it slow down or end the user's programs.
+        if let dataRoot = options.dataRoot { processCalls = SimulatedProcessCalls(dataRoot: dataRoot) }
+        #endif
+        processControl = ProcessControl(dataRoot: directories.root, calls: processCalls)
+        activity = AppActivity()
+        cleanUp = CleanUpModel(home: options.cleanUpHome, panel: panelState)
         loginItem = LoginItem(canChange: options.managesLoginItem)
         systemEvents = SystemEventMonitor(observing: { store.observedEvents }, post: { store.post($0) })
         notifier = ModNotifier(center: ModNotifier.center(for: options), mods: mods)
@@ -78,10 +93,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             },
             isRefused: { [notifier] askingFirst in await notifier.isRefused(askingFirst: askingFirst) }
         )
+        overload = OverloadGuard(
+            settings: settings, slowing: processControl,
+            sensor: SystemLoadSensor(toolsy: presence, describe: { [processes] in processes.describe($0) },
+                                     lastUse: { [activity] in activity.lastUse(of: $0) }),
+            activity: activity,
+            askToNotify: { [notifier] in Task { _ = await notifier.isRefused(askingFirst: true) } },
+            notify: { [notifier] title, body in
+                Task { await notifier.show(title: title, body: body, topic: .overload, id: "overload") }
+            }
+        )
+        advice = AdviceModel(processes: processes, memoryOptimizer: memoryOptimizer, processControl: processControl,
+                             overload: overload, activity: activity)
         var fetchRelease: () async throws -> (Data, URLResponse) = { try await UpdateCheck.session.data(for: UpdateCheck.request()) }
         var installation = UpdateInstaller.Environment.running(
-            isBusy: { [panelState, mods, memoryOptimizer] in
+            isBusy: { [panelState, mods, memoryOptimizer, cleanUp, processControl] in
                 panelState.dialog != nil || mods.isInstalling || mods.isChangingHelper || memoryOptimizer.isBusy
+                    || cleanUp.isRemoving || AppQuitting.shared.isBusy || !processControl.reopening.isEmpty
             },
             restart: { [options, panelState] bundle in
                 try AppReplacement.relaunch(bundle, after: getpid(), arguments: options.relaunchArguments(openingPanel: panelState.isVisible))
@@ -103,9 +131,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         super.init()
         notifier.openPanel = { [weak self] page in self?.openPanel(on: page) }
         mods.presentPanel = { [weak self] in self?.openPanel(on: nil) }
+        processes.addSampleHandler { [processControl] in processControl.follow($0) }
+        activity.addActivationHandler { [processControl] application in processControl.activated(application) }
         panelState.addVisibilityHandler { [dashboard, updates] visible in
             guard !visible else { return }
             dashboard.isEditing = false  // closing the panel ends editing
+            dashboard.expanded = nil
             updates.dismissUpdated()  // the panel has said that Toolsy was updated
         }
     }
@@ -136,10 +167,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.openPanel(on: nil)
         }
         handleTerminationSignals()
+        // First of all: what an earlier Toolsy that crashed left slowed down must not stay so.
+        processControl.recover()
         // Loading mods reads their folders and restarts services; the menu bar icon does not wait for it.
         mods.start()
         systemEvents.start()
         alerts.start()
+        activity.start()
+        overload.start()
         updates.start()
         loginItem.registerOnFirstLaunch()
         if options.openAtLaunch {
@@ -171,9 +206,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panelController?.hide(animated: false)
         systemEvents.stop()
         alerts.stop()
+        overload.stop()
         updates.stop()
         Task {
+            // Being slowed down would outlast Toolsy.
+            async let restored: Void = processControl.shutdown()
             await mods.shutdown(within: .seconds(4))
+            await restored
             NSApp.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
@@ -258,8 +297,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func makePanelController() -> PanelController {
         let controller = PanelController(state: panelState, options: options, hasBattery: hasBattery, mods: mods,
                                          loginItem: loginItem, dashboard: dashboard, processes: processes,
-                                         memoryOptimizer: memoryOptimizer, alerts: alerts, updates: updates,
-                                         installer: installer)
+                                         memoryOptimizer: memoryOptimizer, processControl: processControl,
+                                         overload: overload, advice: advice, cleanUp: cleanUp, alerts: alerts,
+                                         updates: updates, installer: installer)
         panelController = controller
         return controller
     }
@@ -275,14 +315,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         item.menu = nil
     }
 
-    /// The menu of the menu bar icon: the panel, the listed mods with their switches and quick controls, settings,
-    /// quitting.
+    /// The menu of the menu bar icon: the panel, what would help the Mac, freeing memory, the listed mods with their switches
+    /// and quick controls, settings, quitting.
     func makeMenu() -> NSMenu {
         let menu = NSMenu()
         // A mod whose switch is changing has its item disabled, which autoenabling would undo.
         menu.autoenablesItems = false
         menu.addItem(withTitle: String(localized: "Open Toolsy"), action: #selector(openFromMenu), keyEquivalent: "")
             .image = NSImage(systemSymbolName: MenuBarImage.icon, accessibilityDescription: nil)
+        menu.addItem(withTitle: String(localized: "Optimise…"), action: #selector(openOptimize), keyEquivalent: "")
+            .image = NSImage(systemSymbolName: OptimizeButton.symbol, accessibilityDescription: nil)
+        let freeUp = menu.addItem(withTitle: String(localized: "Free Up Memory"), action: #selector(freeUpMemory), keyEquivalent: "")
+        freeUp.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: nil)
+        freeUp.isEnabled = !memoryOptimizer.isBusy
         let entries = mods.menuEntries
         if !entries.isEmpty {
             menu.addItem(.separator())
@@ -313,6 +358,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func openFromMenu() {
         openPanel(on: .root)
+    }
+
+    @objc private func openOptimize() {
+        openPanel(on: .optimize)
+    }
+
+    /// On the page that shows what it does and what it came to. The panel is open first, as the optimiser may have to ask
+    /// there about its helper.
+    @objc private func freeUpMemory() {
+        openPanel(on: .optimize)
+        memoryOptimizer.optimize()
     }
 
     @objc private func openSettings() {

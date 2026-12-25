@@ -4,23 +4,52 @@ import os
 import ToolsyShared
 
 /// A process by pid and start time: pids are reused, the pair is not.
-nonisolated struct ProcessKey: Hashable, Sendable {
+nonisolated struct ProcessKey: Hashable, Codable, Sendable {
     var pid: pid_t
     /// `ri_proc_start_abstime` for the user's processes. Only root may read that of another user's process, so
     /// theirs is `p_starttime` in microseconds since 1970.
     var start: UInt64
 }
 
-/// What does not change during a process's life, looked up once per process.
-nonisolated struct ProcessIdentity: Sendable, Equatable {
+/// Whose a program is and what it is to Toolsy, which decides what may be done to it. The names are part of the ids of
+/// groups, which are saved (`ProcessRules.id`).
+nonisolated enum ProcessRole: String, Sendable {
+    /// An app of the user's.
+    case app
+    /// A program of the user's outside any app: a command line tool, a script, a server.
+    case program
+    /// A part of macOS running as the user (the Dock, a system agent). Left alone.
+    case system
+    /// A process of another user: root, a system daemon, another account. Toolsy has no say over it.
+    case otherUser
+    /// Toolsy itself and what its mods run.
+    case toolsy
+
+    /// Whether the user can slow it down, quit or stop it from Toolsy.
+    var isControllable: Bool { self == .app || self == .program }
+}
+
+/// One process of a group.
+nonisolated struct ProcessMember: Identifiable, Hashable, Sendable {
+    var key: ProcessKey
     /// The executable's path, or the process name when the path cannot be read.
     var executable: String
-    /// The outermost `.app` bundle the executable lives in.
-    var bundle: String?
-    /// For an XPC service, the process macOS holds responsible for it (the app it serves).
-    var responsible: ProcessKey?
-    /// A process of another user: root, a system daemon, another account.
-    var isOfAnotherUser = false
+    var parent: pid_t
+    /// When it started.
+    var started: Date?
+    /// Physical footprint in bytes; nil for another user's process.
+    var memory: UInt64?
+    /// CPU use since the previous sample: 100 = one core fully busy.
+    var cpu: Double
+    /// What its CPU use took since the previous sample, in watts; nil where this Mac or its owner does not tell.
+    var power: Double?
+    /// It outlived whatever started it: a server a closed terminal or a finished script left behind. Never true for
+    /// what launchd starts by itself, nor for the main process of an app.
+    var isLeftRunning = false
+    /// The kernel's short name of the process. One that has another by now runs another program than this one.
+    var shortName = ""
+
+    var id: ProcessKey { key }
 }
 
 /// One process in one sample.
@@ -32,6 +61,11 @@ nonisolated struct ProcessReading: Sendable {
     var footprint: UInt64?
     /// User plus system time, in mach absolute time units.
     var cpuTime: UInt64
+    /// What it has taken so far, in nanojoules: 0 on a Mac that does not measure it, nil for another user's process.
+    var energy: UInt64?
+    var parent: pid_t = 0
+    /// It was started as a program (`ProcessFacts.hasExecuted`).
+    var hasExecuted = true
 }
 
 /// One group of the latest sample, before the app adds what only the main thread knows (running
@@ -40,25 +74,32 @@ nonisolated struct ProcessGroupReading: Sendable, Equatable {
     enum Kind: Hashable, Sendable {
         /// Everything inside one outermost `.app` bundle, plus the XPC services it is responsible for.
         case bundle(String)
-        /// A process outside any bundle, on its own.
-        case process(ProcessKey, executable: String)
-        /// A process of another user, on its own whatever bundle it runs from.
-        case otherUser(ProcessKey, executable: String)
+        /// Every process outside apps that runs one program in one role. Another user's processes are here whatever bundle
+        /// they run from.
+        case program(ProgramName, role: ProcessRole)
     }
 
     var kind: Kind
+    var role: ProcessRole
     /// The footprints of its processes; nil when none of them could be measured.
     var memory: UInt64?
     /// 100 = one core busy all the time since the previous sample.
-    var cpu: Double
-    var pids: [pid_t]
+    var cpu = 0.0
+    /// The watts of its processes; nil when none of them could be measured.
+    var power: Double?
+    var members: [ProcessMember] = []
 
-    mutating func add(footprint: UInt64?, cpu: Double, pid: pid_t) {
-        if let footprint {
+    var pids: [pid_t] { members.map(\.key.pid) }
+
+    mutating func add(_ member: ProcessMember) {
+        if let footprint = member.memory {
             memory = (memory ?? 0) + footprint
         }
-        self.cpu += cpu
-        pids.append(pid)
+        cpu += member.cpu
+        if let watts = member.power {
+            power = (power ?? 0) + watts
+        }
+        members.append(member)
     }
 }
 
@@ -93,27 +134,28 @@ nonisolated enum ProcessGrouping {
         path.contains(".xpc/")
     }
 
-    /// The group of every process. Plain child processes are never attributed to their parent: a
-    /// compiler started from a terminal is not the terminal.
-    static func kind(of process: ProcessReading, among processes: [ProcessKey: ProcessReading]) -> ProcessGroupReading.Kind {
+    /// The process whose group and role a process shares. Plain child processes are never attributed to their
+    /// parent: a compiler started from a terminal is not the terminal.
+    private static func owner(of process: ProcessReading, among processes: [ProcessKey: ProcessReading]) -> ProcessIdentity {
         if let responsible = process.identity.responsible, responsible != process.key,
            let owner = processes[responsible] {
             // One step only: the responsible process's own group, never its responsible process's.
-            return ownKind(of: owner)
+            return owner.identity
         }
-        return ownKind(of: process)
+        return process.identity
     }
 
-    private static func ownKind(of process: ProcessReading) -> ProcessGroupReading.Kind {
-        if process.identity.isOfAnotherUser {
-            return .otherUser(process.key, executable: process.identity.executable)
-        }
-        return process.identity.bundle.map { .bundle($0) } ?? .process(process.key, executable: process.identity.executable)
+    /// Watts are nanojoules per nanosecond. Nil for a process that was not there before or whose use is not told.
+    static func power(from before: UInt64?, to now: UInt64?, nanoseconds: Double) -> Double? {
+        guard let before, let now, nanoseconds > 0 else { return nil }
+        return now > before ? Double(now - before) / nanoseconds : 0
     }
 
     /// `previous` holds each process's CPU time at `elapsed` mach time units ago; processes missing
-    /// from it started since then, so all their CPU time falls into the interval.
-    static func groups(_ processes: [ProcessReading], previous: [ProcessKey: UInt64], elapsed: UInt64) -> [ProcessGroupReading] {
+    /// from it started since then, so all their CPU time falls into the interval. `previousEnergy` holds what each had taken
+    /// then, `nanoseconds` ago.
+    static func groups(_ processes: [ProcessReading], previous: [ProcessKey: UInt64], elapsed: UInt64,
+                       previousEnergy: [ProcessKey: UInt64] = [:], nanoseconds: Double = 0) -> [ProcessGroupReading] {
         let hasResponsible = processes.contains { $0.identity.responsible != nil }
         let byKey: [ProcessKey: ProcessReading] = hasResponsible
             ? Dictionary(processes.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
@@ -121,15 +163,25 @@ nonisolated enum ProcessGrouping {
         var groups: [ProcessGroupReading.Kind: ProcessGroupReading] = [:]
         groups.reserveCapacity(processes.count)
         for process in processes {
-            let kind = hasResponsible ? kind(of: process, among: byKey) : ownKind(of: process)
+            let owner = hasResponsible ? owner(of: process, among: byKey) : process.identity
             let before = previous[process.key] ?? 0
             let used = process.cpuTime > before ? process.cpuTime - before : 0
-            // CPU time and the interval are both in mach time units, so the timebase cancels out.
-            let cpu = elapsed > 0 ? Double(used) / Double(elapsed) * 100 : 0
-            groups[kind, default: ProcessGroupReading(kind: kind, memory: nil, cpu: 0, pids: [])]
-                .add(footprint: process.footprint, cpu: cpu, pid: process.key.pid)
+            groups[owner.kind, default: ProcessGroupReading(kind: owner.kind, role: owner.role)].add(ProcessMember(
+                key: process.key, executable: process.identity.executable, parent: process.parent,
+                started: process.identity.started, memory: process.footprint,
+                // CPU time and the interval are both in mach time units, so the timebase cancels out.
+                cpu: elapsed > 0 ? Double(used) / Double(elapsed) * 100 : 0,
+                power: power(from: previousEnergy[process.key], to: process.energy, nanoseconds: nanoseconds),
+                isLeftRunning: ProcessRules.isLeftRunning(process), shortName: process.identity.shortName
+            ))
         }
-        return Array(groups.values)
+        return groups.values.map { group in
+            guard case .bundle(let app) = group.kind, group.members.contains(where: \.isLeftRunning),
+                  ProcessRules.isRunning(app: app, group.members) else { return group }
+            var group = group
+            for index in group.members.indices { group.members[index].isLeftRunning = false }
+            return group
+        }
     }
 
     /// The CPU time of each of `processes` when the previous sample was taken at `previousTime`, given what that
@@ -293,8 +345,10 @@ nonisolated enum PSOutput {
 /// refuses CPU time and footprint alike. On request the CPU time of those is read from `ps`, at the cost of a
 /// short-lived process per sample; their footprint stays unknown.
 actor ProcessSampler {
+    private let identification: ProcessIdentification
     private var identities: [ProcessKey: ProcessIdentity] = [:]
     private var previousCPU: [ProcessKey: UInt64] = [:]
+    private var previousEnergy: [ProcessKey: UInt64] = [:]
     private var previousTime: UInt64?
     /// When the previous sample listed other users' processes, and their CPU times then.
     private var previousOtherUsers: (time: UInt64, wallTime: UInt64, cpu: [ProcessKey: UInt64])?
@@ -306,9 +360,13 @@ actor ProcessSampler {
 
     private static let logger = Logger(subsystem: ToolsyPaths.bundleIdentifier, category: "processes")
 
+    init(toolsy: ToolsyPresence = ToolsyPresence()) {
+        identification = ProcessIdentification(toolsy: toolsy)
+    }
+
     /// The groups since the previous call. `startingOver` forgets the previous call and only records the
-    /// baseline for CPU use, returning nil. With `includingOtherUsers` every process of another user is a group
-    /// of its own, once two samples in a row have listed them: CPU use is the change between two listings.
+    /// baseline for CPU use, returning nil. With `includingOtherUsers` the processes of other users are in groups
+    /// of their own, once two samples in a row have listed them: CPU use is the change between two listings.
     func sample(startingOver: Bool = false, includingOtherUsers: Bool = false) async -> [ProcessGroupReading]? {
         // The only suspension, before anything of the sampler is read: a sample that ends after its task was
         // cancelled changes nothing.
@@ -316,10 +374,11 @@ actor ProcessSampler {
         if Task.isCancelled { return nil }
         if startingOver { previousTime = nil }
         let now = mach_absolute_time()
-        let (processes, others) = readProcesses(otherUsers: listing?.processes ?? [])
+        let (processes, others) = readProcesses(otherUsers: listing?.processes ?? [], at: now)
         let previousOthers = previousOtherUsers
         defer {
             previousCPU = Self.cpuTimes(of: processes)
+            previousEnergy = Self.energies(of: processes)
             previousOtherUsers = listing.map { ($0.time, $0.wallTime, Self.cpuTimes(of: others)) }
             previousTime = now
         }
@@ -327,7 +386,8 @@ actor ProcessSampler {
         let ownElapsed = now > previousTime ? now - previousTime : 0
         var groups = ProcessGrouping.groups(
             processes, previous: ProcessGrouping.baseline(of: processes, previous: previousCPU, previousTime: previousTime),
-            elapsed: ownElapsed
+            elapsed: ownElapsed, previousEnergy: previousEnergy,
+            nanoseconds: Double(ownElapsed) * Double(Self.timebase.numer) / Double(Self.timebase.denom)
         )
         if let listing, let previousOthers {
             let otherElapsed = listing.time > previousOthers.time ? listing.time - previousOthers.time : 0
@@ -343,49 +403,63 @@ actor ProcessSampler {
         Dictionary(processes.map { ($0.key, $0.cpuTime) }, uniquingKeysWith: { first, _ in first })
     }
 
+    /// What each process has taken so far. Nothing on a Mac that does not measure it, where every process says 0.
+    private static func energies(of processes: [ProcessReading]) -> [ProcessKey: UInt64] {
+        guard processes.contains(where: { ($0.energy ?? 0) > 0 }) else { return [:] }
+        let known = processes.compactMap { process in process.energy.map { (process.key, $0) } }
+        return Dictionary(known, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// How long a program is given to become what it stays, before it is looked at a second and last time.
+    private static let settling = machTime(centiseconds: 1_000)
+
     /// The user's processes, and the processes of other users from `listing` with what is known of them.
-    private func readProcesses(otherUsers listing: [ListedProcess]) -> (own: [ProcessReading], others: [ProcessReading]) {
-        let pidCount = userPIDCount()
+    private func readProcesses(otherUsers listing: [ListedProcess],
+                               at now: UInt64) -> (own: [ProcessReading], others: [ProcessReading]) {
+        let pidCount = ProcessFacts.listUserProcesses(into: &pidBuffer)
         var readings: [ProcessReading] = []
         readings.reserveCapacity(pidCount)
-        var newKeys: Set<ProcessKey> = []
+        var newcomers: [ProcessIdentification.Newcomer] = []
         for index in 0..<pidCount {
             let pid = pidBuffer[index]
-            guard pid > 0, let usage = Self.usage(of: pid) else { continue }  // exited meanwhile
+            // Without either it has ended meanwhile.
+            guard pid > 0, let usage = Self.usage(of: pid), let facts = ProcessFacts(of: pid) else { continue }
             let key = ProcessKey(pid: pid, start: usage.ri_proc_start_abstime)
+            let known = identities[key]
+            let isSettled = now > key.start && now - key.start > Self.settling
             let identity: ProcessIdentity
-            if let known = identities[key] {
+            if let known, ProcessIdentification.isCurrent(known, shortName: facts.shortName, isSettled: isSettled) {
                 identity = known
             } else {
                 guard let executable = executable(of: pid) else { continue }
-                identity = ProcessIdentity(executable: executable, bundle: ProcessGrouping.outermostBundle(of: executable))
-                newKeys.insert(key)
+                identity = ProcessIdentity(executable: executable)
+                newcomers.append(.init(index: readings.count, facts: facts, known: known, isSettled: isSettled))
             }
-            readings.append(ProcessReading(key: key, identity: identity, footprint: usage.ri_phys_footprint,
-                                           cpuTime: usage.ri_user_time + usage.ri_system_time))
+            readings.append(ProcessReading(
+                key: key, identity: identity, footprint: usage.ri_phys_footprint,
+                cpuTime: usage.ri_user_time + usage.ri_system_time, energy: usage.ri_energy_nj,
+                parent: facts.parent, hasExecuted: facts.hasExecuted
+            ))
         }
-        // Responsibility is resolved once the start times of this sample are known, so that a reused
-        // pid cannot be mistaken for the process that was responsible.
-        let startByPID: [pid_t: UInt64] = newKeys.isEmpty
-            ? [:]
-            : Dictionary(readings.map { ($0.key.pid, $0.key.start) }, uniquingKeysWith: { first, _ in first })
+        identification.identify(newcomers, in: &readings, executable: executable)
         var fresh: [ProcessKey: ProcessIdentity] = [:]
         fresh.reserveCapacity(readings.count + listing.count)
-        for index in readings.indices {
-            let key = readings[index].key
-            if !newKeys.isEmpty, newKeys.contains(key), ProcessGrouping.isXPCService(readings[index].identity.executable),
-               let responsiblePID = Self.responsiblePID(for: key.pid), let start = startByPID[responsiblePID] {
-                readings[index].identity.responsible = ProcessKey(pid: responsiblePID, start: start)
-            }
-            fresh[key] = readings[index].identity
+        for reading in readings {
+            fresh[reading.key] = reading.identity
         }
         var others: [ProcessReading] = []
         others.reserveCapacity(listing.count)
         for process in listing {
-            let identity = identities[process.key]
-                ?? ProcessIdentity(executable: executable(of: process.key.pid) ?? process.name, isOfAnotherUser: true)
+            let identity: ProcessIdentity
+            if let known = identities[process.key], known.shortName == process.name {
+                identity = known
+            } else {
+                identity = .ofAnotherUser(executable: executable(of: process.key.pid) ?? process.name, shortName: process.name,
+                                          started: Date(timeIntervalSince1970: Double(process.key.start) / 1_000_000))
+            }
             fresh[process.key] = identity
-            others.append(ProcessReading(key: process.key, identity: identity, footprint: nil, cpuTime: process.cpuTime))
+            others.append(ProcessReading(key: process.key, identity: identity, footprint: nil, cpuTime: process.cpuTime,
+                                         parent: process.parent))
         }
         // Only processes that still exist stay cached.
         identities = fresh
@@ -398,6 +472,7 @@ actor ProcessSampler {
         var key: ProcessKey
         /// The kernel's name of the process, for when its path cannot be read.
         var name: String
+        var parent: pid_t
         /// In mach absolute time units.
         var cpuTime: UInt64
     }
@@ -475,6 +550,7 @@ actor ProcessSampler {
                 listed.append(ListedProcess(
                     key: ProcessKey(pid: pid, start: Self.microseconds(info.kp_proc.p_un.__p_starttime)),
                     name: name,
+                    parent: info.kp_eproc.e_ppid,
                     cpuTime: Self.machTime(centiseconds: centiseconds)
                 ))
             }
@@ -527,28 +603,8 @@ actor ProcessSampler {
 
     // MARK: libproc
 
-    private func userPIDCount() -> Int {
-        let uid = getuid()
-        if pidBuffer.isEmpty {
-            // Asked for the size once, with room for processes started since.
-            let needed = proc_listpids(UInt32(PROC_UID_ONLY), uid, nil, 0)
-            guard needed > 0 else { return 0 }
-            pidBuffer = [pid_t](repeating: 0, count: Int(needed) / MemoryLayout<pid_t>.size + 64)
-        }
-        for _ in 0..<3 {
-            let capacityBytes = Int32(pidBuffer.count * MemoryLayout<pid_t>.size)
-            let bytes = pidBuffer.withUnsafeMutableBytes {
-                proc_listpids(UInt32(PROC_UID_ONLY), uid, $0.baseAddress, capacityBytes)
-            }
-            guard bytes > 0 else { return 0 }
-            let count = Int(bytes) / MemoryLayout<pid_t>.size
-            if count < pidBuffer.count {
-                return count
-            }
-            pidBuffer = [pid_t](repeating: 0, count: pidBuffer.count * 2)
-        }
-        return pidBuffer.count
-    }
+    /// Whether this Mac measures what each process takes. An Intel Mac says 0 for all, the running Toolsy included.
+    static let tellsEnergy = usage(of: getpid()).map { $0.ri_energy_nj > 0 } ?? false
 
     /// The key of a running process of this user; nil when there is none with this pid.
     static func key(of pid: pid_t) -> ProcessKey? {
@@ -579,22 +635,5 @@ actor ProcessSampler {
             let text = String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
             return text.isEmpty ? nil : text
         }
-    }
-
-    private typealias ResponsibilityFunction = @convention(c) (pid_t) -> pid_t
-
-    /// `responsibility_get_pid_responsible_for_pid` is exported by libsystem but declared in no public
-    /// header, so it is looked up at run time; without it XPC services form groups of their own.
-    private static let responsibility: ResponsibilityFunction? = {
-        // RTLD_DEFAULT, which Swift does not import: search every loaded image.
-        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "responsibility_get_pid_responsible_for_pid") else {
-            return nil
-        }
-        return unsafeBitCast(symbol, to: ResponsibilityFunction.self)
-    }()
-
-    private static func responsiblePID(for pid: pid_t) -> pid_t? {
-        guard let responsible = responsibility?(pid), responsible > 0, responsible != pid else { return nil }
-        return responsible
     }
 }

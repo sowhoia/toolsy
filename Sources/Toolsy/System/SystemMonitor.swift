@@ -145,7 +145,7 @@ actor SystemSamplerEngine {
 }
 
 /// Samples the Mac about once a second while the panel is visible and not at all otherwise, and
-/// only the metrics something on the dashboard shows (`shownMetrics`).
+/// only the metrics something on the dashboard (`shownMetrics`) or on another page (`startShowing`) shows.
 ///
 /// Readings are kept when sampling stops, so reopening the panel shows the last values at once
 /// instead of zeros; each start takes a fresh baseline for the rate-based readings (CPU,
@@ -202,17 +202,44 @@ final class SystemMonitor {
         }
     }
 
-    /// The metrics a widget on the dashboard shows; nothing else is sampled. One that is added while
-    /// sampling runs is read (or, for a rate, gets its baseline) at once.
+    /// The metrics a widget on the dashboard shows. One that is added while sampling runs is read (or, for a
+    /// rate, gets its baseline) at once.
     @ObservationIgnored var shownMetrics: Set<SystemMetric> = [] {
+        didSet { sampledMetrics = shownMetrics.union(pageMetrics.keys) }
+    }
+
+    /// How many views of other pages show each metric. Counted, because the page that arrives appears before the one
+    /// it replaces is gone.
+    @ObservationIgnored private var pageMetrics: [SystemMetric: Int] = [:]
+
+    /// A view outside the dashboard shows `metrics` until the matching `stopShowing(_:)`, whether or not the
+    /// dashboard has a widget for them.
+    func startShowing(_ metrics: Set<SystemMetric>) {
+        for metric in metrics { pageMetrics[metric, default: 0] += 1 }
+        sampledMetrics = shownMetrics.union(pageMetrics.keys)
+    }
+
+    func stopShowing(_ metrics: Set<SystemMetric>) {
+        for metric in metrics {
+            guard let count = pageMetrics[metric] else {
+                assertionFailure("SystemMonitor.stopShowing(_:) without a matching startShowing(_:)")
+                continue
+            }
+            pageMetrics[metric] = count > 1 ? count - 1 : nil
+        }
+        sampledMetrics = shownMetrics.union(pageMetrics.keys)
+    }
+
+    /// Everything something on screen shows; nothing else is sampled.
+    @ObservationIgnored private var sampledMetrics: Set<SystemMetric> = [] {
         didSet {
             guard isRunning else { return }
-            let added = shownMetrics.subtracting(oldValue)
-            if !shownMetrics.contains(.storage) {
+            let added = sampledMetrics.subtracting(oldValue)
+            if !sampledMetrics.contains(.storage) {
                 storageTask?.cancel()
                 storageTask = nil
             }
-            pendingAddedMetrics.formIntersection(shownMetrics)
+            pendingAddedMetrics.formIntersection(sampledMetrics)
             guard !added.isEmpty else { return }
             clearHistories(for: added)
             if added.contains(.storage) {
@@ -262,7 +289,7 @@ final class SystemMonitor {
         updateUptime()
         sessionGeneration &+= 1
         let gen = sessionGeneration
-        let initialMetrics = shownMetrics.subtracting([.storage])
+        let initialMetrics = sampledMetrics.subtracting([.storage])
         samplingTask = Task { [weak self, engine] in
             let initial = await engine.begin(metrics: initialMetrics, generation: gen, resetAll: true)
             if let self {
@@ -287,7 +314,7 @@ final class SystemMonitor {
                 tick += 1
                 guard let params: (shown: Set<SystemMetric>, wantsInterface: Bool) = {
                     guard let self, self.sessionGeneration == gen else { return nil }
-                    return (self.shownMetrics, self.wantsInterfaceUpdates)
+                    return (self.sampledMetrics, self.wantsInterfaceUpdates)
                 }() else {
                     await engine.stop(generation: gen)
                     return
@@ -312,7 +339,7 @@ final class SystemMonitor {
                 }
             }
         }
-        if shownMetrics.contains(.storage) {
+        if sampledMetrics.contains(.storage) {
             refreshStorage()
         }
     }
@@ -335,7 +362,7 @@ final class SystemMonitor {
     }
 
     private func refreshStorage() {
-        guard isRunning, shownMetrics.contains(.storage) else { return }
+        guard isRunning, sampledMetrics.contains(.storage) else { return }
         let gen = sessionGeneration
         let readStorage = self.readStorage
         storageTask?.cancel()
@@ -349,7 +376,7 @@ final class SystemMonitor {
             }
             await MainActor.run { [weak self] in
                 guard let self, !Task.isCancelled, self.isRunning, self.sessionGeneration == gen,
-                      self.shownMetrics.contains(.storage) else { return }
+                      self.sampledMetrics.contains(.storage) else { return }
                 if let reading, self.storage != reading {
                     self.storage = reading
                 }

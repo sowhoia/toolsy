@@ -5,7 +5,8 @@ import ToolsyShared
 ///
 ///     --open                 open the panel at launch
 ///     --keep-open            never close the panel on focus loss, outside clicks or Esc
-///     --page <name>          start on a page: root, settings or mod:<id> (debug builds: also gallery)
+///     --page <name>          start on a page: root, optimize, processes, clean-up, settings or mod:<id>
+///                            (debug builds: also gallery)
 ///     --appearance <name>    force light or dark for this app only
 ///     --simulate-no-battery  show the dashboard of a Mac without a battery
 ///
@@ -43,12 +44,15 @@ struct LaunchOptions {
             case "--page":
                 switch remaining.popFirst() {
                 case "root": startPage = .root
+                case "optimize": startPage = .optimize
+                case "processes": startPage = .processes()
+                case "clean-up": startPage = .cleanUp
                 case "settings": startPage = .settings
                 #if DEBUG
                 case "gallery": startPage = .gallery
                 #endif
                 case let page? where page.hasPrefix("mod:"): startPage = .mod(String(page.dropFirst(4)))
-                case let other: Self.warn("--page expects root, settings or mod:<id>, got \(other ?? "nothing")")
+                case let other: Self.warn("--page expects root, optimize, processes, clean-up, settings or mod:<id>, got \(other ?? "nothing")")
                 }
             case "--appearance":
                 switch remaining.popFirst() {

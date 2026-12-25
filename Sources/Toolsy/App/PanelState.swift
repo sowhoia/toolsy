@@ -5,6 +5,12 @@ import SwiftUI
 /// top of it. Add a case here to add a page (and its view in `PanelRootView.page(for:)`).
 enum PanelPage: Hashable, Sendable {
     case root
+    /// How the Mac is doing and what would help it.
+    case optimize
+    /// Every app and program that runs, the heaviest by `measure` first, and what can be done about it. `showing` is unfolded.
+    case processes(by: ProcessMeasure = .cpu, showing: ProcessGroup.ID? = nil)
+    /// Files that can go because something makes them again.
+    case cleanUp
     case settings
     #if DEBUG
     case gallery

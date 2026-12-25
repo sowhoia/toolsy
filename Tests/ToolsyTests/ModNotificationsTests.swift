@@ -157,23 +157,36 @@ struct ModNotifierTests {
         let fixture = try Fixture(center: FakeCenter(status: .authorized), notifying: [:])
         await fixture.notifier.show(title: "Memory pressure is high", body: "Apps may slow down.", topic: .alerts, id: "memoryPressure")
         await fixture.notifier.show(title: "Memory pressure is high", body: "Apps may slow down.", topic: .alerts, id: "memoryPressure")
+        await fixture.notifier.show(title: "Toolsy slowed down node", body: "The Mac was overloaded.", topic: .overload, id: "episode")
         await fixture.notifier.show(title: "Toolsy 1.2.0 is available", body: "Click to update.", topic: .update, id: "1.2.0")
         let added = fixture.center.added
-        #expect(added.map(\.content.threadIdentifier) == ["toolsy:alerts", "toolsy:alerts", "toolsy:update"])
-        #expect(added.map(\.identifier) == ["toolsy:alerts:memoryPressure", "toolsy:alerts:memoryPressure", "toolsy:update:1.2.0"],
+        #expect(added.map(\.content.threadIdentifier) == ["toolsy:alerts", "toolsy:alerts", "toolsy:overload", "toolsy:update"])
+        #expect(added.map(\.identifier) == ["toolsy:alerts:memoryPressure", "toolsy:alerts:memoryPressure", "toolsy:overload:episode",
+                                            "toolsy:update:1.2.0"],
                 "an alert that comes back replaces its earlier notification")
         #expect(added.allSatisfy { $0.content.sound == nil })
-        for group in ["toolsy:alerts", "toolsy:update"] {
+        for group in ["toolsy:alerts", "toolsy:overload", "toolsy:update"] {
             #expect(!ModManifest.isValidID(group), "no mod can take the group \(group)")
         }
 
         fixture.mods.start()
-        await fixture.notifier.open(thread: "toolsy:alerts")
-        await fixture.notifier.open(thread: "toolsy:update")
-        await fixture.notifier.open(thread: "gone")
+        for request in added.dropFirst() {
+            await fixture.notifier.open(thread: request.content.threadIdentifier, identifier: request.identifier)
+        }
+        await fixture.notifier.open(thread: "gone", identifier: UUID().uuidString)
         // A new version is offered on the dashboard, where the panel opens.
-        #expect(fixture.opened == [.root, .root, nil])
+        #expect(fixture.opened == [.optimize, .optimize, .root, nil])
         await fixture.cleanUp()
+    }
+
+    @Test func anAlertOpensThePageThatHelpsWithIt() {
+        func page(_ alert: MacAlert) -> PanelPage { ModNotifier.Topic.alerts.page(for: alert.rawValue) }
+        #expect(page(.memoryPressure) == .optimize)
+        #expect(page(.heat) == .processes(by: .cpu))
+        #expect(page(.lowDiskSpace) == .cleanUp)
+        #expect(page(.lowBattery) == .root)
+        // A notification of another version of Toolsy may name an alert this one does not know.
+        #expect(ModNotifier.Topic.alerts.page(for: "flood") == .root)
     }
 
     @Test func aRefusalIsReadWithoutAskingOrAskedFor() async throws {

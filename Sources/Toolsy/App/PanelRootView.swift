@@ -70,6 +70,9 @@ struct PanelRootView: View {
     private func page(for page: PanelPage) -> some View {
         switch page {
         case .root: RootPage()
+        case .optimize: OptimizePage()
+        case .processes(let measure, let group): ProcessesPage(by: measure, showing: group)
+        case .cleanUp: CleanUpPage()
         case .settings: SettingsPage()
         #if DEBUG
         case .gallery: GalleryPage()

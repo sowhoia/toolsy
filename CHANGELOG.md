@@ -7,6 +7,25 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Optimising the Mac
+
+- **Optimise**, a new page behind the gauge button of the dashboard: how the Mac is doing in words,
+  and what would help it, each suggestion with its numbers and the one button that does it: apps
+  not used for a while, programs left running, a busy program in the background, short memory, a
+  full disk.
+- **Processes**, a new page with everything that runs, by CPU, memory or energy, with a search.
+  Programs outside apps are grouped and named after what they run (“vite · node ×3”). Slow one
+  down, quit or stop it, or reopen an app.
+- **Slow Down** gives a program the lowest priority and, on Apple silicon, the efficiency cores
+  alone. It goes on working; switching to it or quitting Toolsy brings it back to full speed.
+- **Overload Protection**, off until you switch it on, slows down the heaviest programs in the
+  background while far more work is waiting than the Mac can do, and brings them back by itself.
+- **Clean Up** removes caches, build products, browsers for tests and old logs, and says of each
+  what removing it costs.
+  It deletes nothing without asking, leaves alone what is in use, and measures what the disk has
+  gained.
+- The alerts about memory, heat and the disk open the page that helps.
+
 ### Dashboard
 
 - A new look. A tile is an instrument: the scale of a gauge runs along the tile's own edge, a line

@@ -49,6 +49,7 @@ struct RootPage: View {
                     .keyboardShortcut(.defaultAction)
                     .debugAnchor("edit-done")
             } else {
+                OptimizeButton()
                 IconButton("square.grid.2x2", label: String(localized: "Customise")) { setEditing(true) }
                     .debugAnchor("edit-widgets")
                 IconButton("gearshape", label: String(localized: "Settings")) { panel.push(.settings) }

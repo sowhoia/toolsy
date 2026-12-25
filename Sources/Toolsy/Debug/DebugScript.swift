@@ -27,6 +27,14 @@ import ToolsyShared
 ///     dashboard edit|look|done|reset|print|add <widget>|remove <widget>|move <widget> <index>
 ///               size <widget> small|medium|wide|tall|large|style <widget> line|area|bar|edge|scale|level|dial|unit <widget> bytes|bits
 ///               deviceline on|off|figures wide|plain|rounded|mono|serif|gauges edge|scale|level|dial
+///     optimize condition smooth|busy|overloaded|hot|memory|pressure|disk|disk-full|real (how the Mac is said to be doing)
+///     optimize advice disk|disk-full|memory|busy|left-running|crowd|idle|idle-one…|none|real (the suggestions, about the
+///              largest programs, to which everything is only pretended; crowd is 300 made-up ones. `busy:<name>` and
+///              `left-running:<name>` are about the test programs in `Programs` beside the data root whose names begin so,
+///              which are really slowed down and ended)
+///     optimize slow <count> [overload]|protect <count> (the largest programs)|scan (as on the Clean Up page)
+///     optimize quit freed|same|still-open [still-open] (what quitting apps is said to have come to)
+///     optimize menu <index>          (chooses that item of the menu bar icon's menu)
 ///     modlist print|style grid|compact|icons|hide <mod>|show <mod>|move <mod> <position>|size <mod> <size>
 ///             look <mod> <json>|look <mod> reset|finish quiet|tinted|solid|outline
 ///             part <mod> status|controls|reading (shows or leaves out)|place aboveDashboard|belowDashboard
@@ -40,11 +48,19 @@ import ToolsyShared
 ///     update check|install|wait|print (Check Now; start installing the release found; wait until that has
 ///                                     failed or restarts Toolsy; print what the check found and the installation)
 ///
-/// Pages are root, settings, gallery, mod:<id> and appearance:<id>. Anchors are the names given with `debugAnchor`
+/// Pages are root, optimize, processes, clean-up, settings, gallery, mod:<id> and appearance:<id>. Anchors are the names given with `debugAnchor`
 /// (`tile:<id>`, `tile-switch:<id>`, `tile-listed:<id>`, `tile-option-size`, `widget:<widget>`, `widget-remove:<widget>`,
 /// `gallery:<widget>`, `edit-widgets`, `edit-done`, `option-size`, `fold:<section title>`, `widget-switch:<widget>`, `mod-reload`, `recent-runs`, `detail:memory`,
-/// `memory-optimize`, `memory-status`, `memory-dismiss`, `process-list:memory|cpu`, `process-quit:<n>` for the n-th quit
-/// control of the list, …; a widget is `cpu`, `gpu`, … or `mod:<mod>/<widget>`); a mod's control is `<id>/<index path>`
+/// `memory-optimize`, `memory-status`, `memory-dismiss`, `process-list:memory|cpu|energy`, `process-list-all:<measure>`,
+/// `process-open:<measure>:<n>` for the n-th row of that list, `process-quit:<n>` for the n-th quit control of the memory list,
+/// …; a widget is `cpu`, `gpu`, … or `mod:<mod>/<widget>`). Those of the Processes page are `processes-search`,
+/// `processes-search-clear`, `processes-measure`, `processes-list`, `processes-all`, `process-row:<n>`, `process-detail`, and in
+/// that `process-pace` (Slow Down or Full Speed), `process-end` (Quit or Stop), `process-more` (a native menu, which would block
+/// the script) and `process-stop:<n>` on the n-th line. Those of the Optimise page, which the header's `optimize` opens, are
+/// `condition`, `condition-headline`, `advice:<id>` with `advice-action:disk|memory|busy|left-running|idle`,
+/// `advice-unfold:left-running|idle`, `advice-memory:<n>`, `idle-quit:<n>`, `left-stop:<n>` and `left-show-all`, `quit-status`,
+/// `quit-dismiss`, `slowed`, `full-speed:<n>`, `full-speed-all`, `overload`, `overload-switch`, `overload-status`,
+/// `unprotect:<n>`, `ways-on` and `way:processes|clean-up|login-items`. A mod's control is `<id>/<index path>`
 /// or found by a field,
 /// `<id>:bind=<key>`, `<id>:command=<name>`, `<id>:label=<text>`. `clickat` takes fractions of the
 /// anchor's width and height from its top left; `drag` positions are fractions of its width along
@@ -52,6 +68,11 @@ import ToolsyShared
 /// like `clickat`'s and `moveto` drags it elsewhere, so a pressed or dragged control can be captured;
 /// `release` lets go. `capture` with an anchor captures only that control. `set` and `run` go through
 /// the same model calls as the controls (for the menu picker, whose native menu would block the script).
+/// The Clean Up page has `cleanup-scan` (scans again, or stops a scan), `cleanup-status` (its top tile),
+/// `cleanup-place:<place>` (chooses a place that is one thing, unfolds any other), `cleanup-check:<place>` (the check box of
+/// one that unfolds), `cleanup-item:<place>/<n>`, `cleanup-show-all:<place>`, `cleanup-remove`, `cleanup-stop`,
+/// `cleanup-skipped` and `cleanup-done`; a place is an id of `CleanUpCatalogue` (`npm`, `derived-data`, …).
+/// `storage-cleanup` is the way there from the storage detail.
 /// `event wake` posts the workspace's wake notification inside this process, so it travels the way a real
 /// wake does (and does nothing unless a mod listens); the other events go to the store directly. A debug run
 /// prints each notification a mod gives (`NOTIFY`) instead of showing it; `notifications` lists them again.
@@ -271,6 +292,8 @@ extension DebugScript {
                 try await Task.sleep(for: .milliseconds(300))
             case "dashboard":
                 try await dashboard(arguments)
+            case "optimize":
+                try await optimize(arguments)
             case "modlist":
                 try await modList(rest)
             case "statusmenu":
@@ -332,6 +355,9 @@ extension DebugScript {
         func page(_ name: String) throws -> PanelPage {
             switch name {
             case "root": return .root
+            case "optimize": return .optimize
+            case "processes": return .processes()
+            case "clean-up": return .cleanUp
             case "settings": return .settings
             case "gallery": return .gallery
             case let mod where mod.hasPrefix("mod:"): return .mod(String(mod.dropFirst(4)))

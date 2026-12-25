@@ -43,6 +43,19 @@ private struct CPUMetricsBody: View {
 // MARK: Battery
 
 struct BatteryDetail: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            BatteryMetrics()
+            if ProcessSampler.tellsEnergy {
+                ProcessList(title: String(localized: "Using the most energy"), measure: .energy, count: 3,
+                            help: String(localized: "What the processor takes to run them. The display, Wi-Fi and the graphics are not counted."))
+            }
+        }
+    }
+}
+
+/// Observes only the battery, so that its readings do not re-evaluate `ProcessList`.
+private struct BatteryMetrics: View {
     @Environment(SystemMonitor.self) private var monitor
 
     var body: some View {
@@ -151,21 +164,38 @@ struct StorageDetail: View {
     @Environment(SystemMonitor.self) private var monitor
 
     var body: some View {
-        if let storage = monitor.storage {
-            let used = Double(storage.used) / Double(max(storage.total, 1))
-            HStack(spacing: 14) {
-                RingGauge(value: used * 100, text: Format.percent(used), tint: storageTint(storage), size: 56)
-                    .accessibilityLabel(String(localized: "Used"))
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(storage.volumeName).font(.system(size: 13, weight: .semibold)).lineLimit(1)
-                    HStack(spacing: 12) {
-                        DetailFact(label: String(localized: "Free"), value: Format.storage(storage.available))
-                        DetailFact(label: String(localized: "Used"), value: Format.storage(storage.used))
-                        DetailFact(label: String(localized: "Capacity"), value: Format.storage(storage.total))
+        VStack(alignment: .leading, spacing: 10) {
+            if let storage = monitor.storage {
+                let used = Double(storage.used) / Double(max(storage.total, 1))
+                HStack(spacing: 14) {
+                    RingGauge(value: used * 100, text: Format.percent(used), tint: storageTint(storage), size: 56)
+                        .accessibilityLabel(String(localized: "Used"))
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(storage.volumeName).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                        HStack(spacing: 12) {
+                            DetailFact(label: String(localized: "Free"), value: Format.storage(storage.available))
+                            DetailFact(label: String(localized: "Used"), value: Format.storage(storage.used))
+                            DetailFact(label: String(localized: "Capacity"), value: Format.storage(storage.total))
+                        }
                     }
                 }
             }
+            StorageCleanUpRow()
         }
+    }
+}
+
+/// The way to the Clean Up page, with what it would free if a scan has been made. Observes only the clean-up.
+private struct StorageCleanUpRow: View {
+    @Environment(CleanUpModel.self) private var cleanUp
+    @Environment(PanelState.self) private var panel
+
+    var body: some View {
+        let recommended = cleanUp.recentEstimate()?.recommended ?? 0
+        ListRow(String(localized: "Clean Up"), value: recommended > 0 ? Format.storage(recommended) : nil) {
+            panel.push(.cleanUp)
+        }
+        .debugAnchor("storage-cleanup")
     }
 }
 

@@ -11,7 +11,7 @@ enum Format {
         width: .abbreviated, usage: .asProvided, numberFormatStyle: .number.precision(.fractionLength(1))
     )
     private static let wattsStyle: Measurement<UnitPower>.FormatStyle = .measurement(
-        width: .abbreviated, numberFormatStyle: .number.precision(.fractionLength(1))
+        width: .abbreviated, usage: .asProvided, numberFormatStyle: .number.precision(.fractionLength(1))
     )
 
     static func percent(_ fraction: Double) -> String {
