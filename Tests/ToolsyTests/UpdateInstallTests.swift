@@ -168,9 +168,9 @@ struct UpdateBundleCheckTests {
         UpdateBundleCheck.Expectation(identifier: "app.toolsy.test", version: ReleaseVersion(version)!, team: team)
     }
 
-    private func failure(in folder: URL, expecting expected: UpdateBundleCheck.Expectation) -> UpdateInstallError? {
+    private func failure(in folder: URL, expecting expected: UpdateBundleCheck.Expectation) async -> UpdateInstallError? {
         do {
-            _ = try UpdateBundleCheck.app(in: folder, expecting: expected)
+            _ = try await UpdateBundleCheck.app(in: folder, expecting: expected)
             return nil
         } catch {
             return error as? UpdateInstallError
@@ -183,29 +183,29 @@ struct UpdateBundleCheckTests {
         try await makeApp(at: folder.appending(path: "Toolsy.app"), version: "1.2.0")
         // What Finder's Compress adds next to the app is not another app.
         try FileManager.default.createDirectory(at: folder.appending(path: "__MACOSX"), withIntermediateDirectories: true)
-        let app = try UpdateBundleCheck.app(in: folder, expecting: expectation())
+        let app = try await UpdateBundleCheck.app(in: folder, expecting: expectation())
         #expect(app.lastPathComponent == "Toolsy.app")
-        #expect(isUnverified(failure(in: folder, expecting: expectation("1.2.1"))), "another version")
-        #expect(isUnverified(failure(in: folder, expecting: UpdateBundleCheck.Expectation(identifier: "app.toolsy",
+        #expect(isUnverified(await failure(in: folder, expecting: expectation("1.2.1"))), "another version")
+        #expect(isUnverified(await failure(in: folder, expecting: UpdateBundleCheck.Expectation(identifier: "app.toolsy",
                                                                                           version: ReleaseVersion("1.2.0")!, team: nil))))
-        #expect(isUnverified(failure(in: folder, expecting: expectation(team: "ABCDE12345"))), "not signed by the running app's team")
+        #expect(isUnverified(await failure(in: folder, expecting: expectation(team: "ABCDE12345"))), "not signed by the running app's team")
     }
 
     @Test func anythingButOneAppIsRefused() async throws {
         let empty = try temporaryFolder()
         defer { removeFolder(empty) }
-        #expect(isUnverified(failure(in: empty, expecting: expectation())))
+        #expect(isUnverified(await failure(in: empty, expecting: expectation())))
 
         let two = try temporaryFolder()
         defer { removeFolder(two) }
         try await makeApp(at: two.appending(path: "Toolsy.app"), version: "1.2.0")
         try await makeApp(at: two.appending(path: "Other.app"), version: "1.2.0")
-        #expect(isUnverified(failure(in: two, expecting: expectation())))
+        #expect(isUnverified(await failure(in: two, expecting: expectation())))
 
         let linked = try temporaryFolder()
         defer { removeFolder(linked) }
         try FileManager.default.createSymbolicLink(at: linked.appending(path: "Toolsy.app"), withDestinationURL: two.appending(path: "Toolsy.app"))
-        #expect(isUnverified(failure(in: linked, expecting: expectation())), "a link to an app elsewhere")
+        #expect(isUnverified(await failure(in: linked, expecting: expectation())), "a link to an app elsewhere")
     }
 
     @Test func anAppChangedAfterItWasSignedIsRefused() async throws {
@@ -214,14 +214,14 @@ struct UpdateBundleCheckTests {
         let app = folder.appending(path: "Toolsy.app")
         try await makeApp(at: app, version: "1.2.0")
         try Data("changed".utf8).write(to: app.appending(path: "Contents/Resources/version.txt"))
-        #expect(isUnverified(failure(in: folder, expecting: expectation())))
+        #expect(isUnverified(await failure(in: folder, expecting: expectation())))
     }
 
     @Test func anUpdateForANewerSystemOrAnotherProcessorSaysSo() async throws {
         let newer = try temporaryFolder()
         defer { removeFolder(newer) }
         try await makeApp(at: newer.appending(path: "Toolsy.app"), version: "1.2.0", minimumSystem: "99.0")
-        #expect(failure(in: newer, expecting: expectation()) == .needsNewerSystem(update: "1.2.0", system: "99.0"))
+        #expect(await failure(in: newer, expecting: expectation()) == .needsNewerSystem(update: "1.2.0", system: "99.0"))
 
         let other = try temporaryFolder()
         defer { removeFolder(other) }
@@ -231,7 +231,7 @@ struct UpdateBundleCheckTests {
         let otherArchitecture = "arm64e"
         #endif
         try await makeApp(at: other.appending(path: "Toolsy.app"), version: "1.2.0", architecture: otherArchitecture)
-        #expect(failure(in: other, expecting: expectation()) == .unsupportedMac(update: "1.2.0"))
+        #expect(await failure(in: other, expecting: expectation()) == .unsupportedMac(update: "1.2.0"))
         #expect(!UpdateInstallError.unsupportedMac(update: "1.2.0").isWorthRetrying)
     }
 }

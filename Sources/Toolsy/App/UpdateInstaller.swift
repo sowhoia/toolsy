@@ -157,7 +157,18 @@ nonisolated enum UpdateBundleCheck {
     }
 
     /// The app the archive unpacked to in `folder`, if it is the update expected and runs on this Mac.
-    static func app(in folder: URL, expecting expected: Expectation) throws -> URL {
+    ///
+    /// Checked on a queue: the Security framework waits for work it hands to other threads, and can wait forever once
+    /// such checks hold every thread that Swift's tasks share.
+    static func app(in folder: URL, expecting expected: Expectation) async throws -> URL {
+        try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(with: Result { try checkedApp(in: folder, expecting: expected) })
+            }
+        }
+    }
+
+    private static func checkedApp(in folder: URL, expecting expected: Expectation) throws -> URL {
         let entries = try FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false))
             .filter { $0 != "__MACOSX" && $0 != ".DS_Store" }
         guard entries.count == 1, entries[0].hasSuffix(".app") else {
@@ -446,7 +457,7 @@ final class UpdateInstaller {
             let app = try await Task.detached(priority: .userInitiated) {
                 try UpdateArchive.check(archive, against: signature)
                 try await UpdateArchive.unpack(archive, into: unpacked)
-                return try UpdateBundleCheck.app(in: unpacked, expecting: expected)
+                return try await UpdateBundleCheck.app(in: unpacked, expecting: expected)
             }.value
 
             // A restart now would cancel the dialog on screen or stop an installation halfway.
