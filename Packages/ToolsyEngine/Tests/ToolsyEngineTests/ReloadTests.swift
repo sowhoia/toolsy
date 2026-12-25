@@ -50,9 +50,9 @@ private func exists(_ url: URL) -> Bool {
         try await withHarness { harness in
             // Ignores SIGTERM, so closing the old instance cannot cut it short.
             let mod = try await harness.install(manifest(#""commands": {"work": {"shell": ". ./work.sh"}}"#),
-                                                scripts: ["work.sh": logLine + #"; trap '' TERM; log start "$TOOLSY_VALUE"; sleep 0.3; log end "$TOOLSY_VALUE""#])
+                                                scripts: ["work.sh": logLine + #"; trap '' TERM; log start "$TOOLSY_VALUE"; sleep 1; log end "$TOOLSY_VALUE""#])
             let running = Task { await mod.run("work", value: "old") }
-            try await eventually("the old command started") { harness.log() == ["start old"] }
+            try await eventually("the old command started") { harness.log().first == "start old" }
             let reloaded = try await harness.store.reload("demo")
             await reloaded.run("work", value: "new")
             await running.value
@@ -61,14 +61,14 @@ private func exists(_ url: URL) -> Bool {
     }
 
     /// Ignores SIGTERM, so closing its instance cannot cut it short.
-    private static let slowWork = logLine + #"; trap '' TERM; log start "$TOOLSY_VALUE"; sleep 0.3; log end "$TOOLSY_VALUE""#
+    private static let slowWork = logLine + #"; trap '' TERM; log start "$TOOLSY_VALUE"; sleep 1; log end "$TOOLSY_VALUE""#
 
     @Test func aReloadAfterOneThatFailedStillWaitsForTheCommand() async throws {
         try await withHarness { harness in
             let json = manifest(#""commands": {"work": {"shell": ". ./work.sh"}}"#)
             let mod = try await harness.install(json, scripts: ["work.sh": Self.slowWork])
             let running = Task { await mod.run("work", value: "old") }
-            try await eventually("the old command started") { harness.log() == ["start old"] }
+            try await eventually("the old command started") { harness.log().first == "start old" }
 
             // A save with a typo, then the fix: the instance in between never existed.
             try harness.temporary.write("{", to: "Toolsy/Mods/demo/mod.json")
@@ -88,7 +88,7 @@ private func exists(_ url: URL) -> Bool {
             let work = logLine + #"; trap '' TERM; log start "$TOOLSY_VALUE"; sleep 1; log end "$TOOLSY_VALUE""#
             let mod = try await harness.install(manifest(#""commands": {"work": {"shell": ". ./work.sh"}}"#), scripts: ["work.sh": work])
             let running = Task { await mod.run("work", value: "old") }
-            try await eventually("the old command started") { harness.log() == ["start old"] }
+            try await eventually("the old command started") { harness.log().first == "start old" }
             try await harness.store.reload("demo")
             let reloaded = try await harness.store.reload("demo")
             await reloaded.run("work", value: "new")
@@ -102,7 +102,7 @@ private func exists(_ url: URL) -> Bool {
             let json = manifest(#""commands": {"work": {"shell": ". ./work.sh"}}"#)
             let mod = try await harness.install(json, scripts: ["work.sh": Self.slowWork])
             let running = Task { await mod.run("work", value: "old") }
-            try await eventually("the old command started") { harness.log() == ["start old"] }
+            try await eventually("the old command started") { harness.log().first == "start old" }
 
             let folder = harness.directories.mods.appending(path: "demo")
             let aside = harness.temporary.url.appending(path: "aside")
@@ -122,7 +122,7 @@ private func exists(_ url: URL) -> Bool {
             let json = manifest(#""commands": {"work": {"shell": ". ./work.sh"}}"#)
             let mod = try await harness.install(json, scripts: ["work.sh": Self.slowWork])
             let running = Task { await mod.run("work", value: "old") }
-            try await eventually("the old command started") { harness.log() == ["start old"] }
+            try await eventually("the old command started") { harness.log().first == "start old" }
 
             try await harness.store.uninstall(mod, force: true)
             let again = try await harness.install(json, scripts: ["work.sh": Self.slowWork])

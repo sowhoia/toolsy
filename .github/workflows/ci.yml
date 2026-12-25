@@ -37,8 +37,10 @@ jobs:
           shellcheck --version
           shellcheck -x scripts/*.sh Mods/*/*.sh Mods/*/scripts/*.sh
 
+      # The tests of the app and of the helper watch real programs and the clock, and a runner has three cores:
+      # one test after the other.
       - name: Test the app
-        run: swift test
+        run: swift test --no-parallel
 
       - name: Test ToolsyShared
         working-directory: Packages/ToolsyShared
@@ -50,7 +52,7 @@ jobs:
 
       - name: Test ToolsyPrivileged
         working-directory: Packages/ToolsyPrivileged
-        run: swift test
+        run: swift test --no-parallel
 
 
       - name: Build the app, universal and signed ad hoc

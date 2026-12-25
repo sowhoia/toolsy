@@ -75,8 +75,9 @@ struct CleanUpRemoverTests {
         let elsewhere = try test.file(test.outside + "/a", bytes: 1 << 20)
         try #require(link(elsewhere, test.path("cache/elsewhere")) == 0)
         try #require(clonefile(elsewhere, test.path("cache/clone of elsewhere"), 0) == 0)
-        #expect(try remove(target("cache")) == CleanUpRemover.Outcome(bytes: 1 << 20))
-        #expect(try test.names(in: "cache") == [])
+        let outcome = try remove(target("cache")), left = try test.names(in: "cache")
+        #expect(outcome == CleanUpRemover.Outcome(bytes: 1 << 20))
+        #expect(left == [])
         #expect(try test.allocated(test.outside + "/a") == 1 << 20)
     }
 

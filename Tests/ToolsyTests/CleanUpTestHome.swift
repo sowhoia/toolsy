@@ -102,10 +102,14 @@ final class CleanUpTestHome {
         let process = Process()
         process.executableURL = URL(filePath: "/bin/sleep")
         process.arguments = ["60"]
+        // Only the program is to have the file open, not the tests that started it.
+        var input: FileHandle?
+        defer { try? input?.close() }
         if let file {
             let opened = open(file, mode | O_CLOEXEC)
             try #require(opened >= 0)
-            process.standardInput = FileHandle(fileDescriptor: opened, closeOnDealloc: true)
+            input = FileHandle(fileDescriptor: opened, closeOnDealloc: true)
+            process.standardInput = input
         }
         if let folder { process.currentDirectoryURL = URL(filePath: folder) }
         try process.run()

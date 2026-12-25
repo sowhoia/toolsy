@@ -535,6 +535,8 @@ struct ProcessMonitorTests {
         try await waitUntil("the app's group") {
             monitor.groups.contains { $0.applicationPID == app.pid && $0.canQuit }
         }
+        // An app that is still starting cannot be asked yet.
+        try await waitUntil("the app to have started") { NSRunningApplication(processIdentifier: app.pid)?.isFinishedLaunching == true }
         let group = try #require(monitor.groups.first { $0.applicationPID == app.pid })
         #expect(group.name == "osascript" && group.ending == .quit)
         #expect(group.icon != nil)
