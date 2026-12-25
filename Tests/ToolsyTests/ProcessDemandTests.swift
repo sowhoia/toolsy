@@ -41,11 +41,9 @@ struct ProcessDemandTests {
         child.executableURL = URL(filePath: "/usr/bin/yes")
         child.standardOutput = FileHandle.nullDevice
         try child.run()
-        defer {
-            child.terminate()
-            child.waitUntilExit()
-        }
         let pid = child.processIdentifier
+        // Not waited for: that would hold up the tests that run beside this one, and Foundation reaps it.
+        defer { kill(pid, SIGKILL) }
         let key = try #require(ProcessSampler.key(of: pid))
         let sampler = DemandSampler()
         #expect(await sampler.sample() == nil, "the first sample has nothing to compare with")
@@ -56,7 +54,8 @@ struct ProcessDemandTests {
         // On a Mac busy with other work it waits for much of the time. That counts like running.
         #expect((0.5...1.5).contains(normal.threads), "\(normal)")
         #expect(normal.cpu <= normal.threads)
-        #expect(normal.yields == (getpriority(PRIO_PROCESS, 0) > 0), "the child inherits the nice value of the tests")
+        let own = try #require(ProcessSampler.key(of: getpid()).flatMap { sample[$0] })
+        #expect(normal.yields == own.yields, "the child inherits the priority of the tests")
 
         #expect(setpriority(PRIO_DARWIN_PROCESS, id_t(pid), PRIO_DARWIN_BG) == 0)
         try await Task.sleep(for: .milliseconds(500))

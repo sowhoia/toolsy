@@ -532,7 +532,10 @@ struct WidgetAvailabilityTests {
 // MARK: - GPU and disk readings on this Mac
 
 struct GPUAndDiskReadingTests {
-    @Test func gpuUtilisationIsReported() throws {
+    /// A virtual machine, such as a runner of the CI, has no graphics hardware that would report anything.
+    private nonisolated static let isVirtualMachine = Sysctl.value("kern.hv_vmm_present", as: Int32.self) == 1
+
+    @Test(.disabled(if: isVirtualMachine)) func gpuUtilisationIsReported() throws {
         let reader = try #require(GPUReader(), "IOAccelerator publishes PerformanceStatistics on Apple silicon")
         let reading = try #require(reader.read())
         #expect((0...1).contains(reading.utilization))
