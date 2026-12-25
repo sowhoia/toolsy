@@ -132,6 +132,8 @@ public final class Mod: Identifiable {
     @ObservationIgnored var hasPendingSave = false
     @ObservationIgnored var worker: Task<Void, Never>?
     @ObservationIgnored var isPanelVisible = false
+    /// The user has the mod's value where it is seen while the panel is closed (`ModStore.watchedMods`).
+    @ObservationIgnored var isWatched = false
     @ObservationIgnored var refreshTimer: Task<Void, Never>?
 
     @ObservationIgnored var service: (process: ServiceProcess, events: Task<Void, Never>, started: ContinuousClock.Instant)?
@@ -304,8 +306,9 @@ public final class Mod: Identifiable {
     // MARK: - Driven by the store
 
     /// Starts what an enabled mod keeps running: the service and a background refresh schedule.
-    func activate(panelVisible: Bool) {
+    func activate(panelVisible: Bool, watched: Bool) {
         isPanelVisible = panelVisible
+        isWatched = watched
         reconcile()
     }
 
@@ -349,6 +352,15 @@ public final class Mod: Identifiable {
     func panelVisibilityChanged(_ visible: Bool) {
         isPanelVisible = visible
         if visible {
+            requestRefresh()
+        }
+        updateRefreshSchedule()
+    }
+
+    func watchChanged(_ watched: Bool) {
+        guard watched != isWatched else { return }
+        isWatched = watched
+        if watched, !hasSwitch || isEnabled {
             requestRefresh()
         }
         updateRefreshSchedule()

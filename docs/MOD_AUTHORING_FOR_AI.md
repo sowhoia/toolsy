@@ -541,7 +541,7 @@ Every value names a command of `commands`.
 | `disable` | The user switches the mod off, and before removal when the mod is on. | Runs after the service has been stopped. On success `enabled` becomes `false` (unless its patch sets it). On failure the switch stays on and the service is started again. MUST succeed when there is nothing to undo. |
 | `uninstall` | The mod is being removed, after `disable`, whether the mod was on or off. | Undo what the mod left on the Mac outside its data folder. If it fails, the removal stops and the mod stays installed. MUST succeed when there is nothing to undo. |
 | `service` | Started when the mod is switched on (after `enable` succeeds), when Toolsy starts with the mod on, and after a crash. | See [Service](#service). |
-| `refresh` | When the panel opens; after every other command of the mod finishes (including after `enable`, `disable` and event commands, panel open or not); every `every` seconds while the panel is open. | `command` (required), `every` (seconds, from 1 to 604800; without it no schedule), `background` (`true`: the schedule also runs while the panel is closed, as long as the mod is on, or always for a mod without a switch). Never at launch by itself: use the `launch` event for that. |
+| `refresh` | When the panel opens; after every other command of the mod finishes (including after `enable`, `disable` and event commands, panel open or not); every `every` seconds while the panel is open. | `command` (required), `every` (seconds, from 1 to 604800; without it no schedule), `background` (`true`: the schedule also runs while the panel is closed, as long as the mod is on, or always for a mod without a switch). The user can put a mod's value into the menu bar; its schedule then runs as with `background`. Never at launch by itself: use the `launch` event for that. |
 | `events` | Something happens to the Mac. | See [System events](#system-events). |
 
 - A mod has a main switch if it declares `enable`, `disable` or `service`. Without one it is
@@ -691,7 +691,7 @@ Anything else (and an empty result) leaves the default colour. Where `tint` is a
 ### Widgets
 
 A mod may offer up to 8 tiles for Toolsy's dashboard. A tile shows a caption, one headline value
-and optionally a small chart or a level bar, like the built-in CPU and memory tiles.
+and optionally a chart or a gauge, like the built-in CPU and memory tiles.
 
 ```json
 "widgets": [
@@ -713,8 +713,8 @@ and optionally a small chart or a level bar, like the built-in CPU and memory ti
 | `value` | template | required | The headline. MUST NOT be blank. Give it a `default:` for the time before the first report. |
 | `tint` | template | the mod's tint | A [colour](#colours). |
 | `size` | string | `"small"` | Columns of the three-column dashboard the tile takes: `"small"` 1, `"medium"` 2, `"wide"` 3. The user can change it. |
-| `chart` | object | | A sparkline under the value: **`series`** (1–3 of `{ "bind", "label", "tint" }`), `style` (`"line"`, `"area"` default, `"bar"`; the user can change it), `points` (2–120, default 30), `min`, `max` (`min` < `max`). Series record history like a chart's. |
-| `gauge` | object | | A level bar under the value: **`bind`** (a number), `min` (default 0), `max` (default 100), `min` < `max`. |
+| `chart` | object | | A chart under the value, across the tile: **`series`** (1–3 of `{ "bind", "label", "tint" }`), `style` (`"line"`, `"area"` default, `"bar"`; the user can change it), `points` (2–120, default 30), `min`, `max` (`min` < `max`). Series record history like a chart's. |
+| `gauge` | object | | How full something is, drawn as the user has all gauges drawn (along the edge of the tile unless they chose otherwise): **`bind`** (a number), `min` (default 0), `max` (default 100), `min` < `max`. |
 | `detail` | array | | Controls shown under the tile when the user expands it, laid out like the page; they count toward the 200 controls. The expanded tile always ends with a row that opens the mod's page. Without `detail`, a click on the tile opens the page. |
 | `when` | expression | | The tile is on the dashboard only while it is true. |
 
@@ -746,13 +746,15 @@ without them.
 - Each element is a `button`, a `toggle` or a `picker` with exactly the fields and rules of that type
   in `ui` ([Inputs](#inputs)), `when`, `disabled` and `help` included. Any other type is refused.
 - They count toward the 200 controls of the manifest. Their text is translated like the page's.
-- On the tile they stand side by side in equal columns along its bottom, in the mod's colour: a button
+- On the tile they stand side by side along its bottom, in the mod's colour: a button
   as on the page, a toggle as a chip with a check that fills while it is on, a picker as a menu (its
   `style` is ignored) showing the chosen option. A medium tile shows the first two, a wide one all
   four; a small tile shows only the first, in its corner, and only if it is a `button` with an `icon`.
+  The user can also choose tiles of two rows, which add the value and the chart or gauge of a widget.
   A mod without quick controls, or with only a `button` with an `icon`, gets a small tile and any other
-  a medium one, until the user chooses a size. Keep labels short: on a medium tile each of two controls
-  has about a third of the panel's width. In the compact list a mod without a main switch shows its
+  a medium one, until the user chooses a size. Keep labels short, and give every button and toggle an
+  `icon`: the controls share the row by what their texts need, and where they do not all fit, buttons
+  and then toggles show their icon alone. In the compact list a mod without a main switch shows its
   first quick control where the switch would be, a button with an `icon` as a round icon button.
 - In the menus a button is an item, a toggle an item ticked while it is on, and a picker lists its
   options under its `label`, the chosen one ticked. The main switch comes first; the submenu ends with

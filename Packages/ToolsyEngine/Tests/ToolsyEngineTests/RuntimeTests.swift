@@ -446,6 +446,22 @@ import ToolsyShared
         }
     }
 
+    @Test func aWatchedModIsRefreshedWithThePanelClosedWhileItIsOn() async throws {
+        try await withHarness(scale: 0.02) { harness in
+            let mod = try await harness.install(refreshing(every: 1, switchable: true), scripts: ["status.sh": statusScript])
+            harness.store.watchedMods = [mod.id]
+            try await Task.sleep(for: .milliseconds(100))
+            #expect(harness.log().isEmpty, "off, there is nothing to watch")
+            await mod.setEnabled(true)
+            try await eventually("several scheduled runs") { harness.log().count >= 4 }
+            harness.store.watchedMods = []
+            try await eventually("in-flight refresh finished") { mod.runningCommands.isEmpty }
+            let stopped = harness.log().count
+            try await Task.sleep(for: .milliseconds(150))
+            #expect(harness.log().count == stopped)
+        }
+    }
+
     @Test func backgroundScheduleRunsWhileTheModIsOn() async throws {
         try await withHarness(scale: 0.02) { harness in
             let mod = try await harness.install(refreshing(every: 1, background: true, switchable: true), scripts: ["status.sh": statusScript])

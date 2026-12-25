@@ -59,6 +59,16 @@ public final class ModStore {
         }
     }
 
+    /// The ids of the mods whose value the user has in sight while the panel is closed (in the menu bar): while such a mod is
+    /// on, its refresh schedule runs then too, as with `background`.
+    @ObservationIgnored public var watchedMods: Set<String> = [] {
+        didSet {
+            for mod in mods {
+                mod.watchChanged(watchedMods.contains(mod.id))
+            }
+        }
+    }
+
     @ObservationIgnored let directories: ToolsyDirectories
     @ObservationIgnored let privileged: any PrivilegedExecuting
     @ObservationIgnored let languages: [String]
@@ -181,7 +191,7 @@ public final class ModStore {
         }
         await refreshAccess()
         for mod in mods {
-            mod.activate(panelVisible: isPanelVisible)
+            mod.activate(panelVisible: isPanelVisible, watched: watchedMods.contains(mod.id))
         }
         hasStarted = true
         if developerMode {
@@ -341,7 +351,7 @@ public final class ModStore {
             filesSeenUntil[id] = Date()
         }
         await refreshAccess()
-        mod.activate(panelVisible: isPanelVisible)
+        mod.activate(panelVisible: isPanelVisible, watched: watchedMods.contains(id))
         return mod
     }
 

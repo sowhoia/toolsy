@@ -220,7 +220,7 @@ extension Mod {
     func updateRefreshSchedule() {
         let interval: Double? = {
             guard phase == .active, let refresh = manifest.lifecycle.refresh, let every = refresh.every else { return nil }
-            let inBackground = refresh.background && (!hasSwitch || isEnabled)
+            let inBackground = (refresh.background || isWatched) && (!hasSwitch || isEnabled)
             return isPanelVisible || inBackground ? every : nil
         }()
         guard let interval else {

@@ -319,7 +319,7 @@ Every value names a command.
 | `disable` | The user switches the mod off. On success `enabled` becomes `false`. On failure the switch stays on. |
 | `uninstall` | The mod is being removed, after `disable`. Use it to delete what the mod left on the system. |
 | `service` | Kept running while the mod is on. See below. |
-| `refresh` | Reports current state. Runs when the panel opens, after any other command of the mod finishes, and every `every` seconds (from 1 to 604800, a week) while the panel is open. With `"background": true` the schedule also runs while the panel is closed, as long as the mod is on (or always, for a mod without a switch). It does not run when Toolsy starts; answer the `launch` event for that. |
+| `refresh` | Reports current state. Runs when the panel opens, after any other command of the mod finishes, and every `every` seconds (from 1 to 604800, a week) while the panel is open. With `"background": true` the schedule also runs while the panel is closed, as long as the mod is on (or always, for a mod without a switch); so it does while the user has the mod's value in the menu bar. It does not run when Toolsy starts; answer the `launch` event for that. |
 | `events` | Commands that answer something happening to the Mac. See [System events](#system-events). |
 
 A mod has a main switch if it declares `enable`, `disable` or `service`. A mod with none of
@@ -469,9 +469,9 @@ one headline value and, optionally, a small chart or gauge.
 | `icon` | the mod's icon | SF Symbol name. |
 | **`value`** | | Template, not blank. The headline. |
 | `tint` | the mod's tint | Template resolving to a [colour](#colours). |
-| `size` | `"small"` | How many of the dashboard's three columns the tile takes unless the user chooses otherwise: `"small"` 1, `"medium"` 2, `"wide"` 3. |
-| `chart` | | A sparkline under the value: **`series`** (1–3 of `{ "bind", "label", "tint" }`), `style` (`"line"`, `"area"`, `"bar"`; default `"area"`), `points` (2–120, default 30), `min`, `max` (`min` < `max` when both are given). Series record history like those of a [chart](#displays). |
-| `gauge` | | A level bar under the value: **`bind`** (number), `min` (0), `max` (100), `min` < `max`. |
+| `size` | `"small"` | How many of the dashboard's three columns the tile takes unless the user chooses otherwise: `"small"` 1, `"medium"` 2, `"wide"` 3. The user can also give it two rows, where a `gauge` or a `chart` gets more room. |
+| `chart` | | A chart under the value, across the tile: **`series`** (1–3 of `{ "bind", "label", "tint" }`), `style` (`"line"`, `"area"`, `"bar"`; default `"area"`), `points` (2–120, default 30), `min`, `max` (`min` < `max` when both are given). Series record history like those of a [chart](#displays). |
+| `gauge` | | How full something is, drawn as the user has all gauges drawn: along the edge of the tile unless they chose otherwise: **`bind`** (number), `min` (0), `max` (100), `min` < `max`. |
 | `detail` | | Controls shown under the tile while it is expanded, with the rules of `ui` as if they were the `children` of a top-level section. They count toward the 200 controls of the manifest. Without `detail`, a click on the tile opens the mod's page. |
 | `when` | | [Expression](#expressions). The tile is on the dashboard only while it is true. |
 
@@ -501,7 +501,7 @@ picker for the setting that changes most.
 | --- | --- |
 | Types | `button`, `toggle` and `picker`, with the fields and rules they have on the page ([Inputs](#inputs)), `when`, `disabled` and `help` included. Any other type is refused. |
 | Number | At most 4. They count toward the 200 controls of the manifest. |
-| Tile | Along the bottom of the mod's tile, side by side in equal columns, in the mod's colour: two on a medium tile, four on a wide one. A small tile shows the first one in its corner if it is a `button` with an `icon`, and leaves the others to the menus. A mod without quick controls, or with only a `button` with an `icon`, gets a small tile and any other a medium one, until the user chooses a size. A toggle is a chip with a check that fills while it is on; a picker opens as a menu, whatever its `style`. In the compact list, a mod without a main switch shows its first quick control where the switch would be. |
+| Tile | Along the bottom of the mod's tile, side by side, in the mod's colour: two on a medium tile, four on a wide one, where one alone stands at the end of the tile. Each is as wide as its text needs; where they do not all fit, a `button` and then a `toggle` with an `icon` shows that alone, so give both one. Of the tiles of two rows only the user can choose, a large one shows two like that and a tall one up to two under each other, next to the value and chart of the mod's first widget. A small tile shows the first one in its corner if it is a `button` with an `icon`, and leaves the others to the menus. A mod without quick controls, or with only a `button` with an `icon`, gets a small tile and any other a medium one, until the user chooses a size. A toggle is a chip with a check that fills while it is on; a picker opens as a menu, whatever its `style`. In the compact list, a mod without a main switch shows its first quick control where the switch would be. |
 | Menus | In the mod's context menu and in its submenu of the menu bar icon's menu: a button is an item, a toggle an item ticked while it is on, a picker its options under its `label`, the chosen one ticked. The main switch, when the mod has one, comes first. A mod with neither a main switch nor a quick control shown is not in the menu bar icon's menu. |
 | Questions | A button's `confirm`, and a command needing [administrator access](#administrator-privileges) the mod lacks, ask in the panel; chosen from the menu bar icon's menu, they open the panel on the mod's page to ask. |
 
