@@ -18,7 +18,7 @@ struct WorkspaceProcessTable: View {
                         .debugAnchor("overview:processes")
                 } else {
                     HStack {
-                        ProgramSearchField(query: Binding(get: { listing.query }, set: listing.search))
+                        ProgramSearchField(query: Binding(get: { listing.query }, set: { listing.search($0) }))
                             .frame(maxWidth: 360)
                             .debugAnchor("processes-search")
                         Spacer()

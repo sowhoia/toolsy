@@ -72,7 +72,7 @@ struct ShelfPage: View {
     private var options: some View {
         IconMenu("ellipsis", label: String(localized: "Shelf options")) {
             Toggle(String(localized: "Remove after dragging out"),
-                   isOn: Binding(get: { shelf.removeAfterDrag }, set: shelf.setRemoveAfterDrag))
+                   isOn: Binding(get: { shelf.removeAfterDrag }, set: { shelf.setRemoveAfterDrag($0) }))
             Divider()
             Button(String(localized: "Select All"), systemImage: "checkmark.circle", action: shelf.selectAll)
                 .disabled(shelf.shown.isEmpty)

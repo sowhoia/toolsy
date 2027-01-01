@@ -162,11 +162,11 @@ struct ClipboardPage: View {
                 Divider()
                 ClipPauseMenu()
                 Picker(String(localized: "Keep for"), selection: Binding(get: { model.history.settings.retention },
-                                                                        set: model.setRetention)) {
+                                                                        set: { model.setRetention($0) })) {
                     ForEach(ClipRetention.allCases, id: \.self) { period in Text(period.name).tag(period) }
                 }
                 Toggle(String(localized: "Paste directly"), isOn: Binding(get: { model.history.settings.pasteDirectly },
-                                                                           set: model.setDirectPaste))
+                                                                           set: { model.setDirectPaste($0) }))
                 Menu(String(localized: "Excluded apps")) {
                     Button(String(localized: "Ignore an app…"), systemImage: "plus", action: model.listApps)
                     Divider()

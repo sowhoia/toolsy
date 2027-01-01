@@ -92,7 +92,8 @@ nonisolated struct CleanUpDisk: Sendable {
             do {
                 trash = try OpenFolder(destination.deletingLastPathComponent().path, in: AT_FDCWD)
                 moved = FileIdentity(try trash.info(of: name))
-            } catch Errno.permissionDenied, Errno.notPermitted {
+            } catch {
+                guard error == .permissionDenied || error == .notPermitted else { throw error }
                 // macOS may allow moving to the Trash but deny reading it. Undo still requires an identity check.
                 return
             }
@@ -128,7 +129,8 @@ nonisolated struct CleanUpDisk: Sendable {
         if simulated {
             let root = try home.open()
             let trash: OpenFolder
-            do { trash = try root.open(".Trash") } catch Errno.noSuchFileOrDirectory {
+            do { trash = try root.open(".Trash") } catch {
+                guard error == .noSuchFileOrDirectory else { throw error }
                 trash = try root.makeFolder(".Trash")
             }
             let name = UUID().uuidString

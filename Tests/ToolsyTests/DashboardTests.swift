@@ -776,8 +776,8 @@ struct WidgetAvailabilityTests {
         #expect(model.store.loadProblems.isEmpty)
 
         let offered = WidgetInfo.available(metrics: [.cpu], mods: model)
-        #expect(offered.map(\.id).filter { $0.tool == nil }
-            == [.builtIn(.cpu), .mod("ping", widget: "latency"), .mod("ping", widget: "loss")])
+        let expected: [WidgetID] = [.builtIn(.cpu), .mod("ping", widget: "latency"), .mod("ping", widget: "loss")]
+        #expect(offered.map(\.id).filter { $0.tool == nil } == expected)
 
         let latency = try #require(WidgetInfo.resolve(.mod("ping", widget: "latency"), metrics: [], mods: model))
         #expect(latency.name == "Latency")

@@ -47,7 +47,10 @@ nonisolated extension CleanUpDisk {
         do {
             _ = try root.info(of: name)
             return false
-        } catch Errno.noSuchFileOrDirectory { return true }
+        } catch {
+            guard error == .noSuchFileOrDirectory else { throw error }
+            return true
+        }
     }
 
     private func sample(_ path: String, mb: Int = 0, days: Int = 0, data: Data? = nil) throws {
@@ -55,7 +58,8 @@ nonisolated extension CleanUpDisk {
         var folder = try home.open()
         let device = folder.identity.device
         for name in path.names.dropLast() {
-            do { folder = try folder.open(name) } catch Errno.noSuchFileOrDirectory {
+            do { folder = try folder.open(name) } catch {
+                guard error == .noSuchFileOrDirectory else { throw error }
                 folder = try folder.makeFolder(name)
             }
             guard folder.identity.device == device else { throw CleanUpRefusal.otherVolume }

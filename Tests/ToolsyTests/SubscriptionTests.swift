@@ -154,7 +154,7 @@ struct SubscriptionScheduleTests {
     }
 }
 
-private final class SubscriptionCenter: SubscriptionNotificationCenter {
+private final class SubscriptionCenter: @MainActor SubscriptionNotificationCenter {
     var status: UNAuthorizationStatus = .notDetermined
     var prompts = 0
     var duringPrompt: (() throws -> Void)?

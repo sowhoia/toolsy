@@ -140,7 +140,9 @@ nonisolated struct LargeFileScan: Sendable {
             do {
                 _ = try folder.info(of: "mod.json")
                 return nil
-            } catch Errno.noSuchFileOrDirectory { continue }
+            } catch {
+                guard error == .noSuchFileOrDirectory else { throw error }
+            }
         }
         guard folder.identity == item.parent else { return nil }
         let blocks = FolderReader.blocks(of: relative.name, in: parent)
