@@ -37,13 +37,24 @@ struct TextControl: View {
     let mod: Mod
     let text: ModControl.Text
 
+    var isHeadline = false
+
     var body: some View {
-        StyledText(
-            mod.render(text.text),
-            style: TextStyle(rawValue: text.style.rawValue) ?? .body,
-            tint: Tint.resolve(text.tint.map(mod.render))
-        )
-        .equatable()
+        let value = mod.render(text.text)
+        let tint = Tint.resolve(text.tint.map(mod.render))
+        if isHeadline {
+            Text(value)
+                .font(.system(size: 40, weight: .bold).monospacedDigit())
+                .tracking(-0.8)
+                .foregroundStyle(tint ?? .primary)
+                .tickingValue()
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            StyledText(value, style: TextStyle(rawValue: text.style.rawValue) ?? .body, tint: tint)
+                .equatable()
+        }
     }
 }
 

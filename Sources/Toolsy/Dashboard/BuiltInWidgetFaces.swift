@@ -19,6 +19,10 @@ struct CPUFace: View {
         let load = monitor.cpu
         TileFace(title: String(localized: "CPU"), symbol: "cpu",
                  readings: [Readout(text: load.map { Format.percent($0.total) } ?? "—")],
+                 note: String(localized: "Cores: \(Int(ProcessInfo.processInfo.processorCount))"),
+                 facts: [TileFact(String(localized: "User"), load.map { Format.percent($0.user) }),
+                         TileFact(String(localized: "System"), load.map { Format.percent($0.system) })],
+                 coreLoads: load?.cores ?? [],
                  visual: style.visual(fraction: load?.total, tint: cpuTint(load),
                                       series: [ChartSeries(tint: cpuTint(load), values: monitor.cpuHistory.values)], max: 100),
                  span: span)
@@ -37,6 +41,8 @@ struct MemoryFace: View {
         TileFace(title: String(localized: "Memory"), symbol: "memorychip",
                  readings: [Readout(text: memory.map { Format.briefMemory($0.used, isChanging: true) } ?? "—")],
                  note: memory.map { String(localized: "of \(Format.briefMemory($0.total))") },
+                 facts: [TileFact(String(localized: "Apps"), memory.map { Format.briefMemory($0.app, isChanging: true) }),
+                         TileFact(String(localized: "Swap"), memory.map { Format.briefMemory($0.swapUsed) })],
                  visual: .gauge(memory.map { Double($0.used) / Double(max($0.total, 1)) } ?? 0, tint: memoryTint(memory?.pressure), style: style),
                  span: span)
     }
@@ -54,6 +60,8 @@ struct BatteryFace: View {
         TileFace(title: String(localized: "Battery"), symbol: battery.map(symbol) ?? "battery.100percent",
                  readings: [Readout(text: battery.map { Format.percent(Double($0.percent) / 100) } ?? "—")],
                  note: battery.flatMap(note),
+                 facts: [TileFact(String(localized: "Power"), battery?.watts.map { Format.watts(abs($0)) }),
+                         TileFact(String(localized: "Cycles"), battery?.cycleCount.map { "\($0)" })],
                  visual: .gauge(battery.map { Double($0.percent) / 100 } ?? 0, tint: battery.map(batteryTint) ?? .green, style: style),
                  span: span)
     }
@@ -80,9 +88,11 @@ struct NetworkFace: View {
 
     var body: some View {
         TileFace(title: String(localized: "Network"), symbol: monitor.interface?.isWiFi == true ? "wifi" : "network",
-                 readings: dualRate(in: monitor.downloadRate, out: monitor.uploadRate, tints: (.cyan, .orange), unit: unit),
-                 visual: .chart([ChartSeries(tint: .cyan, values: monitor.downloadHistory.values),
-                                 ChartSeries(tint: .orange, values: monitor.uploadHistory.values)], style: style, min: 0),
+                 readings: dualRate(in: monitor.downloadRate, out: monitor.uploadRate, tints: (.primary, secondLineTint), unit: unit),
+                 note: monitor.interface?.displayName,
+                 facts: [TileFact(String(localized: "Address"), monitor.interface?.address)],
+                 visual: .chart([ChartSeries(String(localized: "Download"), tint: .primary, values: monitor.downloadHistory.values),
+                                 ChartSeries(String(localized: "Upload"), tint: secondLineTint, values: monitor.uploadHistory.values)], style: style, min: 0),
                  span: span)
     }
 }
@@ -99,7 +109,9 @@ struct StorageFace: View {
         TileFace(title: String(localized: "Free"), symbol: "internaldrive",
                  readings: [Readout(text: storage.map { Format.briefStorage($0.available) } ?? "—")],
                  note: storage.map { String(localized: "of \(Format.briefStorage($0.total))") },
-                 visual: .gauge(storage.map { Double($0.used) / Double(max($0.total, 1)) } ?? 0, tint: storageTint(storage), style: style),
+                 facts: [TileFact(String(localized: "Used"), storage.map { Format.briefStorage($0.used) })],
+                 // What is left, as the figure says, and as a battery shows it.
+                 visual: .gauge(storage.map { Double($0.available) / Double(max($0.total, 1)) } ?? 0, tint: storageTint(storage), style: style),
                  span: span)
         .help(storage.map { String(localized: "free of \(Format.storage($0.total))") } ?? "")
     }
@@ -115,8 +127,10 @@ struct GPUFace: View {
     var body: some View {
         TileFace(title: String(localized: "GPU"), symbol: "cube",
                  readings: [Readout(text: monitor.gpu.map { Format.percent($0.utilization) } ?? "—")],
-                 visual: style.visual(fraction: monitor.gpu?.utilization, tint: .purple,
-                                      series: [ChartSeries(tint: .purple, values: monitor.gpuHistory.values)], max: 100),
+                 facts: [TileFact(String(localized: "Rendering"), monitor.gpu?.renderer.map(Format.percent)),
+                         TileFact(String(localized: "Tiling"), monitor.gpu?.tiler.map(Format.percent))],
+                 visual: style.visual(fraction: monitor.gpu?.utilization, tint: .primary,
+                                      series: [ChartSeries(tint: .primary, values: monitor.gpuHistory.values)], max: 100),
                  span: span)
     }
 }
@@ -132,9 +146,11 @@ struct DiskFace: View {
     /// network tile.
     var body: some View {
         TileFace(title: String(localized: "Disk"), symbol: "arrow.up.arrow.down",
-                 readings: dualRate(in: monitor.disk?.readRate, out: monitor.disk?.writeRate, tints: (.teal, .pink)),
-                 visual: .chart([ChartSeries(tint: .teal, values: monitor.diskReadHistory.values),
-                                 ChartSeries(tint: .pink, values: monitor.diskWriteHistory.values)], style: style, min: 0),
+                 readings: dualRate(in: monitor.disk?.readRate, out: monitor.disk?.writeRate, tints: (.primary, secondLineTint)),
+                 facts: [TileFact(String(localized: "Read"), monitor.disk.map { Format.briefStorage(Int64(clamping: $0.totalRead)) }),
+                         TileFact(String(localized: "Written"), monitor.disk.map { Format.briefStorage(Int64(clamping: $0.totalWritten)) })],
+                 visual: .chart([ChartSeries(String(localized: "Read"), tint: .primary, values: monitor.diskReadHistory.values),
+                                 ChartSeries(String(localized: "Write"), tint: secondLineTint, values: monitor.diskWriteHistory.values)], style: style, min: 0),
                  span: span)
     }
 }

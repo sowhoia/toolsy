@@ -49,8 +49,10 @@ final class ModsModel {
         self.dashboard = dashboard
         preferences = ModPreferences(file: directories.root.appending(path: "ModPreferences.json"))
         watchMenuBarMods()
-        panel.addVisibilityHandler { [weak self] visible in
+        panel.addSamplingHandler { [weak self] visible in
             self?.store.isPanelVisible = visible
+        }
+        panel.addVisibilityHandler { [weak self] visible in
             // Closing the panel answers the open confirmation with Cancel; the rest of the queue goes too.
             if !visible { self?.pendingInstalls.removeAll() }
         }
@@ -238,7 +240,7 @@ final class ModsModel {
         func listed(_ place: ModPlace) -> [Mod] {
             preferences.lists.filter { $0.place == place }.flatMap(mods(in:)).filter { !preferences.isHidden($0.id) }
         }
-        let ordered = listed(.aboveDashboard) + dashboard.layout.widgets.compactMap { $0.id.modTile.flatMap(mod(id:)) }
+        let ordered = listed(.aboveDashboard) + dashboard.layout.allWidgets.compactMap { $0.id.modTile.flatMap(mod(id:)) }
             + listed(.belowDashboard)
         return ordered.compactMap { mod in
             let quick = shownQuickControls(of: mod).compactMap { menuItem(of: $0.control, at: $0.index, of: mod) }
@@ -299,7 +301,8 @@ final class ModsModel {
     private func showForQuestion(about mod: Mod) {
         // Not `isVisible`: a panel fading out after the click that opened the menu is still visible, and would close
         // over the question.
-        if !panel.isPresented { presentPanel() }
+        // The window may be minimised or behind others.
+        if panel.isExpanded || !panel.isPresented { presentPanel() }
         panel.show(.mod(mod.id))
     }
 

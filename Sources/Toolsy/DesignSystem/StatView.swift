@@ -16,7 +16,7 @@ struct StatView: View, Equatable {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 4) {
                 if let icon {
                     SymbolImage(icon)
@@ -24,19 +24,20 @@ struct StatView: View, Equatable {
                         .foregroundStyle(tint ?? .secondary)
                 }
                 Text(label)
-                    .font(.caption)
+                    .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
             Text(value)
-                .font(.system(size: 15, weight: .semibold).monospacedDigit())
+                .font(.system(size: 17, weight: .semibold).monospacedDigit())
+                .tracking(-0.25)
                 .foregroundStyle(tint ?? .primary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
                 .truncationMode(.middle)
                 // Values tick, often every second: interpolating the glyphs costs several percent of
                 // CPU per stat, so a new value simply replaces the old one.
-                .contentTransition(.identity)
+                .tickingValue()
         }
         .frame(maxWidth: .infinity, minHeight: Metrics.rowMinHeight, alignment: .leading)
         .accessibilityElement(children: .ignore)

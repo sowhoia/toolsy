@@ -8,7 +8,7 @@ struct ShownWidget: Identifiable {
     /// In edit mode a mod widget whose `when` is false is shown dimmed, so it can still be arranged.
     var isConditionHidden = false
     /// How a gauge without a style of its own is drawn.
-    var gauges = GaugeStyle.edge
+    var gauges = GaugeStyle.capsule
 
     var id: WidgetID { placed.id }
     /// The tile of a mod has the size it has in the list of mods.
@@ -27,61 +27,43 @@ struct ShownWidget: Identifiable {
 /// changed, and details that are closed cost nothing. In edit mode the tiles are moved by dragging,
 /// selected for their options and removed.
 struct DashboardView: View {
+    let page: DashboardPage
+    var shape: GridShape = .tiles
     @Environment(SystemMonitor.self) private var monitor
     @Environment(DashboardStore.self) private var store
     @Environment(ModsModel.self) private var mods
-    @State private var selected: WidgetID?
+    @Environment(TileBoard.self) private var board: TileBoard?
 
     var body: some View {
         @Bindable var store = store
         let widgets = shownWidgets
         Group {
-            if widgets.isEmpty, !store.isEditing {
+            if widgets.isEmpty, board?.drag == nil {
                 EmptyDashboard()
             } else {
-                WidgetGrid(widgets: widgets, expanded: $store.expanded, selected: $selected)
+                WidgetGrid(page: page.id, shape: shape, widgets: widgets, expanded: $store.expanded, selected: $store.selection)
             }
         }
+        .background { GallerySampling(metrics: Set(widgets.compactMap(\.id.metric))) }
         .onChange(of: store.expanded, initial: true) { _, id in
-            monitor.wantsInterfaceUpdates = id == .builtIn(.network)
+            if store.page == page.id { monitor.wantsInterfaceUpdates = id == .builtIn(.network) }
         }
-        // Another page takes this view's place.
-        .onDisappear { monitor.wantsInterfaceUpdates = false }
-        .onChange(of: store.isEditing) {
-            store.expanded = nil
-            selected = nil
-        }
-        .onChange(of: Set(widgets.compactMap(\.id.metric)), initial: true) { _, metrics in
-            monitor.shownMetrics = metrics
+        .onDisappear {
+            if store.page == page.id { monitor.wantsInterfaceUpdates = false }
         }
     }
 
     /// The widgets the layout shows now, reading `mod.hiddenWidgets` rather than `mod.state` so
     /// 1 Hz live patches never invalidate the grid unless a widget's `when` boolean actually flips.
     private var shownWidgets: [ShownWidget] {
-        store.layout.widgets.compactMap { placed in
+        page.widgets.compactMap { placed in
             guard let info = WidgetInfo.resolve(placed.id, metrics: monitor.availableMetrics, mods: mods) else { return nil }
             var widget = ShownWidget(placed: placed, info: info, gauges: store.layout.gauges)
             if case .mod(let mod, let modWidget, _) = info.content, mod.hiddenWidgets.contains(modWidget.id) {
-                guard store.isEditing else { return nil }
+                guard store.isArranging else { return nil }
                 widget.isConditionHidden = true
             }
             return widget
-        }
-    }
-}
-
-/// What the dashboard shows once every widget was removed.
-private struct EmptyDashboard: View {
-    @Environment(DashboardStore.self) private var store
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        Tile {
-            EmptyState(String(localized: "No widgets"), symbol: "square.grid.2x2",
-                       actionTitle: String(localized: "Customise")) {
-                withAnimation(Motion.resolve(Motion.gentle, reduceMotion: reduceMotion)) { store.isEditing = true }
-            }
         }
     }
 }
@@ -90,12 +72,15 @@ private struct EmptyDashboard: View {
 /// whose widget has none; in edit mode tiles are dragged into another place, selected for their options and removed. The
 /// tile of a mod can be among them: it is dragged here from the list of mods, and back.
 private struct WidgetGrid: View {
+    let page: String
+    let shape: GridShape
     let widgets: [ShownWidget]
     @Binding var expanded: WidgetID?
     @Binding var selected: WidgetID?
 
     @Environment(DashboardStore.self) private var store
     @Environment(PanelState.self) private var panel
+    @Environment(SystemMonitor.self) private var monitor
     @Environment(ModsModel.self) private var mods
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -104,7 +89,8 @@ private struct WidgetGrid: View {
     }
 
     var body: some View {
-        TileGrid(widgets, span: \.size.span, isEditing: store.isEditing, accessoryID: store.isEditing ? $selected : $expanded,
+        TileGrid(widgets, shape: shape, span: \.size.span, isEditing: store.isArranging,
+                 accessoryID: store.isArranging ? $selected : $expanded,
                  editHint: String(localized: "Shows its options"), dragging: dragging) { widget, span in
             cell(widget, span: span)
         } accessory: { widget in
@@ -112,10 +98,16 @@ private struct WidgetGrid: View {
         } editActions: { widget in
             Button(String(localized: "Remove")) { remove(widget) }
         }
+        .task(id: store.isArranging ? selected : nil) {
+            guard store.isArranging, !panel.isExpanded, let selected, widgets.contains(where: { $0.id == selected }) else { return }
+            // Whoever selected the tile, its options are still unfolding, and a scroll to them would go nowhere.
+            do { try await Task.sleep(for: .milliseconds(450)) } catch { return }
+            panel.revealTarget = Self.detailID
+        }
     }
 
     private var dragging: TileDragging<ShownWidget> {
-        TileDragging(grid: "dashboard", emptyHint: String(localized: "Drag a mod here, or add widgets from the list below."),
+        TileDragging(grid: "dashboard:\(page)", emptyHint: String(localized: "Drop the tile here"),
                      key: \.id.rawValue) { key in
             widget(of: key)?.size.span
         } face: { key, span in
@@ -127,22 +119,30 @@ private struct WidgetGrid: View {
         }
     }
 
-    /// A tile of the grid, or that of a mod which is not on it yet.
+    /// A dragged tile can come from a list of mods or from any other page.
     private func widget(of key: String) -> ShownWidget? {
         if let widget = widgets.first(where: { $0.id.rawValue == key }) { return widget }
         let id = WidgetID(rawValue: key)
-        guard id.modTile != nil, let info = WidgetInfo.resolve(id, metrics: [], mods: mods) else { return nil }
-        return ShownWidget(placed: PlacedWidget(id: id), info: info)
+        guard let info = WidgetInfo.resolve(id, metrics: monitor.availableMetrics, mods: mods) else { return nil }
+        let placed = store.layout.allWidgets.first { $0.id == id } ?? PlacedWidget(id: id)
+        return ShownWidget(placed: placed, info: info, gauges: store.layout.gauges)
     }
 
     // MARK: Tiles
 
     @ViewBuilder
     private func cell(_ widget: ShownWidget, span: TileSpan) -> some View {
-        if store.isEditing {
-            WidgetFaceView(widget: widget, span: span)
-                .groupSurface(surface(of: widget))
+        if store.isArranging {
+            let surface = surface(of: widget)
+            WidgetFaceView(widget: widget, span: span, surface: surface)
+                .allowsHitTesting(false)
                 .opacity(widget.isConditionHidden ? 0.5 : 1)
+                .overlay(alignment: .bottomTrailing) {
+                    ResizeHandle(size: widget.size) { size in resize(widget, to: size) }
+                        .onTile(surface)
+                        .debugAnchor("widget-resize:\(widget.id.rawValue)")
+                }
+                .groupSurface(surface)
                 .overlay(alignment: .topTrailing) {
                     CornerBadge(symbol: "minus", label: String(localized: "Remove “\(widget.info.name)”"), hoverTint: .red) { remove(widget) }
                         .debugAnchor("widget-remove:\(widget.id.rawValue)")
@@ -150,10 +150,16 @@ private struct WidgetGrid: View {
                 .debugAnchor("widget:\(widget.id.rawValue)")
         } else if case .modTile(let mod, _, _) = widget.info.content {
             ModTile(mod: mod, span: span)
+        } else if case .tool(let tool) = widget.info.content {
+            ToolTile(tool: tool, span: span, isUnfolded: expanded == widget.id) { activate(widget) } customise: {
+                customise(widget)
+            }
+            .debugAnchor("widget:\(widget.id.rawValue)")
         } else {
             let isExpanded = expanded == widget.id
-            Tile(tint: isExpanded ? .accentColor : nil, padding: 0, action: { activate(widget) }) {
-                WidgetFaceView(widget: widget, span: span)
+            let surface = TileSurface.choice(isExpanded)
+            Tile(surface: surface, padding: 0, action: { activate(widget) }) {
+                WidgetFaceView(widget: widget, span: span, surface: surface)
             }
             .accessibilityHint(!widget.hasDetail ? String(localized: "Opens the mod")
                 : isExpanded ? String(localized: "Hides details") : String(localized: "Shows details"))
@@ -172,8 +178,9 @@ private struct WidgetGrid: View {
                     ModQuickMenuItems(mod: mod)
                     Divider()
                 }
+                MoveToPageMenu(id: widget.id)
                 Button(String(localized: "Customise"), systemImage: "square.grid.2x2") {
-                    withAnimation(motion) { store.isEditing = true }
+                    customise(widget)
                 }
             }
             .debugAnchor("widget:\(widget.id.rawValue)")
@@ -181,27 +188,46 @@ private struct WidgetGrid: View {
     }
 
     private func surface(of widget: ShownWidget) -> TileSurface {
-        if selected == widget.id { return TileSurface(tint: .accentColor) }
-        if case .modTile(let mod, _, _) = widget.info.content { return mods.surface(of: mod) }
+        if selected == widget.id { return .choice(true) }
+        if case .modTile(let mod, _, _) = widget.info.content { return mods.surface(of: mod).keySurface }
         return TileSurface()
     }
 
-    @ViewBuilder
     private func accessory(_ widget: ShownWidget) -> some View {
-        if case .modTile(let mod, _, _) = widget.info.content {
-            ModTileOptions(mod: mod)
-        } else if store.isEditing {
-            WidgetOptions(widget: widget) { remove(widget) }
-        } else {
-            switch widget.info.content {
-            case .metric(let metric): MetricDetail(metric: metric, chartStyle: widget.style?.chart ?? .area, rateUnit: widget.rateUnit)
-            case .mod(let mod, let modWidget, _): ModWidgetDetail(mod: mod, widget: modWidget)
-            case .modTile: EmptyView()
+        Group {
+            if case .modTile(let mod, _, _) = widget.info.content {
+                ModTileOptions(mod: mod)
+            } else if store.isArranging {
+                let slots = GridPacking.pack(widgets.map(\.size.span), in: shape)
+                let slot = widgets.firstIndex { $0.id == widget.id }.map { slots[$0] }
+                WidgetOptions(widget: widget, span: slot.map { TileSpan(columns: $0.span, rows: $0.rows) } ?? widget.size.span) { remove(widget) }
+            } else {
+                detail(of: widget)
             }
+        }
+        .background {
+            // As far as the page fades out at its end.
+            Color.clear.padding(.bottom, -20).id(Self.detailID)
+        }
+    }
+
+    private static let detailID = "widget-detail"
+
+    @ViewBuilder
+    private func detail(of widget: ShownWidget) -> some View {
+        switch widget.info.content {
+        case .metric(let metric): MetricDetail(metric: metric, chartStyle: widget.style?.chart ?? .area, rateUnit: widget.rateUnit)
+        case .tool(let tool): ToolDetail(tool: tool)
+        case .mod(let mod, let modWidget, _): ModWidgetDetail(mod: mod, widget: modWidget)
+        case .modTile: EmptyView()
         }
     }
 
     // MARK: Actions
+
+    private func customise(_ widget: ShownWidget) {
+        withAnimation(motion) { store.customise(in: panel, selecting: widget.id) }
+    }
 
     private func activate(_ widget: ShownWidget) {
         guard widget.hasDetail else {
@@ -210,7 +236,18 @@ private struct WidgetGrid: View {
         }
         withAnimation(motion) {
             expanded = expanded == widget.id ? nil : widget.id
+        } completion: {
+            // Only now: a scroll to what is still unfolding goes nowhere.
+            if expanded == widget.id { panel.revealTarget = Self.detailID }
         }
+    }
+
+    private func resize(_ widget: ShownWidget, to size: WidgetSize) {
+        guard size != widget.size else { return }
+        withAnimation(motion) {
+            if case .modTile(let mod, _, _) = widget.info.content { mods.setTileSize(size, of: mod) } else { store.setSize(size, of: widget.id) }
+        }
+        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
     }
 
     private func remove(_ widget: ShownWidget) {
@@ -225,17 +262,23 @@ private struct WidgetGrid: View {
 struct WidgetFaceView: View {
     let widget: ShownWidget
     let span: TileSpan
+    var surface: TileSurface?
     @Environment(ModsModel.self) private var mods
 
     var body: some View {
         switch widget.info.content {
         case .metric(let metric):
             MetricFace(metric: metric, span: span, style: widget.style ?? .gauge(.edge), rateUnit: widget.rateUnit)
+                .onTile(surface ?? TileSurface())
+        case .tool(let tool):
+            ToolFace(tool: tool, span: span)
+                .onTile(surface ?? TileSurface())
         case .mod(let mod, let modWidget, let appearance):
             ModWidgetFace(mod: mod, widget: modWidget, appearance: appearance, span: span, style: widget.style)
+                .onTile(surface ?? TileSurface())
         case .modTile(let mod, let appearance, _):
             ModTileFace(mod: mod, span: span)
-                .onTile(mods.surface(of: mod))
+                .onTile(surface ?? mods.surface(of: mod))
                 .environment(\.modTint, appearance.tint)
         }
     }

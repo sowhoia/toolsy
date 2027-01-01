@@ -24,8 +24,10 @@ models that write mods in [MOD_AUTHORING_FOR_AI.md](MOD_AUTHORING_FOR_AI.md).
 Package.swift            the app (executable target Toolsy)
 Sources/Toolsy/          App/ (shell, panel, system events, notifications), DesignSystem/,
                          Dashboard/, System/ (readings, processes, memory optimiser, overload
-                         protection), Optimize/ (its page, advice, the Processes page), CleanUp/,
-                         Mods/ (pages, controls, developer mode), Settings/, Debug/ (scripted runs)
+                         protection), Optimize/ (its page, advice, the Processes page), CleanUp/
+                         (caches, apps, large files), Tools/ (clipboard, shelf, notes, network,
+                         switches and actions), Mods/ (pages, controls, developer mode), Settings/,
+                         Debug/ (scripted runs)
 Packages/
   ToolsyShared/          the contract: mod format, command protocol, process runner,
                          PrivilegedExecuting. Foundation only.
@@ -110,7 +112,15 @@ Run/<id>.json     pid and start time of the mod's running service
 Signers/<id>      the public key that signed the installed copy, if it came signed (below)
 Dashboard.json    the dashboard's layout (see below)
 ModPreferences.json  how the user arranges and dresses the mods (see below)
-Settings.json     alerts, overload protection and the programs it leaves alone, updates
+Settings.json     alerts, overload protection and the programs it leaves alone, updates, what the
+                  menu bar shows, recent commands
+Subscriptions.json  the subscriptions and the payments recorded for them
+Shortcuts.json    the global keys, by action, only once one is set
+Clipboard/        History.plist, the index of what was copied, and one <uuid>.clip for each entry
+Shelf.json        the files on the shelf, as bookmarks
+Shelf/            files Toolsy made for the shelf: a dropped picture or link, an archive, a PDF
+Notes.json        the notes
+SpeedTests.json   the last 30 speed tests, without anything that names the connection
 Slowed.json       the programs slowed down now, present only while there are any (see below)
 DeveloperMode     an empty marker file, present while developer mode is on
 ```
@@ -148,28 +158,45 @@ its saved settings. A folder that does not load is listed with its error on its 
 once fixed. Each mod's page then ends with a Reload button, its folder and its recent runs. Nothing is
 approved this way: a privileged mod edited in place loses its administrator access as always.
 
+## The pages of the panel
+
+`PanelState` knows which page is shown. Four of them are tabs (`PanelTab`): the dashboard, Mac Health (`optimize`),
+Processes and Clean Up. The bar at the bottom of the panel (`PanelBar`) leads to them, to Settings and to the window;
+the way to Customise is in the header of the dashboard.
+Every other page is pushed on top of the tab it was opened from, and a page that is a tab always opens as one
+(`push`), wherever the link to it is. The pages of the tools (Clipboard, Shelf, Notes, Network) are pushed ones in
+the panel and tabs in the sidebar of the window. Clean Up has three parts (`CleanUpPart`): caches, apps and large files.
+In Customise the bar holds what is being customised and Done instead. A page is as tall as its content, up to `maxPageHeight`, and scrolls beyond that; the bar stays.
+
 ## The dashboard
 
-`DashboardStore` owns the layout: whether the device line is shown, the face of the figures and the
-style of the gauges on every tile, and the widgets in reading order, each a `PlacedWidget` (its
-`WidgetID` and the options the user chose: size, chart or gauge style, network rate unit; an option left
-unset follows the widget's own default, for a mod widget its manifest, so an update can change it). A
-built-in widget's id is its metric (`cpu`, `memory`, `battery`, `network`, `storage`, `gpu`, `disk`), a
-mod's is `mod:<mod id>/<widget id>`, and `mod:<mod id>` is the tile of a mod that is among the widgets
-rather than in a list. The layout is saved to `Dashboard.json` (`{"version": 1, "showsDeviceLine",
-"widgets", "figures", "gauges"}`) after every change. Loading never fails: a missing, unreadable, damaged
-or newer file gives the standard layout and is left alone until the user changes something; ids that
-cannot be shown (a mod that is not installed) are kept in place, so the layout survives a mod being
-reinstalled. `figures`, `gauges` and a widget's `gaugeStyle` came after 1.2.1: they are optional, and a
-value that is not known costs only itself.
+`DashboardStore` owns the layout: whether the device line and the line on how the Mac is doing are shown, the
+face of the figures and the style of the gauges on every tile, and the widgets in reading order, each a
+`PlacedWidget` (its `WidgetID` and the options the user chose: size, chart or gauge style, network rate unit;
+an option left unset follows the widget's own default, for a mod widget its manifest, so an update can change
+it). A built-in widget's id is its metric (`cpu`, `memory`, `battery`, `network`, `storage`, `gpu`, `disk`), a
+mod's is `mod:<mod id>/<widget id>`, and `mod:<mod id>` is the tile of a mod that is among the widgets rather
+than in a list. The layout is saved to `Dashboard.json` (`{"version": 1, "showsDeviceLine", "widgets",
+"figures", "gauges", "showsCondition", "look"}`) after every change. Loading never fails: a missing,
+unreadable, damaged or newer file gives the standard layout and is left alone until the user changes
+something; ids that cannot be shown (a mod that is not installed) are kept in place, so the layout survives a
+mod being reinstalled. `figures`, `gauges` and a widget's `gaugeStyle` came after 1.2.1, `showsCondition` and
+`look` after 1.3.0: they are optional, and a value that is not known costs only itself. `look` numbers the
+standard look the file was written with. Before the second one the styles were written whether the user had
+chosen them or not, so in a file without `look` the standard ones of then (`wide`, `edge`) are read as no
+choice.
+
+The dashboard can have several pages. `widgets` holds the tiles of the first one, where every version looks for them, and
+the optional `pages` all of them (`DashboardPage`: an id, a name, a symbol, its widgets); an older Toolsy shows the first
+page. A widget is on one page at a time.
 
 Packing the grid is a pure function of the widgets and their sizes (`GridPacking.pack`). A size is a
-`TileSpan` of columns and rows: small, medium and wide take one row, tall and large two. Tiles keep
-their order and take the first free cells; a tile stretches right over cells no later one can take, and
-at the end down, so the grid has no holes. `TileGrid` lays out the dashboard and every list of mods: the
-packing, every row as tall as its tallest tile, and a detail or options under the last row of a tile. Its
-`GridShape` is three columns of tiles, which fill their rows, four of icons, which do not, or the rows of
-a list.
+`TileSpan` of columns and rows: small, medium and wide take one row, tall and large two. Tiles keep their
+order and take the first free cells; a tile stretches right over cells no later one can take, and at the end
+down, so the grid has no holes. In Customise a tile is resized by its corner (`ResizeHandle`), which takes the
+nearest of the sizes. `TileGrid` lays out the dashboard and every list of mods: the packing, every row as tall
+as its tallest tile, and a detail or options under the last row of a tile. Its `GridShape` is three columns of
+tiles, which fill their rows, four of icons, which do not, or the rows of a list.
 
 In Customise tiles are dragged within a grid and between them. A `TileBoard` spans the page: each grid
 tells it where it is, what it holds, which tiles it takes (a list of mods only those of mods) and how it
@@ -180,8 +207,9 @@ drag began in stays in its grid without a place, for the gesture belongs to it. 
 only grows, so nothing moves away under the pointer, and at the top or bottom edge the page scrolls.
 
 A tile's content is a `TileFace`: a caption, `Readout`s (large figures in the face the user chose, small
-units; `Reading` tells them apart) and one `TileVisual`, part of the tile rather than a picture on it. A
-gauge is drawn by `GaugeFill` with Core Animation layers: ticks along the edge of the tile, under the
+units; `Reading` tells them apart), one `TileVisual`, part of the tile rather than a picture on it, and on a tile with room
+for them a few `TileFact`s. A gauge is drawn by `GaugeFill` with Core Animation layers: a bar, the standard, is one stroke,
+ticks along the edge of the tile, under the
 figure or around a dial are one dashed line, a level is one stroke as wide as the tile. A line is a
 monotone cubic through its samples, so it shows no peak that was not measured, and spans the tile from
 its first sample on (`TileChart.spanned`): the panel is open for a few seconds, in which a chart of a
@@ -256,7 +284,7 @@ command needs administrator access the mod lacks.
 
 `SystemMonitor` samples about once a second, only while the panel is visible, and only the metrics
 of the widgets on the dashboard (`shownMetrics`, set by the dashboard): a metric that is not placed
-costs nothing. A page that shows readings of its own, such as Optimise, asks for them while it is on
+costs nothing. A page that shows readings of its own, such as Mac Health, asks for them while it is on
 screen (`startShowing`). Rates (CPU, network, disk) take a fresh baseline whenever sampling starts; slow
 readings are taken less often (battery every 5 seconds, storage every 30, the primary interface's
 name and address every 10 and only while something shows them). A chart's history starts empty with
@@ -267,7 +295,7 @@ primary interface comes from the store's global IPv4 entry, or its IPv6 one on a
 IPv4, and the interfaces' localized names are read again when one is asked for that they lack.
 
 `ProcessMonitor` lists what runs by memory, CPU and energy, for the details of the dashboard, the
-Optimise page and the Processes page. It is demand-driven like the system monitor: views that show a
+Mac Health page and the Processes page. It is demand-driven like the system monitor: views that show a
 list start and stop it (counted, so several can want it), and it samples only while one wants it and
 the panel is visible, every 2.5 seconds, off the main thread, with libproc. It groups processes the
 way a person thinks of them: everything inside one outermost `.app` bundle, XPC services with the
@@ -294,6 +322,9 @@ apart, since clearing them frees nothing the system could not take at once; and 
 which steps it carried out.
 
 ## Optimising the Mac
+
+`MacConditionModel` puts how the Mac is doing into a headline and a sentence, from the readings the page
+or the line on the dashboard asks for; both show the same one.
 
 `ProcessControl` slows programs down and ends them, whoever asks: the pages or overload protection.
 Slowed down is macOS's own background state (`setpriority` with `PRIO_DARWIN_PROCESS` and
@@ -328,13 +359,14 @@ minutes, plays sound, keeps the display on (`PowerAssertions`), carries the netw
 others (`ConnectionCarrier`), or is on the user's list. It restores after 30 seconds of calm, and
 waits longer after each relapse.
 
-`Advisor` turns samples into at most four suggestions for the Optimise page, also pure. It
+`Advisor` turns samples into at most four suggestions for the Mac Health page, also pure. It
 remembers the last samples, so that nothing comes and goes with every one, and offers for each
 program the one action that helps most. There is no score.
 
 `CleanUpModel` finds and removes files the user can do without, most of which programs make again by
-themselves. `CleanUpCatalogue` is a
-closed list of places below the home folder, each with what it costs to remove; no function that
+themselves. The page shows what a scan found as a tile for each kind (`CleanUpSection`), which opens
+its places, and offers three choices for all of it: what the scan recommends, everything, or nothing.
+`CleanUpCatalogue` is a closed list of places below the home folder, each with what it costs to remove; no function that
 deletes takes a path or URL from anywhere else. The engine works with open folders and not paths
 (`OpenFolder`, `O_NOFOLLOW_ANY`), so a link put in the way after the scan leads nowhere.
 `CleanUpRemover` checks that nobody uses an item, moves its contents aside into a hidden folder
@@ -342,6 +374,40 @@ within it, checks again, and only then deletes; if a program was faster, everyth
 free space reported afterwards is measured, not added up. The user's own home folder can only be
 had in a release build of the app; tests and debug runs get a folder of their own (`<data
 root>/Home`), and one that is, holds or lies in the real one is refused.
+
+`CleanUpDisk` moves what the user picks among apps and large files to the Trash, and only that. An `Item` is a path with the
+identity of the file and of its folder: both are checked again when it is moved and when it is put back, no link is
+followed on the way, and nothing is overwritten. `AppRemoval` walks the Applications folders itself, so a dropped or passed
+path alone authorises nothing. It leaves Apple apps and Toolsy alone. An app can be removed on its own, but its data
+requires a valid Apple-issued signature matching the bundle identifier and no other installed, registered or running copy.
+The check skips executable and resource scans. Group containers stay in place, since another app’s extension can use them.
+An exact bundle identifier selects a match by default. Name matches are listed unchecked.
+`LargeFileScan` asks Spotlight for candidates and then looks at the files. A debug run has a Trash of its
+own in the stand-in for the home folder.
+
+## Tools
+
+A tool is a tile that is there to be used: `tool:<kind>` among the widgets, `tool:<kind>:<argument>` for one that can be
+there more than once (`Tool`). `ToolBehaviour` says what a click does: open a page, unfold, switch or act. `Toolbox` makes
+their models once at launch. On scratch data each gets a stand-in for the Mac (`isSimulated`), so a debug run neither reads
+the clipboard nor changes the sound, the appearance or the screen.
+
+- **Clipboard.** Off until the user turns it on. macOS does not announce a copy, so `ClipboardModel` compares the
+  pasteboard's change count every 0.6 seconds while somebody is at the Mac, and reads only what is new. What a program marks as
+  concealed or transient, what comes from a password manager and what comes from an app the user excluded is never read.
+  An entry's content is written once and only the small index changes afterwards; both are readable by the user alone and
+  excluded from backups. Pasting for the user needs Accessibility, goes to the app that was in front, and only while
+  the clipboard still holds what was chosen. Pasting in turn (`Turn`) puts the next entry on the clipboard only after the
+  one before it was pasted. A pause ends at `pausedUntil`, kept in the settings of the history; what was copied meanwhile
+  is never read.
+- **Shelf and notes.** The shelf holds bookmarks, so a file that is moved is still found; removing it from the shelf
+  leaves the file where it is.
+- **Switches and actions.** Sound goes through CoreAudio. Dark Mode, Night Shift and locking the screen have no public
+  interface: `DisplaySwitches` looks the private ones up when it needs them, and a switch that is not there is shown as
+  unavailable. A screenshot is macOS's own `screencapture`; text is read from the picture in memory with Vision.
+- **Network.** The speed test is macOS's `networkQuality`, run only when asked. Listening ports come with the
+  processes of `ProcessMonitor`, and ending one goes through the same checks as on the Processes page.
+- **Keys.** `HotKeys` registers combinations with Carbon, which needs no permission. None is set until the user wants one.
 
 ## Alerts, updates and the panel
 
@@ -492,7 +558,8 @@ Removing it (from Settings) needs no password: the helper deletes its own files.
 ## Performance rules
 
 - No polling while the panel is closed, except what an enabled mod explicitly declares or the user has
-  in the menu bar, the disk alert while it is on (every 30 minutes), and the check for updates (about
+  in the menu bar, the clipboard history while it is on (one number every 0.6 seconds while somebody is at the
+  Mac), the disk alert while it is on (every 30 minutes), and the check for updates (about
   daily, unless off), both coalesced by `NSBackgroundActivityScheduler`; and overload protection while
   it is on (two numbers about every ten seconds while somebody is at the Mac, processes only in an
   overload).

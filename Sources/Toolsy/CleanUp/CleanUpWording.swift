@@ -13,6 +13,21 @@ struct CleanUpAmount: Equatable {
     }
 }
 
+extension CleanUpAmount {
+    /// Only a folder counted in this total can make it a lower bound.
+    init(in places: [CleanUpPlace], including: (CleanUpItem) -> Bool = { _ in true }) {
+        var bytes: Int64 = 0
+        var isAtLeast = false
+        for place in places {
+            for item in place.items where including(item) {
+                bytes += item.size
+                if item.isAtLeast { isAtLeast = true }
+            }
+        }
+        self.init(bytes, isAtLeast: isAtLeast)
+    }
+}
+
 // MARK: The list
 
 extension CleanUpActivity {
@@ -80,14 +95,14 @@ struct CleanUpButtonText: Equatable {
     let title: String
     let isEnabled: Bool
 
-    init(isScanning: Bool, selectedCount: Int, selectedBytes: Int64) {
+    init(isScanning: Bool, selectedCount: Int, selected: CleanUpAmount) {
         isEnabled = !isScanning && selectedCount > 0
         title = if isScanning {
             String(localized: "Scanning…")
         } else if selectedCount == 0 {
             String(localized: "Nothing selected")
         } else {
-            String(localized: "Clean Up \(Format.storage(selectedBytes))…")
+            String(localized: "Clean \(selected.text)")
         }
     }
 }
@@ -109,8 +124,7 @@ struct CleanUpQuestion: Equatable {
 
     /// `chosen` has the chosen items only, the biggest place first.
     init(_ chosen: [CleanUpPlace], ordinaryCosts: Set<String> = Self.ordinaryCosts) {
-        let size = Format.storage(chosen.reduce(0) { $0 + $1.size })
-        title = String(localized: "Remove \(size) for good?")
+        title = String(localized: "Remove \(CleanUpAmount(in: chosen).text) for good?")
 
         let isOrdinary = { (item: CleanUpItem) in item.isPreselected || ordinaryCosts.contains(item.cost) }
         let costs = chosen.flatMap { place in
@@ -139,9 +153,9 @@ struct CleanUpQuestion: Equatable {
     private static func sizes(of places: [CleanUpPlace]) -> [String] {
         // One more than that is named as well: a line for "the others" would take the same room.
         let named = places.prefix(places.count <= namedPlaces + 1 ? places.count : namedPlaces)
-        var lines = named.map { $0.title + ": " + Format.storage($0.size) }
+        var lines = named.map { $0.title + ": " + CleanUpAmount(in: [$0]).text }
         if named.count < places.count {
-            let rest = Format.storage(places.dropFirst(named.count).reduce(0) { $0 + $1.size })
+            let rest = CleanUpAmount(in: Array(places.dropFirst(named.count))).text
             lines.append(String(localized: "Others: \(rest)"))
         }
         return lines

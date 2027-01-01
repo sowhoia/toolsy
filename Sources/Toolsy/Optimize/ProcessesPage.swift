@@ -11,28 +11,37 @@ struct ProcessesPage: View {
     @Environment(PanelState.self) private var panel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var listing: ProcessListing
+    private let overview: Bool
 
     /// `measure` is what the list is ranked by when the page opens, and `showing` the program that is unfolded then.
-    init(by measure: ProcessMeasure, showing: ProcessGroup.ID?) {
+    init(by measure: ProcessMeasure, showing: ProcessGroup.ID?, overview: Bool = false) {
         let measure = measure == .energy && !ProcessSampler.tellsEnergy ? .cpu : measure
-        _listing = State(initialValue: ProcessListing(by: measure, count: Self.count, unfolded: showing))
+        self.overview = overview
+        _listing = State(initialValue: ProcessListing(by: measure, count: overview ? 7 : Self.count, unfolded: showing))
     }
 
     var body: some View {
-        PageScaffold(String(localized: "Processes")) {
-            ProgramSearchField(query: Binding(get: { listing.query }, set: { query in
-                // The panel is as tall as what is found.
-                withAnimation(Motion.resolve(Motion.snappy, reduceMotion: reduceMotion)) { listing.search(query) }
-            }))
-            .debugAnchor("processes-search")
-            SegmentedPicker(selection: Binding(get: { listing.measure }, set: { listing.rank(by: $0) }), options: Self.measures,
-                            label: String(localized: "Ranked by"))
-                .debugAnchor("processes-measure")
-            ProgramTile(listing: listing,
-                        actions: ProgramActions(monitor: monitor, control: control, overload: overload, panel: panel))
+        let actions = ProgramActions(monitor: monitor, control: control, overload: overload, panel: panel)
+        Group {
+            if panel.isExpanded {
+                VStack(spacing: 16) {
+                    if !overview { MeasureTiles(listing: listing) }
+                    WorkspaceProcessTable(listing: listing, actions: actions, overview: overview)
+                }
+            } else {
+                PageScaffold(String(localized: "Processes")) {
+                    ProgramSearchField(query: Binding(get: { listing.query }, set: { query in
+                        // The panel is as tall as what is found.
+                        withAnimation(Motion.resolve(Motion.snappy, reduceMotion: reduceMotion)) { listing.search(query) }
+                    }))
+                    .debugAnchor("processes-search")
+                    MeasureTiles(listing: listing)
+                    ProgramTile(listing: listing, actions: actions)
+                }
+            }
         }
         .background {
-            ProcessSampleObserver { listing.take($0, animation: Motion.resolve(Motion.gentle, reduceMotion: reduceMotion)) }
+            ProcessSampleObserver(onSample: listing.take)
         }
         .onAppear { monitor.start(for: listing.measure) }
         .onChange(of: listing.measure) { old, new in
@@ -41,11 +50,84 @@ struct ProcessesPage: View {
         }
         .onDisappear { monitor.stop(for: listing.measure) }
     }
+}
 
-    private static let measures = [
-        PickerOption(value: ProcessMeasure.cpu, label: String(localized: "CPU")),
-        PickerOption(value: ProcessMeasure.memory, label: String(localized: "Memory")),
-    ] + (ProcessSampler.tellsEnergy ? [PickerOption(value: ProcessMeasure.energy, label: String(localized: "Energy"))] : [])
+/// What the list can be ranked by, each with what all programs use of it together. A click on one ranks the list by it.
+private struct MeasureTiles: View {
+    let listing: ProcessListing
+    @Environment(SystemMonitor.self) private var system
+
+    private static let metrics: Set<SystemMetric> = [.cpu, .memory]
+
+    var body: some View {
+        EqualColumns(spacing: Metrics.tileSpacing) {
+            tile(.cpu, String(localized: "CPU"), symbol: "cpu") { ProcessorTotal() }
+            tile(.memory, String(localized: "Memory"), symbol: "memorychip") { MemoryTotal() }
+            if ProcessSampler.tellsEnergy {
+                tile(.energy, String(localized: "Energy"), symbol: "bolt.fill") { EnergyTotal() }
+            }
+        }
+        .onAppear { system.startShowing(Self.metrics) }
+        .onDisappear { system.stopShowing(Self.metrics) }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(String(localized: "Ranked by"))
+        .debugAnchor("processes-measure")
+    }
+
+    private func tile(_ measure: ProcessMeasure, _ title: String, symbol: String, @ViewBuilder total: () -> some View) -> some View {
+        let isSelected = listing.measure == measure
+        let surface = TileSurface.choice(isSelected)
+        return Tile(surface: surface, padding: Metrics.gridTilePadding, action: { listing.rank(by: measure) }) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 5) {
+                    Image(systemName: symbol)
+                        .font(.system(size: 11, weight: .semibold))
+                        .frame(width: 14)
+                    FittedText(title, size: 12)
+                }
+                .tileSecondary()
+                total()
+            }
+            .onTile(surface)
+        }
+        .animation(Motion.fade, value: isSelected)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .debugAnchor("processes-measure:\(measure)")
+    }
+}
+
+// Each follows only its own reading.
+
+private struct ProcessorTotal: View {
+    @Environment(SystemMonitor.self) private var system
+
+    var body: some View { MeasureTotal(text: system.cpu.map { Format.percent($0.total) } ?? "—") }
+}
+
+private struct MemoryTotal: View {
+    @Environment(SystemMonitor.self) private var system
+
+    var body: some View { MeasureTotal(text: system.memory.map { Format.memory($0.used) } ?? "—") }
+}
+
+private struct EnergyTotal: View {
+    @Environment(ProcessMonitor.self) private var monitor
+
+    var body: some View {
+        let powers = monitor.groups.compactMap(\.power)
+        MeasureTotal(text: powers.isEmpty ? "—" : ProcessMeasure.formatPower(powers.reduce(0, +)))
+            .help(String(localized: "What the programs’ work on the processor takes. The screen and radios are not counted."))
+    }
+}
+
+private struct MeasureTotal: View {
+    let text: String
+
+    var body: some View {
+        Readout(text: text, size: 24)
+            .frame(height: 28)
+            .tickingValue()
+    }
 }
 
 /// The list itself.
@@ -72,18 +154,22 @@ private struct ProgramTile: View {
                 LazyVStack(spacing: ProgramRow.spacing) {
                     ForEach(listing.rows) { row in
                         program(row, isSlowed: slowed.contains(row.id))
-                            .transition(.opacity)
                     }
                     if listing.hasMore {
                         MoreProgramsRow(title: String(localized: "Show All (\(Int(listing.total)))")) { listing.showAll() }
                             .debugAnchor("processes-all")
                     }
                 }
+                // The panel can change height while filtering, but rows may never pass through each other.
+                .animation(nil, value: listing.query)
             }
         }
-        .padding(Metrics.tilePadding)
+        .padding(Metrics.gridTilePadding)
         .frame(maxWidth: .infinity)
-        .background { TallTileSurface() }
+        // The stretched strip of the surface reaches far beyond the tile and is only clipped to it where it is drawn: it would
+        // take the clicks on what is above.
+        .background { TallTileSurface().allowsHitTesting(false) }
+        .contentShape(.rect)
         .onHover { listing.isPointedAt = $0 }
         .debugAnchor("processes-list")
         // The program the page opens with, as soon as it is there.
@@ -120,8 +206,8 @@ private struct ProgramTile: View {
         }
         .background {
             if isUnfolded {
-                RoundedRectangle(cornerRadius: Metrics.innerRadius, style: .continuous)
-                    .fill(Color.primary.opacity(0.05))
+                RoundedRectangle(cornerRadius: Metrics.tileRadius - 5, style: .continuous)
+                    .fill(Color.primary.opacity(0.065))
                     .padding(.horizontal, -8)
                     .padding(.vertical, -4)
                     .transition(.opacity)
@@ -173,9 +259,11 @@ private struct TallTileSurface: View {
 }
 
 /// The field above the list. It searches with every letter, where a mod's text field waits for Return.
-private struct ProgramSearchField: View {
+struct ProgramSearchField: View {
     @Binding var query: String
+    var prompt = String(localized: "Search by name or folder")
 
+    @Environment(\.colorSchemeContrast) private var contrast
     @FocusState private var isFocused: Bool
     @State private var isHovered = false
 
@@ -185,19 +273,21 @@ private struct ProgramSearchField: View {
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
-            TextField(String(localized: "Search by name or folder"), text: $query)
+            TextField(prompt, text: $query, prompt: Text(verbatim: ""))
                 .textFieldStyle(.plain)
+                .placeholder(prompt, shown: query.isEmpty)
+                .tint(.ink)
                 .font(.system(size: 13))
                 .focused($isFocused)
-                .accessibilityLabel(String(localized: "Search by name or folder"))
+                .accessibilityLabel(prompt)
             if !query.isEmpty {
                 RowEndButton(label: String(localized: "Clear the search")) { query = "" }
                     .debugAnchor("processes-search-clear")
             }
         }
-        .padding(.leading, 10)
+        .padding(.leading, Metrics.gridTilePadding)
         .padding(.trailing, 6)
-        .frame(height: Metrics.controlHeight)
+        .frame(height: 32)
         .background {
             // A well in the glass, as every text field of the panel.
             Capsule()
@@ -205,11 +295,12 @@ private struct ProgramSearchField: View {
                     .shadow(.inner(color: .black.opacity(0.14), radius: 1.2, y: 0.8)))
         }
         .overlay {
-            Capsule().strokeBorder(Color.accentColor.opacity(isFocused ? 0.9 : 0), lineWidth: 1.5)
+            Capsule().strokeBorder(Color.ink.opacity(isFocused ? 0.45 : 0), lineWidth: contrast == .increased ? 2 : 1)
         }
         .contentShape(.capsule)
         .onTapGesture { isFocused = true }
         .onHover { isHovered = $0 }
         .animation(Motion.fade, value: isFocused)
+        .animation(Motion.fade, value: isHovered)
     }
 }

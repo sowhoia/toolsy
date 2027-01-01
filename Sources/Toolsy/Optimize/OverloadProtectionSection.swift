@@ -7,18 +7,23 @@ struct OverloadProtectionSection: View {
 
     var body: some View {
         let protected = overload.protected
-        SectionGroup {
-            VStack(alignment: .leading, spacing: 4) {
-                SwitchRow(String(localized: "Overload Protection"), icon: "shield.lefthalf.filled", isOn: Binding(
-                    get: { overload.isOn },
-                    set: { overload.set(on: $0) }
-                ))
-                .debugAnchor("overload-switch")
-                Text("When the Mac has far more to do than it can, Toolsy slows down heavy programs in the background until it has caught up. Their work takes longer.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+        let title = String(localized: "Overload Protection")
+        let explanation = String(localized: "When the Mac has far more to do than it can, Toolsy slows down heavy programs in the background until it has caught up. Their work takes longer.")
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.rowLabel)
+                    Text("Slows heavy background tasks during overload.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .accessibilityHidden(true)
+                Spacer(minLength: 0)
+                GlassSwitch(isOn: Binding(get: { overload.isOn }, set: { overload.set(on: $0) }), label: title)
+                    .accessibilityHint(explanation)
+                    .debugAnchor("overload-switch")
             }
+            .help(explanation)
             if overload.isOn {
                 status
                     .debugAnchor("overload-status")
@@ -63,7 +68,6 @@ private struct ProtectedRow: View {
     let program: ProtectedProgram
     let anchor: String
     let onRemove: () -> Void
-    @State private var isHovered = false
 
     var body: some View {
         let label = String(localized: "Let it slow down “\(program.name)” again")
@@ -73,19 +77,8 @@ private struct ProtectedRow: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
             Spacer(minLength: 8)
-            Button(action: onRemove) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .bold))
-                    .frame(width: 20, height: 20)
-                    .contentShape(.circle)
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(isHovered ? .secondary : .tertiary)
-            .onHover { isHovered = $0 }
-            .animation(Motion.fade, value: isHovered)
-            .help(label)
-            .accessibilityLabel(label)
-            .debugAnchor(anchor)
+            RowEndButton(label: label, action: onRemove)
+                .debugAnchor(anchor)
         }
         .frame(minHeight: 24)
     }

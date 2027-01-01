@@ -107,6 +107,7 @@ struct ButtonControl: View {
     @Environment(ModsModel.self) private var model
     @Environment(\.modTint) private var tint
     @State private var copied = CopyFeedback()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let label = mod.render(button.label)
@@ -119,7 +120,7 @@ struct ButtonControl: View {
             }
             // Nothing to copy yet: copying would only empty the pasteboard.
             .disabled(mod.render(copy).isEmpty)
-            .animation(Motion.snappy, value: copied.isShowing)
+            .animation(Motion.resolve(Motion.snappy, reduceMotion: reduceMotion), value: copied.isShowing)
         } else {
             GlassButton(label, icon: button.icon, kind: kind, tint: tint,
                         isBusy: button.command.map(mod.runningCommands.contains) ?? false, fillsWidth: true) {

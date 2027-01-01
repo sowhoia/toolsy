@@ -8,40 +8,16 @@ struct UpdateBanner: View {
     @Environment(UpdateInstaller.self) private var installer
 
     var body: some View {
-        if let installation = installer.installation {
-            UpdateCard(Self.title(of: installation), symbol: "arrow.down.circle.fill", tint: .accentColor) {
-                switch installation.phase {
-                case .installing, .restarting:
-                    ProgressView().controlSize(.small)
-                case .failed:
-                    PutAwayButton(help: String(localized: "Dismiss")) { installer.dismissFailure() }
-                case .downloading:
-                    EmptyView()
-                }
-            } content: {
-                InstallationStatus(installation: installation)
-            }
-            .debugAnchor("update-banner")
-        } else if let previous = updates.updatedFrom {
-            UpdateCard(String(localized: "Toolsy was updated to \(updates.running.description)"),
-                       subtitle: String(localized: "from version \(previous.description)"),
-                       symbol: "checkmark.circle.fill", tint: .green) {
-                GlassButton(String(localized: "What’s New")) { updates.openRunningVersionPage() }
-                    .debugAnchor("update-whats-new")
-            }
-            .debugAnchor("update-banner")
-        } else if case .available(let release) = updates.status, updates.isOfferedOnDashboard(release) {
-            UpdateCard(String(localized: "Toolsy \(release.version.description) is available"),
-                       subtitle: UpdateOffer.summary(of: release, running: updates.running),
-                       symbol: "arrow.down.circle.fill", tint: .accentColor) {
-                PutAwayButton(help: String(localized: "Hide until the next version. Settings still offers this one.")) {
-                    updates.putAwayOffer(of: release)
-                }
-            } content: {
-                UpdateOffer(release: release)
-            }
-            .debugAnchor("update-banner")
+        if isVisible {
+            AboutTile(onDashboard: true)
+                .debugAnchor("update-banner")
         }
+    }
+
+    private var isVisible: Bool {
+        if installer.installation != nil || updates.updatedFrom != nil { return true }
+        if case .available(let release) = updates.status { return updates.isOfferedOnDashboard(release) }
+        return false
     }
 
     /// What the installation is doing, as the title of its card or row.
@@ -51,6 +27,7 @@ struct UpdateBanner: View {
         case .downloading: String(localized: "Downloading Toolsy \(version)…")
         case .installing: String(localized: "Installing Toolsy \(version)…")
         case .restarting: String(localized: "Restarting Toolsy…")
+        case .failed(.notRestarted): String(localized: "Toolsy was updated to \(version)")
         case .failed: String(localized: "Toolsy \(version) wasn’t installed")
         }
     }
@@ -82,13 +59,6 @@ struct UpdateOffer: View {
             }
             UpdateNotes(release: release)
         }
-    }
-
-    /// "You have 1.1.0 · 3 MB": the version installed, and how much the update downloads.
-    static func summary(of release: LatestRelease, running: ReleaseVersion) -> String {
-        let installed = String(localized: "You have \(running.description)")
-        guard let package = release.package else { return installed }
-        return "\(installed) · \(Format.storage(package.size))"
     }
 }
 
@@ -135,7 +105,9 @@ struct InstallationStatus: View {
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
                         .tickingValue()
-                    LevelBar(fraction: fraction)
+                    GaugeFill(form: .scale, fraction: fraction, tint: .ink)
+                        .equatable()
+                        .frame(height: 16)
                         .accessibilityElement()
                         .accessibilityLabel(String(localized: "Download progress"))
                         .accessibilityValue(Format.percent(fraction))
@@ -149,7 +121,14 @@ struct InstallationStatus: View {
             caption(String(localized: "The new version opens in a moment."))
         case .failed(let error):
             VStack(alignment: .leading, spacing: 10) {
-                InlineBanner(error.message, kind: .error)
+                HStack(alignment: .firstTextBaseline, spacing: 7) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.red)
+                        .accessibilityHidden(true)
+                    Text(error.message)
+                        .font(.system(size: 12))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 HStack(spacing: 8) {
                     GlassButton(String(localized: "Download Update"), icon: "arrow.up.right.square", fillsWidth: true) {
                         updates.openPage(of: installation.release)
@@ -178,53 +157,8 @@ struct InstallationStatus: View {
     }
 }
 
-/// A tile with an icon, a title and what goes with it.
-private struct UpdateCard<Accessory: View, Content: View>: View {
-    private let title: String
-    private let subtitle: String?
-    private let symbol: String
-    private let tint: Color
-    private let accessory: Accessory
-    private let content: Content
-
-    init(_ title: String, subtitle: String? = nil, symbol: String, tint: Color,
-         @ViewBuilder accessory: () -> Accessory = { EmptyView() }, @ViewBuilder content: () -> Content = { EmptyView() }) {
-        self.title = title
-        self.subtitle = subtitle
-        self.symbol = symbol
-        self.tint = tint
-        self.accessory = accessory()
-        self.content = content()
-    }
-
-    var body: some View {
-        Tile(padding: 12) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 10) {
-                    IconBadge(symbol, tint: tint, size: 32)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(title)
-                            .font(.system(size: 13, weight: .semibold))
-                            .fixedSize(horizontal: false, vertical: true)
-                        if let subtitle {
-                            Text(subtitle)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                    .accessibilityElement(children: .combine)
-                    Spacer(minLength: 4)
-                    accessory
-                }
-                content
-            }
-        }
-    }
-}
-
 /// The small cross that puts something away.
-private struct PutAwayButton: View {
+struct PutAwayButton: View {
     let help: String
     let action: () -> Void
 

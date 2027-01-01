@@ -1,4 +1,4 @@
-import SwiftUI
+import Foundation
 
 /// The condition in words: a headline, and one plain sentence with the facts behind it.
 extension MacCondition {
@@ -36,30 +36,10 @@ extension MacCondition {
         }
     }
 
-    /// How much work waits for each core. From ten on without the decimal: under a ring there is little room.
+    /// How much work waits for each core. From ten on without the decimal: the columns of the page have little room.
     static func queue(_ waiting: Double) -> String {
         guard waiting > 0 else { return String(localized: "Nothing waiting") }
         let number = waiting < 10 ? Format.tenths(waiting) : waiting.rounded().formatted()
         return String(localized: "\(number) waiting per core")
-    }
-
-    var symbol: String {
-        switch self {
-        case .smooth: "checkmark"
-        case .busy, .overloaded: "cpu.fill"
-        case .hot: "thermometer.high"
-        case .memoryShort: "memorychip.fill"
-        case .diskNearlyFull: "internaldrive.fill"
-        }
-    }
-
-    var tint: Color {
-        switch self {
-        case .smooth: .green
-        case .busy: .blue
-        case .overloaded, .memoryShort: .orange
-        case .hot: .red
-        case .diskNearlyFull(let disk): disk.available < MacAlert.lowFreeSpace ? .red : .orange
-        }
     }
 }

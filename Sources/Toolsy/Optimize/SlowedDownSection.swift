@@ -8,23 +8,26 @@ struct SlowedDownSection: View {
 
     var body: some View {
         let slowed = control.slowed
-        if !slowed.isEmpty {
-            let groups = processes.groups
-            SectionGroup(String(localized: "Slowed down"),
-                         footer: String(localized: "What is slowed down goes on working, only slower. An app gets its full speed back as soon as you switch to it.")) {
-                ForEach(slowed) { program in
-                    Row(program: program, icon: groups.first { $0.id == program.id }?.icon,
-                        anchor: "full-speed:\(slowed.firstIndex(of: program) ?? 0)") { restore([program]) }
-                        .equatable()
-                }
-                if slowed.count > 1 {
-                    GlassButton(String(localized: "Full Speed for All"), icon: "hare.fill", fillsWidth: true) { restore(slowed) }
-                        .debugAnchor("full-speed-all")
-                }
+        let groups = processes.groups
+        let help = String(localized: "What is slowed down goes on working, only slower. An app gets its full speed back as soon as you switch to it.")
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Slowed down")
+                .font(.rowLabel.weight(.semibold))
+                .help(help)
+                .accessibilityHint(help)
+                .accessibilityAddTraits(.isHeader)
+            ForEach(slowed) { program in
+                Row(program: program, icon: groups.first { $0.id == program.id }?.icon,
+                    anchor: "full-speed:\(slowed.firstIndex(of: program) ?? 0)") { restore([program]) }
+                    .equatable()
             }
-            .transition(.opacity)
-            .debugAnchor("slowed")
+            if slowed.count > 1 {
+                GlassButton(String(localized: "Full Speed for All"), icon: "hare.fill", fillsWidth: true) { restore(slowed) }
+                    .debugAnchor("full-speed-all")
+            }
         }
+        .transition(.opacity)
+        .debugAnchor("slowed")
     }
 
     private func restore(_ programs: [SlowedProgram]) {
@@ -59,10 +62,10 @@ struct SlowedDownSection: View {
                     Text(AdviceWords.slowed(program))
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                        .lineLimit(1)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .help(program.name)
+                .help("\(program.name)\n\(AdviceWords.slowed(program))")
                 .accessibilityElement(children: .combine)
                 GlassButton(String(localized: "Full Speed"), action: onRestore)
                     .fixedSize()

@@ -46,6 +46,16 @@ struct WidgetIDTests {
             #expect(WidgetSize(size).span == TileSpan(columns: size.columns))
         }
     }
+
+    @Test func aPulledCornerTakesTheNearestSize() {
+        func pull(_ size: WidgetSize, _ x: CGFloat, _ y: CGFloat) -> WidgetSize {
+            .nearest(to: size, pulledBy: CGSize(width: x, height: y))
+        }
+        #expect(WidgetSize.allCases.allSatisfy { pull($0, 0, 0) == $0 && pull($0, 20, -20) == $0 })
+        #expect(pull(.small, 120, 0) == .medium && pull(.small, 250, 0) == .wide)
+        #expect(pull(.small, 0, 100) == .tall && pull(.small, 120, 100) == .large)
+        #expect(pull(.large, 0, -100) == .medium && pull(.large, -900, -900) == .small)
+    }
 }
 
 // MARK: - Packing
@@ -419,6 +429,262 @@ struct DashboardStoreTests {
         #expect(folder.store().layout == DashboardLayout(widgets: [PlacedWidget(id: .builtIn(.memory))]))
     }
 
+    /// A Toolsy before the second standard look wrote its styles whether they were chosen or not.
+    @Test func theFormerStandardLooksFollowTheNewOnes() throws {
+        let folder = DashboardFolder()
+        let file = { (styles: String) in #"{"version": 1, "showsDeviceLine": true, "widgets": [{"id": "cpu"}], \#(styles)}"# }
+        let cpu = [PlacedWidget(id: .builtIn(.cpu))]
+        try folder.write(file(#""figures": "wide", "gauges": "edge""#))
+        #expect(folder.store().layout == DashboardLayout(widgets: cpu))
+        // Any other was chosen.
+        try folder.write(file(#""figures": "serif", "gauges": "scale""#))
+        #expect(folder.store().layout == DashboardLayout(widgets: cpu, figures: .serif, gauges: .scale))
+        // And so is one of them, once it is chosen among the new ones.
+        let store = folder.store()
+        store.setFigures(.wide)
+        store.setGauges(.edge)
+        #expect(folder.store().layout == DashboardLayout(widgets: cpu, figures: .wide, gauges: .edge))
+    }
+
+    // MARK: Pages and tools
+
+    @Test func homeCanBeNamedButNotMovedOrRemoved() throws {
+        let folder = DashboardFolder()
+        let store = folder.store()
+        store.setName("  Status  ", ofPage: DashboardPage.home)
+        store.setSymbol("cpu", ofPage: DashboardPage.home)
+        store.movePage(DashboardPage.home, to: 1)
+        store.removePage(DashboardPage.home)
+        #expect(store.current.name == "Status" && store.current.symbol == "cpu")
+        #expect(store.layout.allPages.map(\.id) == [DashboardPage.home, DashboardPage.tools])
+        #expect(folder.store().layout == store.layout)
+        let attributes = try FileManager.default.attributesOfItem(atPath: folder.file.path(percentEncoded: false))
+        #expect(attributes[.posixPermissions] as? Int == 0o600)
+    }
+
+    @Test func pagesStopAtSixAndNavigationFollowsTheirOrder() {
+        let folder = DashboardFolder()
+        let store = folder.store()
+        for _ in 0..<8 { store.addPage() }
+        #expect(store.layout.allPages.count == 6 && !store.canAddPage)
+        #expect(store.neighbour(1) == nil)
+        let last = store.page
+        store.movePage(last, to: 0)
+        #expect(store.neighbour(-1) == DashboardPage.home)
+        #expect(store.neighbour(1) == DashboardPage.tools)
+        store.show(page: DashboardPage.home)
+        #expect(!store.advancing && store.neighbour(-1) == nil)
+        store.show(page: last)
+        #expect(store.advancing)
+        store.reset()
+        #expect(store.isHome && store.neighbour(1) == DashboardPage.tools)
+    }
+
+    @Test func returningFromAnotherTabKeepsThePageUntilOverviewIsReselected() {
+        let folder = DashboardFolder()
+        let store = folder.store()
+        let panel = PanelState(announce: { _ in })
+        store.show(page: DashboardPage.tools)
+        panel.select(.mac)
+        PanelTab.home.select(in: panel, dashboard: store, reduceMotion: true)
+        #expect(panel.currentPage == .root && !store.isHome)
+        PanelTab.home.select(in: panel, dashboard: store, reduceMotion: true)
+        #expect(store.isHome)
+        #expect(!folder.exists)
+    }
+
+    @Test func aFailedSaveLeavesTheEditVisibleAndCanBeRetried() throws {
+        let folder = DashboardFolder()
+        try FileManager.default.createDirectory(at: folder.file, withIntermediateDirectories: true)
+        let store = folder.store()
+        store.setName("Studio", ofPage: DashboardPage.tools)
+        #expect(store.saveError != nil && store.layout.pages.first?.name == "Studio")
+        try FileManager.default.removeItem(at: folder.file)
+        store.save()
+        #expect(store.saveError == nil)
+        #expect(folder.store().layout == store.layout)
+    }
+
+    @Test func aDamagedPageListStillKeepsUnknownTiles() throws {
+        let folder = DashboardFolder()
+        try folder.write("""
+        {"version":1,"showsDeviceLine":false,"widgets":[{"id":"cpu"}],"pages":[
+            {"id":"home","widgets":[{"id":"future","size":"eight","chartStyle":"bubble","rateUnit":"new"}]},
+            {"id":"a","widgets":[{"id":"cpu"}]},
+            {"id":"a","widgets":[{"id":"tool:new:arg"}]}, {"id":"bad","widgets":false}, {"id":"b","widgets":[]}, {"id":"c","widgets":[]},
+            {"id":"d","widgets":[]}, {"id":"e","widgets":[]}, {"id":"f","widgets":[{"id":"mod:later/widget"}]}
+        ]}
+        """)
+        let store = folder.store()
+        #expect(store.layout.allPages.count == 6)
+        store.setShowsCondition(false)
+        #expect(folder.store().layout.allWidgets.map(\.id.rawValue) == ["cpu", "future", "tool:new:arg", "mod:later/widget"])
+    }
+
+    @Test func droppingOnAnotherPagePreservesTheTileAndObeysTheChosenSlot() {
+        let folder = DashboardFolder()
+        let store = folder.store()
+        let tile = WidgetID.tool(.sound)
+        let widgets = store.widgets.map(\.id)
+        let source = store.layout.page(containing: tile)
+        #expect(source?.id == DashboardPage.tools)
+        store.move(tile, toPosition: 1, among: widgets)
+        #expect(store.widgets[1] == PlacedWidget(id: tile, size: .tall))
+        #expect(store.layout[page: DashboardPage.tools].contains(where: { $0.id == tile }) == false)
+        #expect(folder.store().layout == store.layout)
+    }
+
+    @Test func aModCanMoveDirectlyFromItsListIntoTheWindowsSelectedPage() {
+        let folder = DashboardFolder()
+        let store = folder.store()
+        let panel = PanelState(announce: { _ in })
+        panel.setExpanded(true)
+        let tile = WidgetID.tile(ofMod: "timer")
+        store.move(tile, toPage: "missing")
+        #expect(!store.contains(tile))
+        store.move(tile, toPage: DashboardPage.tools)
+        store.show(page: DashboardPage.tools)
+        store.customise(in: panel, selecting: tile)
+        #expect(panel.currentPage == .widgets && store.isArranging && store.selection == tile)
+        #expect(store.widgets.last?.id == tile)
+        store.isEditing = false
+        #expect(store.selection == nil)
+        #expect(folder.store().layout == store.layout)
+    }
+
+    @Test func setsOnlyTakePlacedTilesWithConsent() {
+        let folder = DashboardFolder()
+        for set in DashboardSet.allCases {
+            let store = folder.store()
+            store.reset()
+            store.setStyle(.chart(.bar), of: .builtIn(.cpu))
+            let page = store.addPage()
+            let before = store.layout
+            store.apply(set, movingExisting: false)
+            #expect(store.layout == before)
+            store.apply(set, movingExisting: true)
+            #expect(store.widgets.map(\.id) == set.tiles.map(\.id))
+            #expect(store.widgets.map(\.size) == set.tiles.map(\.size))
+            #expect(store.widgets.allSatisfy { store.layout.page(containing: $0.id)?.id == page })
+            #expect(store.layout.allWidgets.count == Set(store.layout.allWidgets.map(\.id)).count)
+            #expect(store.layout.allWidgets.first { $0.id == .builtIn(.cpu) }?.chartStyle == .bar)
+            #expect(folder.store().layout == store.layout)
+        }
+    }
+
+    @Test func changingAnArgumentKeepsTheSlotAndRefusesDuplicatesOnAnyPage() {
+        let folder = DashboardFolder()
+        let store = folder.store()
+        let first = WidgetID.tool(.launch, "https://example.com/a:b")
+        let second = WidgetID.tool(.launch, "https://example.com/new")
+        store.add(first)
+        store.setSize(.tall, of: first)
+        store.add(.tool(.clock, "UTC"))
+        store.show(page: DashboardPage.tools)
+        store.add(second)
+        store.show(page: DashboardPage.home)
+        store.selection = first
+        let before = store.layout
+        #expect(!store.changeArgument(of: first, to: "https://example.com/new"))
+        #expect(!store.changeArgument(of: first, to: ""))
+        #expect(!store.changeArgument(of: .tool(.notes), to: "bad"))
+        #expect(store.layout == before)
+        #expect(store.changeArgument(of: first, to: "https://example.com/test"))
+        let new = WidgetID.tool(.launch, "https://example.com/test")
+        #expect(store.selection == new)
+        #expect(store.widgets.dropLast().last == PlacedWidget(id: new, size: .tall))
+        #expect(folder.store().layout == store.layout)
+        store.move(new, toPage: DashboardPage.tools)
+        #expect(store.selection == nil)
+    }
+
+    @Test func pageSwipeTurnsOnlyOnceAndIgnoresVerticalScrolling() {
+        var swipe = PageSwipe()
+        #expect(swipe.step(dx: -18, dy: 4, began: true) == nil)
+        #expect(swipe.step(dx: -30, dy: 3, began: false) == 1)
+        #expect(swipe.step(dx: -80, dy: 6, began: false) == nil)
+        #expect(swipe.step(dx: 4, dy: 28, began: true) == nil)
+        #expect(swipe.step(dx: 84, dy: 0, began: false) == nil)
+        #expect(swipe.step(dx: 54, dy: -2, began: true) == -1)
+    }
+
+    @Test func catalogueMatchesNamesAndCategoriesIncludingChoices() {
+        let cpu = WidgetInfo(id: .builtIn(.cpu), content: .metric(.cpu))
+        #expect(TileCategory.mac.includes(cpu, query: "cPu"))
+        #expect(!TileCategory.mods.includes(cpu, query: ""))
+        let tool = WidgetInfo(id: .tool(.launch), content: .tool(Tool(kind: .launch)))
+        #expect(TileCategory.actions.includes(tool, query: "launch"))
+        #expect(!TileCategory.tools.includes(tool, query: ""))
+        let toggle = WidgetInfo(id: .tool(.darkMode), content: .tool(Tool(kind: .darkMode)))
+        #expect(TileCategory.switches.includes(toggle, query: "dark mode"))
+        #expect(!TileCategory.all.includes(toggle, query: "mode speed"))
+    }
+
+    @Test func aDashboardWithoutPagesGetsThoseOfTheStandardOne() throws {
+        let folder = DashboardFolder()
+        try folder.write(#"{"version":1,"showsDeviceLine":true,"widgets":[{"id":"cpu"},{"id":"tool:lock"}]}"#)
+        let store = folder.store()
+        #expect(store.layout.pages.map(\.id) == [DashboardPage.tools])
+        #expect(store.layout[page: DashboardPage.home].map(\.id) == [.builtIn(.cpu), .tool(.lock)])
+        #expect(!store.layout.pages[0].widgets.contains { $0.id == .tool(.lock) }, "a tile is on one page only")
+        store.removePage(DashboardPage.tools)
+        #expect(folder.store().layout.pages.isEmpty, "the user wants none")
+    }
+
+    @Test func newWidgetsGoToThePageOnScreen() {
+        let folder = DashboardFolder()
+        let store = folder.store()
+        let page = store.addPage()
+        #expect(store.page == page && store.widgets.isEmpty)
+        store.add(.builtIn(.gpu))
+        store.move(.tool(.lock), toPosition: 0, among: [.builtIn(.gpu)])
+        #expect(store.widgets.map(\.id) == [.tool(.lock), .builtIn(.gpu)])
+        #expect(!store.layout[page: DashboardPage.tools].contains { $0.id == .tool(.lock) })
+        store.add(.builtIn(.cpu))
+        #expect(store.widgets.count == 2, "it is on the first page")
+        store.setSize(.wide, of: .builtIn(.cpu))
+        store.move(.builtIn(.cpu), toPage: page)
+        #expect(store.widgets.last == PlacedWidget(id: .builtIn(.cpu), size: .wide))
+        store.move(.builtIn(.cpu), toPage: "nowhere")
+        #expect(store.contains(.builtIn(.cpu)))
+        #expect(folder.store().layout == store.layout && folder.store().page == DashboardPage.home)
+    }
+
+    @Test func pagesAreNamedMovedAndRemoved() {
+        let store = DashboardFolder().store()
+        let page = store.addPage()
+        store.setName("  Work ", ofPage: page)
+        store.setSymbol("briefcase", ofPage: page)
+        store.movePage(page, to: 0)
+        #expect(store.layout.pages.map(\.id) == [page, DashboardPage.tools])
+        #expect(store.layout.pages[0].name == "Work" && store.layout.pages[0].symbol == "briefcase")
+        store.setName(" ", ofPage: page)
+        #expect(store.layout.pages[0].name == nil)
+        store.removePage(page)
+        #expect(store.page == DashboardPage.home && store.layout.pages.map(\.id) == [DashboardPage.tools])
+        store.show(page: page)
+        #expect(store.page == DashboardPage.home, "it is gone")
+    }
+
+    @Test func aToolIsNamedByItsKindAndWhatWasChosenForIt() {
+        for kind in ToolKind.allCases {
+            let id = WidgetID.tool(kind, kind.needsArgument ? "https://example.com/a:b" : nil)
+            #expect(id.tool == Tool(kind: kind, argument: kind.needsArgument ? "https://example.com/a:b" : nil))
+            #expect(id.metric == nil && id.modTile == nil && id.modWidget == nil)
+        }
+        for id in ["tool", "tool:", "tool:unknown", "tool:clock", "tool:clock:", "tool:lock:now", "cpu", "mod:tool"] {
+            #expect(WidgetID(rawValue: id).tool == nil, "\(id)")
+        }
+    }
+
+    @Test func theLineOnTheConditionCanBeHidden() throws {
+        let folder = DashboardFolder()
+        let store = folder.store()
+        #expect(store.layout.showsCondition)
+        store.setShowsCondition(false)
+        #expect(!folder.store().layout.showsCondition)
+    }
+
     @Test func resetRestoresTheStandardLayout() {
         let folder = DashboardFolder()
         let store = folder.store(hasBattery: false)
@@ -482,7 +748,9 @@ struct WidgetAvailabilityTests {
                                dashboard: DashboardStore(file: root.appending(path: "Dashboard.json"), hasBattery: false))
         let withoutBattery = Set(SystemMetric.allCases).subtracting([.battery])
         let offered = WidgetInfo.available(metrics: withoutBattery, mods: noMods).map(\.id)
-        #expect(offered == [.builtIn(.cpu), .builtIn(.memory), .builtIn(.network), .builtIn(.storage), .builtIn(.gpu), .builtIn(.disk)])
+        #expect(offered.filter { $0.tool == nil }
+            == [.builtIn(.cpu), .builtIn(.memory), .builtIn(.network), .builtIn(.storage), .builtIn(.gpu), .builtIn(.disk)])
+        #expect(offered.compactMap(\.tool?.kind) == ToolKind.allCases.filter { !$0.needsArgument }, "the others need a choice first")
         #expect(!DashboardLayout.standard(hasBattery: false).widgets.contains { $0.id == .builtIn(.battery) })
     }
 
@@ -508,7 +776,8 @@ struct WidgetAvailabilityTests {
         #expect(model.store.loadProblems.isEmpty)
 
         let offered = WidgetInfo.available(metrics: [.cpu], mods: model)
-        #expect(offered.map(\.id) == [.builtIn(.cpu), .mod("ping", widget: "latency"), .mod("ping", widget: "loss")])
+        #expect(offered.map(\.id).filter { $0.tool == nil }
+            == [.builtIn(.cpu), .mod("ping", widget: "latency"), .mod("ping", widget: "loss")])
 
         let latency = try #require(WidgetInfo.resolve(.mod("ping", widget: "latency"), metrics: [], mods: model))
         #expect(latency.name == "Latency")

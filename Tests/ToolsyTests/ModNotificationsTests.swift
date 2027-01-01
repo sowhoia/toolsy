@@ -179,6 +179,21 @@ struct ModNotifierTests {
         await fixture.cleanUp()
     }
 
+    @Test func aPaymentReminderOpensSubscriptionsEvenBeforeModsStart() async throws {
+        let fixture = try Fixture(center: FakeCenter(status: .authorized), notifying: [:])
+        #expect(!ModManifest.isValidID(SubscriptionReminder.thread))
+        await fixture.notifier.open(thread: SubscriptionReminder.thread, identifier: "toolsy:subscriptions:payment")
+        let day = try #require(BillingDay(rawValue: "2028-01-01"))
+        let item = Subscription(name: "Storage", amount: 10, currency: "EUR", firstPayment: day, reminder: .oneWeek)
+        let before = try #require(day.adding(.day, -7))
+        let reminder = try #require(SubscriptionReminder(item, from: before))
+        let request = reminder.request
+        await fixture.notifier.open(thread: request.content.threadIdentifier, identifier: request.identifier)
+        #expect(fixture.opened == [.subscriptions, .payment(day)])
+        #expect(PanelPage.payment(day).tab == .subscriptions)
+        await fixture.cleanUp()
+    }
+
     @Test func anAlertOpensThePageThatHelpsWithIt() {
         func page(_ alert: MacAlert) -> PanelPage { ModNotifier.Topic.alerts.page(for: alert.rawValue) }
         #expect(page(.memoryPressure) == .optimize)

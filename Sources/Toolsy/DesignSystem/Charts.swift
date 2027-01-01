@@ -12,7 +12,7 @@ struct ChartSeries: Equatable {
     var tint: Color
     var values: [Double]
 
-    init(_ label: String? = nil, tint: Color = .accentColor, values: some Collection<Double>) {
+    init(_ label: String? = nil, tint: Color = .ink, values: some Collection<Double>) {
         self.label = label
         self.tint = tint
         self.values = Array(values)
@@ -23,20 +23,29 @@ struct ChartSeries: Equatable {
 struct SampleHistory: Equatable {
     let capacity: Int
     private(set) var values: [Double] = []
+    private(set) var dates: [Date] = []
 
     init(capacity: Int) {
         self.capacity = max(2, capacity)
         values.reserveCapacity(self.capacity + 1)
+        dates.reserveCapacity(self.capacity + 1)
     }
 
-    mutating func append(_ value: Double) {
+    mutating func append(_ value: Double, at date: Date = .now) {
         guard value.isFinite else { return }
+        // A clock adjustment must not put future readings into a new time window.
+        if let last = dates.last, date < last { removeAll() }
         values.append(value)
-        if values.count > capacity { values.removeFirst(values.count - capacity) }
+        dates.append(date)
+        if values.count > capacity {
+            values.removeFirst()
+            dates.removeFirst()
+        }
     }
 
     mutating func removeAll() {
         values.removeAll()
+        dates.removeAll()
     }
 }
 
@@ -57,12 +66,13 @@ struct SeriesChart: View {
     private let height: CGFloat?
     private let corner: CGFloat
     private let showsReadout: Bool
+    private let marksLatest: Bool
     var isDecorative: Bool = false
     private let format: ((Double) -> String)?
 
     init(_ label: String? = nil, series: [ChartSeries], style: ChartStyle = .line, min: Double? = nil,
          max: Double? = nil, unit: String? = nil, capacity: Int = 60, height: CGFloat? = 56, corner: CGFloat = 0,
-         showsReadout: Bool = true, isDecorative: Bool = false, format: ((Double) -> String)? = nil) {
+         showsReadout: Bool = true, isDecorative: Bool = false, marksLatest: Bool = false, format: ((Double) -> String)? = nil) {
         self.label = label
         self.series = series
         self.style = style
@@ -73,6 +83,7 @@ struct SeriesChart: View {
         self.height = height
         self.corner = corner
         self.showsReadout = showsReadout
+        self.marksLatest = marksLatest
         self.isDecorative = isDecorative
         self.format = format
     }
@@ -132,8 +143,9 @@ struct SeriesChart: View {
     private var plot: some View {
         ZStack(alignment: .bottom) {
             // Bars stand on a row of ticks of their own, where there is no sample yet too, and a tile has its edge.
-            if style != .bar, corner == 0 { Hairline().opacity(0.6) }
-            PlotLayers(series: series, style: style, capacity: capacity, fixedMin: fixedMin, fixedMax: fixedMax, corner: corner)
+            if style != .bar, corner == 0, !marksLatest { Hairline().opacity(0.6) }
+            PlotLayers(series: series, style: style, capacity: capacity, fixedMin: fixedMin, fixedMax: fixedMax,
+                       corner: corner, marksLatest: marksLatest)
                 // A chart is only looked at: clicks belong to the tile or row it sits in.
                 .allowsHitTesting(false)
             if !isDecorative, series.allSatisfy(\.values.isEmpty) {
@@ -299,6 +311,24 @@ struct PlotData: Equatable {
         return path
     }
 
+    /// The trace's height at the fixed trailing edge during a slide. While the history is still filling the distance
+    /// between samples shrinks too. Sample the same cubic as the stroke for Core Animation to follow between ticks.
+    static func arrivalHeights(through points: [CGPoint], from oldStep: CGFloat) -> [CGFloat] {
+        guard let end = points.last, let start = points.dropLast().last, start.y != end.y, oldStep > 0 else { return [] }
+        let step = end.x - start.x
+        guard step > 0 else { return [] }
+        let rise = end.y - start.y
+        let slope = rise / step
+        let tangent = points.dropLast(2).last.map { previous in
+            curveTangent((start.y - previous.y) / max(start.x - previous.x, .ulpOfOne), slope)
+        } ?? slope
+        return (0...16).map { frame in
+            let progress = CGFloat(frame) / 16
+            let t = progress * step / (oldStep + progress * (step - oldStep))
+            return start.y + t * rise + (tangent * step - rise) * t * (1 - t) * (1 - t)
+        }
+    }
+
     /// One bar per sample; the series of a chart stand side by side within a step.
     func bars(ofSeries index: Int, in rect: CGRect) -> CGPath {
         let range = range
@@ -338,6 +368,10 @@ struct PlotData: Equatable {
     }
 }
 
+private func curveTangent(_ before: CGFloat, _ after: CGFloat) -> CGFloat {
+    before * after > 0 ? 2 * before * after / (before + after) : 0
+}
+
 extension CGMutablePath {
     /// A smooth line through points from left to right that never swings past them (a monotone cubic): between two
     /// samples it stays between their values, so it shows no peak that was not measured.
@@ -349,8 +383,7 @@ extension CGMutablePath {
         func tangent(_ index: Int) -> CGFloat {
             guard index > 0 else { return slopes[0] }
             guard index < slopes.count else { return slopes[slopes.count - 1] }
-            let before = slopes[index - 1], after = slopes[index]
-            return before * after > 0 ? 2 * before * after / (before + after) : 0
+            return curveTangent(slopes[index - 1], slopes[index])
         }
         for index in slopes.indices {
             let from = points[index], to = points[index + 1], third = (to.x - from.x) / 3
@@ -370,6 +403,7 @@ private struct PlotLayers: NSViewRepresentable, Equatable {
     let fixedMin: Double?
     let fixedMax: Double?
     let corner: CGFloat
+    let marksLatest: Bool
 
     func makeNSView(context: Context) -> PlotView {
         PlotView()
@@ -377,7 +411,10 @@ private struct PlotLayers: NSViewRepresentable, Equatable {
 
     func updateNSView(_ view: PlotView, context: Context) {
         let moves = !context.environment.accessibilityReduceMotion
+        let name: NSAppearance.Name = context.environment.colorScheme == .dark ? .darkAqua : .aqua
+        if view.appearance?.name != name { view.appearance = NSAppearance(named: name) }
         view.corner = corner
+        view.marksLatest = marksLatest
         view.show(series.map(\.values), tints: series.map { NSColor($0.tint) }, style: style, capacity: capacity,
                   fixedMin: fixedMin, fixedMax: fixedMax, slides: moves)
         if moves { view.trace(openedAt: context.environment.panelOpenedAt) }
@@ -385,17 +422,20 @@ private struct PlotLayers: NSViewRepresentable, Equatable {
 }
 
 private final class PlotView: NSView {
-    /// The layers of one series: the line or bars, and the gradient under an area's line.
+    /// One set of marks per series, including its newest sample on a dashboard chart.
     private struct Marks {
         let shape = CAShapeLayer()
-        let area = CAGradientLayer()
-        let areaShape = CAShapeLayer()
+        let area = CAShapeLayer()
+        /// Lets the fill run out towards the foot, so a chart that stays full does not turn into a block.
+        let fade = CAGradientLayer()
+        let point = CALayer()
 
         init() {
-            shape.lineWidth = 1.75
+            fade.colors = [NSColor.black.cgColor, NSColor.clear.cgColor]
+            area.mask = fade
+            shape.lineWidth = 1.5
             shape.lineCap = .round
             shape.lineJoin = .round
-            area.mask = areaShape
         }
     }
 
@@ -404,11 +444,22 @@ private final class PlotView: NSView {
     private var marks: [Marks] = []
     private var lastDrawnSize: CGSize = .zero
     private var slideGeneration: UInt64 = 0
-    /// Holds every mark and slides as a whole. It reaches one step beyond the view's leading edge,
+    /// Holds the history and slides as a whole. It reaches one step beyond the view's leading edge,
     /// where the carried samples are drawn until they have slid out.
+    private let viewport = CALayer()
     private let canvas = CALayer()
-    /// The foot of every bar there is room for, under a bar chart; it stays while the bars slide.
+    private static let slideDuration = 0.28
+    /// Reference marks stay in place while the history slides past them.
     private let feet = CAShapeLayer()
+    var marksLatest = false {
+        didSet { if marksLatest != oldValue { draw() } }
+    }
+
+    /// Enough room to show the last point whole, even at zero and full scale.
+    private var inset: CGFloat {
+        marksLatest && data.style != .bar ? min(bounds.height < 32 ? 2 : 3, bounds.height / 2, bounds.width) : 0
+    }
+
     /// The radius of the bottom corners.
     var corner: CGFloat = 0 {
         didSet { if corner != oldValue { layer?.cornerRadius = corner } }
@@ -425,7 +476,8 @@ private final class PlotView: NSView {
         // The view is flipped, so its bottom is where y is greatest.
         layer?.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
         layer?.addSublayer(feet)
-        layer?.addSublayer(canvas)
+        layer?.addSublayer(viewport)
+        viewport.addSublayer(canvas)
     }
 
     required init?(coder: NSCoder) {
@@ -460,7 +512,7 @@ private final class PlotView: NSView {
             }
         }
         let animatesSlide = continues && slides && bounds.width > 0
-        let stepBefore = data.step(width: bounds.width)
+        let stepBefore = data.step(width: bounds.width - inset)
         if !animatesSlide {
             canvas.removeAnimation(forKey: "slide")
             if !next.carried.isEmpty {
@@ -471,7 +523,7 @@ private final class PlotView: NSView {
         self.tints = tints
         slideGeneration &+= 1
         let gen = slideGeneration
-        draw()
+        draw(slidingFrom: animatesSlide ? stepBefore : nil)
         trace()
         if animatesSlide {
             CATransaction.begin()
@@ -486,7 +538,7 @@ private final class PlotView: NSView {
             let slide = CABasicAnimation(keyPath: "transform")
             slide.fromValue = NSValue(caTransform3D: arrival(from: stepBefore))
             slide.toValue = NSValue(caTransform3D: CATransform3DIdentity)
-            slide.duration = 0.55
+            slide.duration = Self.slideDuration
             slide.timingFunction = CAMediaTimingFunction(name: .easeOut)
             canvas.add(slide, forKey: "slide")
             CATransaction.commit()
@@ -496,11 +548,12 @@ private final class PlotView: NSView {
     /// Where the canvas was before the newest sample came: one step further right, and wider when the plot shows one
     /// sample more than it did (`TileChart`).
     private func arrival(from stepBefore: CGFloat) -> CATransform3D {
-        let step = data.step(width: bounds.width)
+        let width = bounds.width - inset
+        let step = data.step(width: width)
         let scale = step > 0 && stepBefore > 0 ? stepBefore / step : 1
         // The trailing edge goes one old step out of the view; everything else keeps its distance to it, scaled.
         let centre = canvas.position.x
-        let shift = bounds.width + stepBefore - scale * bounds.width - centre * (1 - scale)
+        let shift = width + stepBefore - scale * width - centre * (1 - scale)
         return CATransform3DConcat(CATransform3DMakeScale(scale, 1, 1), CATransform3DMakeTranslation(shift, 0, 0))
     }
 
@@ -528,14 +581,16 @@ private final class PlotView: NSView {
             let line = CABasicAnimation(keyPath: "strokeEnd")
             line.fromValue = 0
             line.toValue = 1
-            line.duration = 0.9
+            line.duration = 0.45
             line.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1, 0.3, 1)
             mark.shape.add(line, forKey: "trace")
             let area = CABasicAnimation(keyPath: "opacity")
             area.fromValue = 0
-            area.toValue = 1
-            area.duration = 0.7
+            area.toValue = mark.area.opacity
+            area.duration = 0.45
             mark.area.add(area, forKey: "trace")
+            area.toValue = 1
+            mark.point.add(area, forKey: "trace")
         }
     }
 
@@ -550,7 +605,7 @@ private final class PlotView: NSView {
         draw()
     }
 
-    private func draw() {
+    private func draw(slidingFrom oldStep: CGFloat? = nil) {
         // Layers that back no view animate every change by themselves; these changes are the data.
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -562,35 +617,47 @@ private final class PlotView: NSView {
             let added = Marks()
             canvas.addSublayer(added.area)
             canvas.addSublayer(added.shape)
+            layer?.addSublayer(added.point)
             marks.append(added)
         }
         for removed in marks.dropFirst(data.values.count) {
             removed.area.removeFromSuperlayer()
             removed.shape.removeFromSuperlayer()
+            removed.point.removeFromSuperlayer()
         }
         marks.removeLast(marks.count - data.values.count)
 
         let range = data.range
-        let step = bounds.width > 0 ? data.step(width: bounds.width) : 0
-        canvas.frame = CGRect(x: -step, y: 0, width: bounds.width + step, height: bounds.height)
-        let rect = CGRect(x: step, y: 0, width: bounds.width, height: bounds.height)
+        let step = bounds.width > 0 ? data.step(width: bounds.width - inset) : 0
+        canvas.frame = CGRect(x: -step, y: 0, width: bounds.width + step - inset, height: bounds.height)
+        viewport.frame = CGRect(x: 0, y: 0, width: bounds.width - inset, height: bounds.height)
+        viewport.masksToBounds = inset > 0
+        let rect = CGRect(x: step, y: inset, width: bounds.width - inset, height: bounds.height - 2 * inset)
         let scale = window?.backingScaleFactor ?? 2
-        feet.isHidden = data.style != .bar
+        feet.isHidden = data.style != .bar && (!marksLatest || bounds.height < 40)
         feet.frame = bounds
         feet.contentsScale = scale
-        if data.style == .bar { feet.path = data.feet(in: bounds) }
+        if data.style == .bar {
+            feet.path = data.feet(in: bounds)
+        } else if !feet.isHidden {
+            let guides = CGMutablePath()
+            for y in [rect.minY, rect.midY, rect.maxY] {
+                guides.addRect(CGRect(x: 0, y: y, width: rect.width, height: 1 / scale))
+            }
+            feet.path = guides
+        }
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            feet.fillColor = NSColor.labelColor.withAlphaComponent(0.16).cgColor
+            feet.fillColor = NSColor.labelColor.withAlphaComponent(data.style == .bar ? 0.16 : 0.12).cgColor
             for (index, mark) in marks.enumerated() {
-                let tint = index < tints.count ? tints[index] : .controlAccentColor
+                let tint = index < tints.count ? tints[index] : .labelColor
                 mark.shape.frame = canvas.bounds
                 mark.shape.contentsScale = scale
                 mark.area.frame = canvas.bounds
                 mark.area.contentsScale = scale
-                mark.areaShape.frame = canvas.bounds
-                mark.areaShape.contentsScale = scale
                 mark.area.isHidden = data.style != .area
                 let points = data.points(ofSeries: index, in: rect, range: range)
+                mark.point.isHidden = inset == 0 || points.isEmpty
+                mark.point.removeAnimation(forKey: "slide")
                 switch data.style {
                 case .bar:
                     mark.shape.path = data.bars(ofSeries: index, from: points, in: rect, range: range)
@@ -601,17 +668,32 @@ private final class PlotView: NSView {
                     mark.shape.path = linePath
                     mark.shape.fillColor = nil
                     mark.shape.strokeColor = tint.cgColor
-                    if data.style == .area {
-                        let strength = data.values.count > 1 ? 0.34 : 0.48
-                        mark.area.colors = [tint.withAlphaComponent(strength).cgColor, tint.withAlphaComponent(0.03).cgColor]
-                        if let first = points.first, let last = points.last, let areaPath = linePath.mutableCopy() {
-                            areaPath.addLine(to: CGPoint(x: last.x, y: rect.maxY))
-                            areaPath.addLine(to: CGPoint(x: first.x, y: rect.maxY))
-                            areaPath.closeSubpath()
-                            mark.areaShape.path = areaPath
-                        } else {
-                            mark.areaShape.path = linePath
+                    if inset > 0, let last = points.last {
+                        // The history slides in from outside the tile. Its endpoint stays on the trailing edge.
+                        mark.point.bounds = CGRect(x: 0, y: 0, width: inset * 2, height: inset * 2)
+                        mark.point.position = CGPoint(x: last.x - step, y: last.y)
+                        mark.point.cornerRadius = inset
+                        mark.point.backgroundColor = tint.cgColor
+                        if let oldStep, let before = points.dropLast().last, before.y != last.y {
+                            let move = CAKeyframeAnimation(keyPath: "position.y")
+                            move.values = PlotData.arrivalHeights(through: points, from: oldStep)
+                            move.duration = Self.slideDuration
+                            move.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                            mark.point.add(move, forKey: "slide")
                         }
+                    }
+                    if data.style == .area {
+                        mark.area.fillColor = tint.cgColor
+                        mark.area.opacity = data.values.count > 1 ? 0.16 : 0.24
+                        if let first = points.first, let last = points.last {
+                            let top = points.map(\.y).min() ?? rect.minY
+                            mark.fade.frame = CGRect(x: 0, y: top, width: canvas.bounds.width, height: rect.maxY - top)
+                            // CAShapeLayer copies its path, so the line can now be closed for the fill.
+                            linePath.addLine(to: CGPoint(x: last.x, y: rect.maxY))
+                            linePath.addLine(to: CGPoint(x: first.x, y: rect.maxY))
+                            linePath.closeSubpath()
+                        }
+                        mark.area.path = linePath
                     }
                 }
             }

@@ -6,8 +6,14 @@ extension DebugScript.Runner {
 
     /// Captures the panel's region of the screen (a region capture shows the glass; a window capture
     /// does not), over a backdrop the size of the panel so nothing of the owner's screen is in it.
-    func capture(_ name: String, anchor: String? = nil) async throws {
+    func capture(_ name: String, anchor: String? = nil, windowOnly: Bool = false) async throws {
         guard let window else { throw ScriptError("the panel is not open") }
+        if panel.isExpanded || windowOnly {
+            guard anchor == nil else { throw ScriptError("dashboard captures take the whole window") }
+            // A scripted dashboard stays behind the user's windows. Never include them in the capture.
+            try await screencapture(["-o", "-l\(window.windowNumber)"], to: name)
+            return
+        }
         // The panel may still be on its way to a new height; the backdrop goes where it has come to rest.
         var covered = try panelRegion(in: window)
         for _ in 0..<4 {
@@ -78,10 +84,14 @@ extension DebugScript.Runner {
     func screencapture(_ frame: NSRect, to name: String) async throws {
         let screenHeight = NSScreen.screens.first?.frame.height ?? 0
         let region = "\(Int(frame.minX)),\(Int(screenHeight - frame.maxY)),\(Int(frame.width)),\(Int(frame.height))"
+        try await screencapture(["-R", region], to: name)
+    }
+
+    private func screencapture(_ arguments: [String], to name: String) async throws {
         let file = captureFolder.appending(path: "\(name).png")
         let process = Process()
         process.executableURL = URL(filePath: "/usr/sbin/screencapture")
-        process.arguments = ["-x", "-R", region, file.path(percentEncoded: false)]
+        process.arguments = ["-x"] + arguments + [file.path(percentEncoded: false)]
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
             process.terminationHandler = { _ in continuation.resume() }
             do { try process.run() } catch { continuation.resume(throwing: error) }

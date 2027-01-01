@@ -42,7 +42,8 @@ extension ModsModel {
     }
 
     private func installOne(_ url: URL) async {
-        if !(panel.isVisible && panel.isPresented) { presentPanel() }
+        // The window may be minimised or behind others.
+        if panel.isExpanded || !(panel.isVisible && panel.isPresented) { presentPanel() }
         isInstalling = true
         defer { isInstalling = false }
         let prepared: PreparedInstall

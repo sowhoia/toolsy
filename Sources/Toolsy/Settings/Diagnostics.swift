@@ -191,7 +191,7 @@ enum Diagnostics {
                          runs: mod.recentRuns.map { RunFacts(command: $0.command, cause: $0.event, duration: $0.duration, outcome: $0.outcome) })
             },
             loadProblems: model.store.loadProblems.map { LoadProblemFacts(folder: $0.folder, message: $0.message) },
-            widgets: dashboard.layout.widgets.map(\.id.rawValue)
+            widgets: dashboard.layout.allWidgets.map(\.id.rawValue)
         )
     }
 
@@ -215,22 +215,24 @@ struct CopyDiagnosticsRow: View {
         Button {
             copied.copy(Diagnostics.report(Diagnostics.facts(mods: model, dashboard: dashboard), home: NSHomeDirectory()))
         } label: {
-            HStack(spacing: 10) {
-                IconBadge("stethoscope", tint: .gray, size: 24)
-                Text("Copy Diagnostics")
-                    .font(.rowLabel)
-                    .lineLimit(1)
+            HStack(spacing: 8) {
+                ControlLabel(String(localized: "Copy Diagnostics"), icon: "stethoscope")
                 Spacer(minLength: 8)
                 if copied.isShowing {
                     Label(String(localized: "Copied"), systemImage: "checkmark")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(.green)
-                        .transition(.opacity.combined(with: .scale(scale: 0.9)))
+                        .transition(.opacity)
+                } else {
+                    Image(systemName: "doc.on.doc")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
                 }
             }
-            .frame(minHeight: Metrics.rowMinHeight)
+            .frame(minHeight: GlassSwitch.trackSize.height)
             .contentShape(.rect)
-            .animation(Motion.snappy, value: copied.isShowing)
+            .animation(Motion.fade, value: copied.isShowing)
         }
         .buttonStyle(RowButtonStyle())
         .accessibilityValue(copied.isShowing ? String(localized: "Copied") : "")

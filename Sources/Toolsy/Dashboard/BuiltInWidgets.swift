@@ -31,7 +31,7 @@ extension WidgetStyle {
     }
 
     var gauge: GaugeStyle {
-        if case .gauge(let style) = self { style } else { .edge }
+        if case .gauge(let style) = self { style } else { .capsule }
     }
 }
 
@@ -42,7 +42,7 @@ struct MetricDetail: View {
     let rateUnit: RateUnit
 
     var body: some View {
-        Tile {
+        Tile(padding: Metrics.gridTilePadding) {
             switch metric {
             case .cpu: CPUDetail(style: chartStyle)
             case .memory: MemoryDetail()
@@ -53,30 +53,37 @@ struct MetricDetail: View {
             case .disk: DiskDetail(style: chartStyle)
             }
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(metric.widgetName)
     }
 }
 
 // MARK: Shared tints
 
+// What is as it should be is drawn in the colour of the text. A colour says that something is not.
+
+/// The second line of a chart, against the first in the colour of the text.
+let secondLineTint = Color.primary.opacity(0.42)
+
 func cpuTint(_ load: CPULoad?) -> Color {
-    (load?.total ?? 0) > 0.85 ? .orange : .blue
+    (load?.total ?? 0) > 0.85 ? .orange : .primary
 }
 
 func memoryTint(_ pressure: MemoryPressure?) -> Color {
     switch pressure {
-    case .warning: .yellow
+    case .warning: .attention
     case .critical: .red
-    case .normal, nil: .green
+    case .normal, nil: .primary
     }
 }
 
 func batteryTint(_ battery: BatteryReading) -> Color {
     if battery.isCharging || battery.isOnAC { return .green }
-    return battery.percent <= 10 ? .red : battery.percent <= 20 ? .orange : .green
+    return battery.percent <= 10 ? .red : battery.percent <= 20 ? .orange : .primary
 }
 
 func storageTint(_ storage: StorageReading?) -> Color {
-    guard let storage, storage.total > 0 else { return .blue }
-    let free = Double(storage.available) / Double(storage.total)
-    return free < 0.05 ? .red : free < 0.1 ? .orange : .blue
+    guard let storage, storage.total > 0 else { return .primary }
+    if storage.available < MacAlert.lowFreeSpace { return .red }
+    return Double(storage.available) / Double(storage.total) < 0.1 ? .orange : .primary
 }

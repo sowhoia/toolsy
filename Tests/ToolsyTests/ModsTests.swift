@@ -389,6 +389,24 @@ struct InstallQueueTests {
         await fixture.cleanUp()
     }
 
+    @Test func coveringTheDashboardPausesPanelRefreshAndRetainsQueuedModDecisions() async throws {
+        let fixture = try Fixture()
+        fixture.panel.setExpanded(true)
+        fixture.model.install([try fixture.modFolder("a", plainManifest("a")), try fixture.modFolder("b", plainManifest("b"))])
+        _ = try await fixture.waitForDialog()
+        fixture.panel.setOccluded(true)
+        #expect(!fixture.model.store.isPanelVisible)
+        #expect(fixture.panel.dialog != nil && !fixture.model.pendingInstalls.isEmpty)
+        fixture.panel.setOccluded(false)
+        #expect(fixture.model.store.isPanelVisible)
+        fixture.panel.dismissDialog(confirmed: false)
+        _ = try await fixture.waitForDialog()
+        fixture.panel.dismissDialog(confirmed: false)
+        try await fixture.waitUntil("the queue to stop") { !fixture.model.isInstalling }
+        #expect(fixture.model.store.mods.isEmpty)
+        await fixture.cleanUp()
+    }
+
     @Test func closingThePanelDropsTheRestOfTheQueue() async throws {
         let fixture = try Fixture()
         fixture.model.install([try fixture.modFolder("a", plainManifest("a")), try fixture.modFolder("b", plainManifest("b"))])
@@ -911,6 +929,21 @@ struct ModPreferencesOfInstalledModsTests {
         await fixture.cleanUp()
     }
 
+    @Test func aQuietKeyLightsOnlyWhenOnAndATintedOneKeepsItsColour() {
+        let off = TileSurface(tint: .orange, hasLamp: true)
+        let on = TileSurface(tint: .orange, hasLamp: true, isLit: true)
+        #expect(off.keySurface == TileSurface())
+        #expect(on.keySurface.tint != nil && !on.keySurface.hasLamp)
+        for lit in [false, true] {
+            let tinted = TileSurface(finish: .tinted, tint: .orange, hasLamp: true, isLit: lit)
+            #expect(tinted.keySurface == TileSurface(finish: .tinted, tint: .orange))
+            for finish in [TileFinish.solid, .outline] {
+                let surface = TileSurface(finish: finish, tint: .orange, hasLamp: true, isLit: lit)
+                #expect(surface.keySurface == surface)
+            }
+        }
+    }
+
     @Test func theMenuListsModsAsThePanelDoes() async throws {
         let fixture = try Fixture()
         for id in ["a", "b", "c"] {
@@ -1007,7 +1040,7 @@ struct ModPreferencesOfInstalledModsTests {
         let model = fixture.model
         #expect(model.tileReading(of: mod)?.widget.id == "text" && model.tileReading(of: mod)?.style == nil)
         model.preferences.setReading(ModReading(widget: "level"), of: "g")
-        #expect(model.tileReading(of: mod)?.style == .gauge(.edge))
+        #expect(model.tileReading(of: mod)?.style == .gauge(.capsule))
         fixture.dashboard.setGauges(.scale)
         #expect(model.tileReading(of: mod)?.style == .gauge(.scale), "as all gauges are drawn")
         model.preferences.setReading(ModReading(widget: "level", gaugeStyle: .level), of: "g")

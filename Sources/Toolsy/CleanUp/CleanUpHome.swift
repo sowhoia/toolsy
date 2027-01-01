@@ -14,6 +14,11 @@ nonisolated struct CleanUpHome: Sendable {
     /// own spelling, in which it names the files that programs have open.
     let path: String
 
+    /// A home folder can be moved to another disk.
+    var isOnStartupDisk: Bool {
+        (try? URL(filePath: path).resourceValues(forKeys: [.volumeIsRootFileSystemKey]))?.volumeIsRootFileSystem == true
+    }
+
     #if !DEBUG
     /// The home folder of whoever runs the installed app; nil in any other program built from these sources, such as
     /// an optimised test run.

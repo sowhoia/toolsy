@@ -28,6 +28,7 @@ nonisolated struct CleanUpSurvey {
     private var freed = FreedSpace()
     private var newest: Int?
     private var unreadable = 0
+    private var countsSparseFixtures = false
 
     private struct Level {
         let folder: OpenFolder
@@ -50,6 +51,21 @@ nonisolated struct CleanUpSurvey {
         guard let path = folder.currentPath else { throw .missing }
         guard survey.lookThrough(folder, isCancelled: isCancelled) else { return nil }
         return survey.finding(folder.identity, at: path)
+    }
+
+    /// Whole apps can be owned by root. Measuring them grants no permission to the cache remover.
+    static func size(of item: CleanUpDisk.Item, simulated: Bool, isCancelled: CleanUpWorker.CancellationCheck) throws -> Int64 {
+        if !item.isFolder {
+            let info = try item.checkedParent().info(of: item.name)
+            guard FileIdentity(info) == item.identity else { throw CleanUpRefusal.changed }
+            return simulated ? info.st_size : info.st_blocks * 512
+        }
+        let folder = try OpenFolder(item.path, in: AT_FDCWD)
+        var survey = CleanUpSurvey(.everything, now: .now)
+        survey.countsSparseFixtures = simulated
+        guard folder.identity == item.identity, survey.lookThrough(folder, isCancelled: isCancelled),
+              survey.unreadable == 0 else { throw CleanUpRefusal.changed }
+        return survey.freed.bytes
     }
 
     private func finding(_ identity: FileIdentity, at path: String) -> CleanUpFinding {
@@ -97,6 +113,8 @@ nonisolated struct CleanUpSurvey {
                 if !entry.isMountPoint { folders.append(String(cString: name)) }
                 // Adding or removing a file changes the folder.
                 if limit == nil { note(entry.modified) }
+            } else if countsSparseFixtures, entry.kind == .file, let info = try? folder.info(of: name) {
+                count(FileBlocks(allocated: info.st_size), inode: entry.inode, modified: entry.modified)
             } else if limit == nil || entry.kind == .file && entry.modified < limit ?? 0 {
                 let shared = entry.blocks.mayShare ? FolderReader.blocks(of: name, in: folder) : nil
                 count(shared ?? entry.blocks, inode: entry.inode, modified: entry.modified)

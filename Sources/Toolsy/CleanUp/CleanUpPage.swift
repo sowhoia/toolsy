@@ -5,18 +5,46 @@ import SwiftUI
 struct CleanUpPage: View {
     /// What is on screen. It follows the model in steps, so that the panel changes its height smoothly.
     @State private var stage = CleanUpStage.looking
-    /// The user has stopped a scan on this page.
-    @State private var wasStopped = false
 
     var body: some View {
         PageScaffold(String(localized: "Clean Up")) {
-            CleanUpContent(stage: stage, wasStopped: wasStopped)
+            CleanUpPart.Picker(selection: .caches)
+            CleanUpContent(stage: stage)
         } accessory: {
-            CleanUpScanButton(wasStopped: $wasStopped)
+            CleanUpScanButton()
         }
         .modifier(CleanUpSteadyHeight())
         .modifier(CleanUpButtonBar(isShown: stage == .list))
-        .modifier(CleanUpFollowing(stage: $stage, wasStopped: wasStopped))
+        .modifier(CleanUpFollowing(stage: $stage))
+    }
+}
+
+/// The window keeps the totals and actions in sight while the groups and their contents scroll independently.
+struct CleanUpWorkspace: View {
+    @State private var stage = CleanUpStage.looking
+
+    var body: some View {
+        VStack(spacing: 16) {
+            CleanUpPart.Picker(selection: .caches)
+            if stage == .list {
+                CleanUpWorkspaceBrowser()
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        CleanUpContent(stage: stage, isWorkspace: true)
+                        if stage != .removing {
+                            CleanUpScanButton(showsTitle: true)
+                                .padding(.leading, Metrics.gridTilePadding)
+                        }
+                    }
+                    .frame(maxWidth: 520, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .debugAnchor("scroll")
+            }
+        }
+        .frame(maxWidth: 1200)
+        .modifier(CleanUpFollowing(stage: $stage))
     }
 }
 
@@ -24,7 +52,6 @@ struct CleanUpPage: View {
 /// VoiceOver what came of it. Closing the panel stops a scan too: the model sees to that itself.
 private struct CleanUpFollowing: ViewModifier {
     @Binding var stage: CleanUpStage
-    let wasStopped: Bool
     @Environment(CleanUpModel.self) private var model
     @Environment(PanelState.self) private var panel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -49,6 +76,9 @@ private struct CleanUpFollowing: ViewModifier {
                 if let announcement { VoiceOver.announce(announcement) }
             }
             .onDisappear {
+                // The panel has become the window or the other way round, and shows the page there.
+                guard panel.currentPage != .cleanUp else { return }
+                model.wasStopped = false
                 if model.isScanning { model.cancel() }
                 // What was on screen has been read, and is old by the time the user comes back. What ended behind a closed
                 // panel has not: the page still shows the removal when the panel opens again and it hears that it is gone.
@@ -60,14 +90,14 @@ private struct CleanUpFollowing: ViewModifier {
     }
 
     private var current: CleanUpStage {
-        CleanUpStage(model.phase, hasPlaces: !model.sections.isEmpty, wasStopped: wasStopped)
+        CleanUpStage(model.phase, hasPlaces: !model.sections.isEmpty, wasStopped: model.wasStopped)
     }
 
     private func scanIfNeeded() {
         // The page of a closed panel is not told that it is gone.
         guard panel.isVisible,
               CleanUpModel.startsScan(in: model.phase, isIncomplete: model.isIncomplete,
-                                      isOutdated: model.recentEstimate() == nil, wasStopped: wasStopped) else { return }
+                                      isOutdated: model.recentEstimate() == nil, wasStopped: model.wasStopped) else { return }
         model.scan()
     }
 
@@ -83,47 +113,74 @@ private struct CleanUpFollowing: ViewModifier {
 
 /// The button in the header: scans again, and stops a scan while there is one. A scan looks up between two steps, which can
 /// take seconds on a busy Mac: until then the button shows that it has been pressed.
-private struct CleanUpScanButton: View {
-    @Binding var wasStopped: Bool
+struct CleanUpScanButton: View {
+    var showsTitle = false
     @Environment(CleanUpModel.self) private var model
 
     var body: some View {
         let isScanning = model.isScanning
-        IconButton(isScanning ? "stop.fill" : "arrow.clockwise",
-                   label: isScanning ? String(localized: "Stop") : String(localized: "Scan Again")) {
-            wasStopped = isScanning
-            isScanning ? model.cancel() : model.scan()
+        let symbol = isScanning ? "stop.fill" : "arrow.clockwise"
+        let label = isScanning ? String(localized: "Stop") : String(localized: "Scan Again")
+        Group {
+            if showsTitle {
+                GlassButton(label, icon: symbol, action: scanOrStop)
+            } else {
+                IconButton(symbol, label: label, action: scanOrStop)
+            }
         }
         .keyboardShortcut(isScanning ? "." : "r", modifiers: .command)
-        .disabled(model.isRemoving || isScanning && wasStopped)
+        .disabled(model.isRemoving || isScanning && model.wasStopped)
         .debugAnchor("cleanup-scan")
+    }
+
+    private func scanOrStop() {
+        let isScanning = model.isScanning
+        model.wasStopped = isScanning
+        isScanning ? model.cancel() : model.scan()
     }
 }
 
 private struct CleanUpContent: View {
     let stage: CleanUpStage
-    let wasStopped: Bool
+    var isWorkspace = false
     @Environment(CleanUpModel.self) private var model
 
     var body: some View {
         switch stage {
         case .looking, .list:
-            CleanUpSummary(wasStopped: wasStopped)
-            if stage == .list { CleanUpList() }
-        case .nothingFound:
-            CleanUpNothingFound()
-        case .stopped:
-            Tile {
-                EmptyState(String(localized: "The scan was stopped"), symbol: "stop.circle",
-                           message: String(localized: "Until then it had found nothing."))
+            CleanUpSummary()
+                .padding(.horizontal, Metrics.gridTilePadding)
+                .padding(.vertical, 6)
+            if stage == .list {
+                CleanUpChoices(isEnabled: model.phase == .ready && !model.sections.flatMap(\.places).allSatisfy(\.isInUse))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, Metrics.gridTilePadding)
+                CleanUpList()
+                    .padding(.bottom, CleanUpButtonBar.space)
+                    .transition(.opacity)
             }
-            .debugAnchor("cleanup-status")
+        case .nothingFound, .stopped:
+            CleanUpNothingFound(wasStopped: stage == .stopped)
         case .removing:
-            CleanUpRemovalStatus()
+            CleanUpRemovalStatus(isWorkspace: isWorkspace)
         case .finished(let result):
-            CleanUpResultStatus(outcome: CleanUpOutcome(result))
+            CleanUpResultStatus(result: result, isWorkspace: isWorkspace)
         case .failed(let message):
-            InlineBanner(message, action: .init(title: String(localized: "Try Again"), perform: model.scan))
+            VStack(alignment: .leading, spacing: 8) {
+                Label(String(localized: "Scan failed"), systemImage: "exclamationmark.triangle")
+                    .font(.system(size: 20, weight: .bold))
+                    .foregroundStyle(.red)
+                    .accessibilityAddTraits(.isHeader)
+                Text(message)
+                    .font(.rowLabel)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(Metrics.gridTilePadding)
+            .debugAnchor("cleanup-status")
+            if !isWorkspace {
+                GlassButton(String(localized: "Try Again"), kind: .prominent, fillsWidth: true, action: model.scan)
+            }
         }
     }
 }
@@ -145,7 +202,7 @@ private struct CleanUpSteadyHeight: ViewModifier {
     func body(content: Content) -> some View {
         content
             .onGeometryChange(for: CGFloat.self, of: \.size.height) { [last] in last.height = $0 }
-            .frame(minHeight: min(least, panel.maxHeight - 2 * Metrics.panelPadding), alignment: .top)
+            .frame(minHeight: min(least, panel.maxPageHeight), alignment: .top)
             .onChange(of: model.isScanning) { _, isScanning in
                 if isScanning {
                     least = last.height
@@ -165,10 +222,10 @@ private struct CleanUpButtonBar: ViewModifier {
     private static let inset: CGFloat = 2
     private static let height = Metrics.controlHeight + inset
     private static let fade: CGFloat = 10
+    static let space = height + fade
 
     func body(content: Content) -> some View {
         content
-            .contentMargins(.bottom, isShown ? Self.height + Self.fade : 0)
             .mask {
                 VStack(spacing: 0) {
                     Rectangle()
@@ -193,17 +250,18 @@ private struct CleanUpButtonBar: ViewModifier {
 }
 
 /// Asks, and removes what is chosen.
-private struct CleanUpButton: View {
+struct CleanUpButton: View {
+    var isWorkspace = false
     @Environment(CleanUpModel.self) private var model
     @Environment(PanelState.self) private var panel
 
     var body: some View {
         let text = CleanUpButtonText(isScanning: model.isScanning, selectedCount: model.selectedCount,
-                                     selectedBytes: model.selectedBytes)
-        GlassButton(text.title, kind: .prominent, fillsWidth: true) {
+                                     selected: CleanUpAmount(in: model.sections.flatMap(\.places), including: model.isSelected))
+        GlassButton(text.title, kind: .prominent, fillsWidth: !isWorkspace) {
             panel.confirm(CleanUpQuestion(model.chosenPlaces).request(onConfirm: model.removeSelected))
         }
-        .disabled(!text.isEnabled)
+        .disabled(!text.isEnabled || isWorkspace && model.phase != .ready)
         .debugAnchor("cleanup-remove")
     }
 }

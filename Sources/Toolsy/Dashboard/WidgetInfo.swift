@@ -2,12 +2,13 @@ import SwiftUI
 import ToolsyEngine
 import ToolsyShared
 
-/// A widget the dashboard can show now: a metric this Mac measures, or a widget of an installed mod.
+/// A widget the dashboard can show now: a metric this Mac measures, a tool, or a widget of an installed mod.
 /// Names and colours of a mod widget come from templates, so they are read only where they are shown
 /// (the gallery, the options), never by the grid itself.
 struct WidgetInfo: Identifiable {
     enum Content {
         case metric(SystemMetric)
+        case tool(Tool)
         /// A mod's widget, and how the user has the mod look.
         case mod(Mod, ModWidget, ModAppearance)
         /// The mod's own tile, which is among the widgets rather than in the list of mods, and its size.
@@ -17,10 +18,11 @@ struct WidgetInfo: Identifiable {
     let id: WidgetID
     let content: Content
 
-    /// The widgets of this Mac's metrics and of the installed mods, built-in ones first, then the mods' in the user's
-    /// order.
+    /// The widgets of this Mac's metrics, the tools and the widgets of the installed mods, those in the user's order. Tools
+    /// that need something chosen for them first are not among them.
     static func available(metrics: Set<SystemMetric>, mods: ModsModel) -> [WidgetInfo] {
         SystemMetric.allCases.filter(metrics.contains).map { WidgetInfo(id: .builtIn($0), content: .metric($0)) }
+            + ToolKind.allCases.filter { !$0.needsArgument }.map { WidgetInfo(id: .tool($0), content: .tool(Tool(kind: $0))) }
             + mods.arrangedMods.flatMap { mod in
                 let appearance = mods.appearance(of: mod)
                 return mod.manifest.widgets.map { WidgetInfo(id: .mod(mod.id, widget: $0.id), content: .mod(mod, $0, appearance)) }
@@ -32,6 +34,7 @@ struct WidgetInfo: Identifiable {
         if let metric = id.metric {
             return metrics.contains(metric) ? WidgetInfo(id: id, content: .metric(metric)) : nil
         }
+        if let tool = id.tool { return WidgetInfo(id: id, content: .tool(tool)) }
         if let mod = id.modTile.flatMap(mods.mod(id:)) {
             return WidgetInfo(id: id, content: .modTile(mod, mods.appearance(of: mod), mods.tileSize(of: mod)))
         }
@@ -43,6 +46,7 @@ struct WidgetInfo: Identifiable {
     var name: String {
         switch content {
         case .metric(let metric): metric.widgetName
+        case .tool(let tool): tool.title
         case .mod(let mod, let widget, let appearance): ModInterface.widgetTitle(widget, of: mod, appearance: appearance)
         case .modTile(_, let appearance, _): appearance.name
         }
@@ -51,6 +55,7 @@ struct WidgetInfo: Identifiable {
     var symbol: String {
         switch content {
         case .metric(let metric): metric.widgetSymbol
+        case .tool(let tool): tool.kind.symbol
         case .mod(let mod, let widget, let appearance): ModInterface.widgetSymbol(widget, of: mod, appearance: appearance)
         case .modTile(_, let appearance, _): appearance.symbol
         }
@@ -58,7 +63,7 @@ struct WidgetInfo: Identifiable {
 
     var tint: Color {
         switch content {
-        case .metric(let metric): metric.widgetTint
+        case .metric, .tool: .ink
         case .mod(let mod, let widget, let appearance): ModInterface.widgetTint(widget, of: mod, appearance: appearance)
         case .modTile(_, let appearance, _): appearance.tint
         }
@@ -67,7 +72,7 @@ struct WidgetInfo: Identifiable {
     /// Where the widget comes from, for the gallery.
     var source: String {
         switch content {
-        case .metric: String(localized: "Built-in")
+        case .metric, .tool: String(localized: "Built-in")
         case .mod(_, _, let appearance), .modTile(_, let appearance, _): appearance.name
         }
     }
@@ -75,6 +80,7 @@ struct WidgetInfo: Identifiable {
     var defaultSize: WidgetSize {
         switch content {
         case .metric(let metric): metric == .network || metric == .disk ? .medium : .small
+        case .tool(let tool): tool.kind.defaultSize
         case .mod(_, let widget, _): WidgetSize(widget.size)
         case .modTile(_, _, let size): size
         }
@@ -88,7 +94,7 @@ struct WidgetInfo: Identifiable {
         case .metric(.network), .metric(.disk): WidgetStyle.charts
         case .metric: WidgetStyle.gauges
         case .mod(_, let widget, _): Self.styles(of: widget)
-        case .modTile: []
+        case .tool, .modTile: []
         }
     }
 
@@ -138,16 +144,6 @@ extension SystemMetric {
         case .storage: "internaldrive"
         case .gpu: "cube"
         case .disk: "arrow.up.arrow.down"
-        }
-    }
-
-    var widgetTint: Color {
-        switch self {
-        case .cpu, .storage: .blue
-        case .memory, .battery: .green
-        case .network: .cyan
-        case .gpu: .purple
-        case .disk: .teal
         }
     }
 }

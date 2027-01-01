@@ -386,17 +386,14 @@ struct TileGrid<Item: Identifiable, Tile: View, Accessory: View, EditActions: Vi
             .multilineTextAlignment(.center)
             .padding(.horizontal, 20)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .overlay {
-                RoundedRectangle(cornerRadius: Metrics.tileRadius, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.2), style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
-            }
+            .background(Color.ink.opacity(0.05), in: .rect(cornerRadius: Metrics.tileRadius))
     }
 
     /// Where the tile that is dragged will land.
     private var landing: some View {
         RoundedRectangle(cornerRadius: shape.corner, style: .continuous)
-            .strokeBorder(Color.accentColor.opacity(0.7), style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
-            .background(Color.accentColor.opacity(0.07), in: .rect(cornerRadius: shape.corner, style: .continuous))
+            .fill(Color.ink.opacity(0.14))
+            .strokeBorder(Color.ink.opacity(0.65), lineWidth: 1.5)
     }
 
     private func editable(_ item: Item, key: String, span: TileSpan, presence: Presence) -> some View {

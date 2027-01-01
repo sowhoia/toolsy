@@ -37,7 +37,12 @@ final class CleanUpModel {
     private(set) var scanned: Date?
     /// The scan was stopped before it got through, so there may be more.
     private(set) var isIncomplete = false
+    /// The user has stopped a scan since the page was opened. Not the page's own: the panel and the window show it in turn.
+    var wasStopped = false
 
+    /// Whether what is removed gives room to the disk whose free space Toolsy shows.
+    @ObservationIgnored let isOnStartupDisk: Bool
+    var isSimulated: Bool { environment.simulated }
     @ObservationIgnored private let home: CleanUpHome?
     @ObservationIgnored private let environment: Environment
     @ObservationIgnored private let worker = CleanUpWorker()
@@ -50,8 +55,9 @@ final class CleanUpModel {
     private static let logger = Logger(subsystem: ToolsyPaths.bundleIdentifier, category: "clean-up")
 
     /// `home` is `LaunchOptions.cleanUpHome`. Without one, a scan fails with a message.
-    init(home: CleanUpHome?, panel: PanelState, environment: Environment = Environment()) {
+    init(home: CleanUpHome?, panel: PanelState, environment: Environment = .app) {
         self.home = home
+        isOnStartupDisk = !environment.simulated && home?.isOnStartupDisk == true
         self.environment = environment
         fileUse = FileUseMemory(read: environment.readUse)
         panel.addVisibilityHandler { [weak self] visible in
@@ -136,6 +142,43 @@ final class CleanUpModel {
         return chosen == 0 ? .none : chosen == available.count ? .all : .some
     }
 
+    func selection(of section: CleanUpSection) -> PlaceSelection {
+        let places = section.places.filter { !$0.isInUse }.map(selection(of:))
+        return places.allSatisfy { $0 == .none } ? .none : places.allSatisfy { $0 == .all } ? .all : .some
+    }
+
+    /// Chooses everything of a kind that is not in use, or nothing. Not during a scan: what it would still find of the kind
+    /// would be chosen again.
+    func setSelected(_ isSelected: Bool, _ section: CleanUpSection) {
+        guard phase == .ready else { return }
+        change(isSelected, section.places.flatMap(\.items))
+    }
+
+    func selectedBytes(in section: CleanUpSection) -> Int64 {
+        section.places.flatMap(\.items).reduce(0) { selection.contains($1.id) ? $0 + $1.size : $0 }
+    }
+
+    /// What can be chosen with one click.
+    enum Choice: CaseIterable {
+        /// What a scan chooses by itself.
+        case recommended
+        case all, none
+    }
+
+    /// Nil when the user has made a choice of their own.
+    var choice: Choice? {
+        Choice.allCases.first { selection == ids(of: $0) }
+    }
+
+    func choose(_ choice: Choice) {
+        guard phase == .ready else { return }
+        selection = ids(of: choice)
+    }
+
+    private func ids(of choice: Choice) -> Set<CleanUpItem.ID> {
+        Set(items.filter { !$0.isInUse && (choice == .all || choice == .recommended && $0.isPreselected) }.map(\.id))
+    }
+
     /// Chooses all items of a place that are not in use, or none.
     func setSelected(_ isSelected: Bool, _ place: CleanUpPlace) {
         change(isSelected, place.items)
@@ -166,7 +209,7 @@ final class CleanUpModel {
 
     /// The icon of the app an item belongs to.
     func icon(of item: CleanUpItem) -> NSImage? {
-        guard let path = item.appPath else { return nil }
+        guard !environment.simulated, let path = item.appPath else { return nil }
         if let icon = icons[path] { return icon }
         let icon = NSWorkspace.shared.icon(forFile: path)
         icons[path] = icon
@@ -175,7 +218,7 @@ final class CleanUpModel {
 
     /// Where an item is, to show it in Finder: the user is to have a look at what Toolsy does not know.
     func url(of item: CleanUpItem) -> URL? {
-        home.map { URL(filePath: $0.path + "/" + item.id.path.text) }
+        environment.simulated ? nil : home.map { URL(filePath: $0.path + "/" + item.id.path.text) }
     }
 
     // MARK: Removing
@@ -212,7 +255,7 @@ final class CleanUpModel {
         let begin = ContinuousClock.now, pacemaker = Pacemaker()
         // Asked once: an app started from now on is noticed by its executable.
         let runningApps = environment.runningApps()
-        let context = CleanUpContext(home: home, now: environment.now(), appPath: environment.appPath)
+        let context = CleanUpContext(home: home, now: environment.now(), appPath: environment.appPath, simulated: environment.simulated)
         let places = await worker.run { [rules = environment.rules] isCancelled in
             rules().map { rule in (rule: rule, candidates: isCancelled() ? [] : rule.find(context)) }
                 .filter { !$0.candidates.isEmpty }

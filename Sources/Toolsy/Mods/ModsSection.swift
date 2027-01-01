@@ -127,7 +127,7 @@ private struct MainModsSection: View {
     }
 }
 
-/// One installed mod as a row of a group: icon, name, its status beside it, and at the end its main switch or, for a
+/// One installed mod as a row of a group: icon, name, its status below it, and at the end its main switch or, for a
 /// mod without one, its first quick control. Clicking it elsewhere opens the mod's page.
 struct CompactModRow: View {
     let mod: Mod
@@ -136,23 +136,23 @@ struct CompactModRow: View {
 
     var body: some View {
         let appearance = model.appearance(of: mod)
-        let isOn = mod.hasSwitch && model.isSwitchedOn(mod)
         let quick = mod.hasSwitch ? nil : model.shownQuickControls(of: mod).first
         HStack(spacing: 8) {
             Button { panel.push(.mod(mod.id)) } label: {
                 HStack(spacing: 10) {
-                    IconBadge(appearance.symbol, tint: appearance.tint, size: 26, isLit: isOn || !mod.hasSwitch)
-                    HStack(spacing: 5) {
-                        Text(appearance.name)
-                            .font(.system(size: 13, weight: .medium))
-                            .lineLimit(1)
-                        ModAttention(mod: mod)
+                    ModSymbol(appearance: appearance).frame(width: 24)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 5) {
+                            Text(appearance.name)
+                                .font(.system(size: 13, weight: .semibold))
+                                .lineLimit(1)
+                            ModAttention(mod: mod)
+                        }
+                        if let status = mod.status, !status.isEmpty {
+                            ModStatus(mod: mod, status: status)
+                        }
                     }
-                    .layoutPriority(1)
-                    Spacer(minLength: 8)
-                    if let status = mod.status, !status.isEmpty {
-                        ModStatus(mod: mod, status: status)
-                    }
+                    Spacer(minLength: 4)
                 }
                 .frame(minHeight: Metrics.rowMinHeight)
                 .contentShape(.rect)
@@ -260,6 +260,7 @@ struct ModMenu: View {
                 Text(option.label).tag(option.value)
             }
         }
+        MoveToPageMenu(id: .tile(ofMod: mod.id))
         if !isOnDashboard {
             Button(isHidden ? String(localized: "Show in the List") : String(localized: "Hide from the List"),
                    systemImage: isHidden ? "eye" : "eye.slash") {
@@ -267,7 +268,9 @@ struct ModMenu: View {
             }
         }
         Button(String(localized: "Customise"), systemImage: "square.grid.2x2") {
-            withAnimation(Motion.resolve(Motion.gentle, reduceMotion: reduceMotion)) { dashboard.isEditing = true }
+            withAnimation(Motion.resolve(Motion.gentle, reduceMotion: reduceMotion)) {
+                dashboard.customise(in: panel, selecting: isOnDashboard ? .tile(ofMod: mod.id) : nil)
+            }
         }
         Divider()
         Button(String(localized: "Remove…"), systemImage: "trash", role: .destructive) { model.remove(mod) }

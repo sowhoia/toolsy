@@ -10,7 +10,7 @@ enum FigureStyle: String, Codable, CaseIterable, Sendable {
     func font(_ size: CGFloat, weight: Font.Weight? = nil) -> Font {
         switch self {
         case .wide: .system(size: size * 0.86, weight: weight ?? .regular).width(.expanded).monospacedDigit()
-        case .plain: .system(size: size, weight: weight ?? .medium).monospacedDigit()
+        case .plain: .system(size: size, weight: weight ?? .semibold).monospacedDigit()
         case .rounded: .system(size: size, weight: weight ?? .semibold, design: .rounded).monospacedDigit()
         case .mono: .system(size: size * 0.88, weight: weight ?? .medium, design: .monospaced)
         case .serif: .system(size: size * 1.04, weight: weight ?? .regular, design: .serif).monospacedDigit()
@@ -43,7 +43,7 @@ enum FigureStyle: String, Codable, CaseIterable, Sendable {
 }
 
 extension EnvironmentValues {
-    @Entry var figureStyle = FigureStyle.wide
+    @Entry var figureStyle = FigureStyle.plain
 }
 
 /// One reading of a tile: a text whose figures are large and whose units are small, as on the dial of an instrument
@@ -77,7 +77,7 @@ struct Readout: View {
         HStack(alignment: .firstTextBaseline, spacing: 4) {
             if let symbol {
                 SymbolImage(symbol)
-                    .font(.system(size: size * 0.4, weight: .bold))
+                    .font(.system(size: max(9, size * 0.42), weight: .bold))
                     .foregroundStyle(tint ?? .secondary)
             }
             if let lead = reading.lead { small(lead) }
@@ -85,7 +85,7 @@ struct Readout: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.45)
                 .tickingValue()
-                .padding(.leading, reading.isLong ? 0 : -figures.bearing(before: reading.runs.first?.text.first, size: size))
+                .padding(.leading, reading.isLong || symbol != nil ? 0 : -figures.bearing(before: reading.runs.first?.text.first, size: size))
         }
     }
 

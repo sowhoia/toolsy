@@ -714,7 +714,7 @@ and optionally a chart or a gauge, like the built-in CPU and memory tiles.
 | `tint` | template | the mod's tint | A [colour](#colours). |
 | `size` | string | `"small"` | Columns of the three-column dashboard the tile takes: `"small"` 1, `"medium"` 2, `"wide"` 3. The user can change it. |
 | `chart` | object | | A chart under the value, across the tile: **`series`** (1–3 of `{ "bind", "label", "tint" }`), `style` (`"line"`, `"area"` default, `"bar"`; the user can change it), `points` (2–120, default 30), `min`, `max` (`min` < `max`). Series record history like a chart's. |
-| `gauge` | object | | How full something is, drawn as the user has all gauges drawn (along the edge of the tile unless they chose otherwise): **`bind`** (a number), `min` (default 0), `max` (default 100), `min` < `max`. |
+| `gauge` | object | | How full something is, drawn as the user has all gauges drawn (as a bar unless they chose otherwise): **`bind`** (a number), `min` (default 0), `max` (default 100), `min` < `max`. |
 | `detail` | array | | Controls shown under the tile when the user expands it, laid out like the page; they count toward the 200 controls. The expanded tile always ends with a row that opens the mod's page. Without `detail`, a click on the tile opens the page. |
 | `when` | expression | | The tile is on the dashboard only while it is true. |
 

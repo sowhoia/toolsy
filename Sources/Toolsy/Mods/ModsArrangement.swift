@@ -151,7 +151,7 @@ struct ArrangedMod: View {
         let isHidden = model.preferences.isHidden(mod.id)
         HStack(spacing: 10) {
             HStack(spacing: 10) {
-                IconBadge(appearance.symbol, tint: appearance.tint, size: 26)
+                ModSymbol(appearance: appearance).frame(width: 24)
                 Text(appearance.name)
                     .font(.system(size: 13, weight: .medium))
                     .lineLimit(1)
@@ -183,7 +183,7 @@ struct ArrangedMod: View {
         .frame(height: GridShape.rows.emptyRowHeight)
         .background {
             RoundedRectangle(cornerRadius: GridShape.rows.corner, style: .continuous)
-                .fill(Color.accentColor.opacity(isSelected ? 0.18 : 0))
+                .fill(Color.ink.opacity(isSelected ? 0.12 : 0))
                 .padding(.horizontal, -8)
         }
         .overlay(alignment: .top) { if !isFirst { Hairline() } }

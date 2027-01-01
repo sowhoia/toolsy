@@ -3,7 +3,7 @@ import ToolsyEngine
 import ToolsyShared
 
 /// A mod's controls (`ui` or a widget's `detail`), rendered as MOD_FORMAT.md "Interface" specifies:
-/// top-level sections become tiles, other top-level controls are grouped into untitled tiles.
+/// top-level sections become tiles; the controls between them stand on the panel.
 struct ModControls: View {
     let mod: Mod
     private let controls: [ModControl]
@@ -25,14 +25,14 @@ struct ModControls: View {
             case .section(let index):
                 ModControlView(mod: mod, control: controls[index], path: [index])
             case .group(let indices):
-                ControlGroupTile(mod: mod, controls: controls, indices: indices)
+                ControlGroupRows(mod: mod, controls: controls, indices: indices)
             }
         }
     }
 }
 
 /// Top-level controls between sections, shown as one untitled group while any of them is visible.
-private struct ControlGroupTile: View {
+private struct ControlGroupRows: View {
     let mod: Mod
     let controls: [ModControl]
     let indices: [Int]
@@ -47,11 +47,13 @@ private struct ControlGroupTile: View {
 
     var body: some View {
         if isAlwaysVisible || indices.contains(where: { mod.isVisible(controls[$0]) }) {
-            SectionGroup {
+            VStack(alignment: .leading, spacing: 10) {
                 ForEach(indices, id: \.self) { index in
                     ModControlView(mod: mod, control: controls[index], path: [index])
                 }
             }
+            .padding(.horizontal, Metrics.gridTilePadding)
+            .padding(.bottom, 6)
         }
     }
 }
@@ -91,6 +93,7 @@ struct ModControlView: View {
     let control: ModControl
     let path: [Int]
     var inRow = false
+    @Environment(\.modControlPlace) private var place
 
     var body: some View {
         if control.isAlwaysVisible || mod.isVisible(control) {
@@ -122,7 +125,7 @@ struct ModControlView: View {
         case .button(let button): ButtonControl(mod: mod, button: button)
         case .value(let value): ValueControl(mod: mod, value: value)
         case .stat(let stat): StatControl(mod: mod, stat: stat)
-        case .text(let text): TextControl(mod: mod, text: text)
+        case .text(let text): TextControl(mod: mod, text: text, isHeadline: place == .page && path == [0] && text.style == .title)
         case .gauge(let gauge): GaugeControl(mod: mod, gauge: gauge)
         case .chart(let chart): ChartControl(mod: mod, chart: chart)
         case .list(let list): ListControl(mod: mod, list: list)
@@ -157,10 +160,15 @@ private struct SectionControl: View {
     var body: some View {
         let title = section.title.map(mod.render)
         let footer = section.footer.map(mod.render)
+        let group = SectionContents(title: title, footer: footer, isExpanded: isExpanded, isNested: path.count > 1) { rows }
         if path.count == 1 {
-            SectionGroup(title, footer: footer, isExpanded: isExpanded) { rows }
+            group
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, Metrics.gridTilePadding)
+                .padding(.vertical, 10)
+                .groupSurface()
         } else {
-            NestedSection(title: title, footer: footer, isExpanded: isExpanded) { rows }
+            group
         }
     }
 
@@ -178,11 +186,12 @@ private struct SectionControl: View {
     }
 }
 
-/// A section inside a section: a caption title, its rows and its footer, on the enclosing tile.
-private struct NestedSection<Content: View>: View {
+/// Nested groups share the enclosing tile, with a quieter heading.
+private struct SectionContents<Content: View>: View {
     let title: String?
     let footer: String?
     let isExpanded: Binding<Bool>?
+    let isNested: Bool
     @ViewBuilder let content: Content
 
     var body: some View {
@@ -196,8 +205,9 @@ private struct NestedSection<Content: View>: View {
                         FoldableTitle(title, isExpanded: isExpanded)
                     } else {
                         Text(title)
-                            .font(.tileTitle)
-                            .foregroundStyle(.secondary)
+                            .font(isNested ? .tileTitle : .system(size: 15, weight: .bold))
+                            .foregroundStyle(isNested ? .secondary : .primary)
+                            .padding(.vertical, isNested ? 0 : 3)
                             .accessibilityAddTraits(.isHeader)
                     }
                 }
@@ -208,7 +218,9 @@ private struct NestedSection<Content: View>: View {
                     SectionRows { content }
                     if let footer, !footer.isEmpty {
                         Text(footer)
-                            .font(.caption)
+                            .font(.system(size: 11.5))
+                            .lineSpacing(1)
+                            .padding(.vertical, 3)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }

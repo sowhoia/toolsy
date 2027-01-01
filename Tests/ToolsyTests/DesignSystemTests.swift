@@ -33,6 +33,43 @@ struct LabelOnTintTests {
     }
 }
 
+struct InstrumentScaleTests {
+    @Test func theMarksRiseAroundANeedle() {
+        let lifts = InstrumentRuler.lifts([0.2, 0.9])
+        #expect(lifts.count == InstrumentRuler.marks)
+        #expect(lifts[20] == 1 && lifts[90] == 1)
+        #expect(lifts[18] > lifts[15] && lifts[15] > lifts[12])
+        #expect(lifts[55] < 0.001)
+    }
+
+    @Test func aNeedleThatHasNotBeenReadLiftsNothing() {
+        #expect(InstrumentRuler.lifts([InstrumentRuler.unread]).allSatisfy { $0 < 0.001 })
+    }
+
+    @Test func aNameStandsUnderItsNeedleWhereItHasRoom() {
+        #expect(InstrumentRuler.places(for: [60, 200], widths: [30, 50], spacing: 8, in: 350) == [60, 200])
+    }
+
+    @Test func namesThatWouldTouchGiveWayToBothSides() {
+        // In the order of the needles, not of the list.
+        let places = InstrumentRuler.places(for: [204, 100, 196], widths: [40, 30, 40], spacing: 8, in: 350)
+        #expect(places == [224, 100, 176])
+    }
+
+    @Test func headsThatWouldRunIntoOneAnotherEndAtDifferentLevels() {
+        #expect(InstrumentRuler.levels(for: [100, 200, 300], clearance: 8) == [0, 0, 0])
+        #expect(InstrumentRuler.levels(for: [203, 100, 200], clearance: 8) == [1, 0, 0])
+        #expect(InstrumentRuler.levels(for: [200, 200, 200], clearance: 8) == [0, 1, 2])
+        // The third is far enough from the first to end where that one does.
+        #expect(InstrumentRuler.levels(for: [200, 205, 210], clearance: 8) == [0, 1, 0])
+    }
+
+    @Test func noNameLeavesTheScale() {
+        #expect(InstrumentRuler.places(for: [349, 340, 1], widths: [40, 60, 30], spacing: 8, in: 350) == [330, 272, 15])
+        #expect(InstrumentRuler.places(for: [], widths: [], spacing: 8, in: 350).isEmpty)
+    }
+}
+
 struct FormatNumberTests {
     @Test func decimalsFollowTheStep() {
         let locale = Locale.current
@@ -43,6 +80,40 @@ struct FormatNumberTests {
 }
 
 struct SampleHistoryTests {
+    @Test func timeStaysWithItsSampleAcrossRejectedReadingsEvictionAndClockChanges() {
+        let start = Date(timeIntervalSinceReferenceDate: 1_000_000)
+        var history = SampleHistory(capacity: 3)
+        for (offset, value) in [1.0, 2, .nan, 4, .infinity, 6].enumerated() {
+            history.append(value, at: start.addingTimeInterval(Double(offset)))
+        }
+        #expect(history.values == [2, 4, 6])
+        #expect(history.dates == [1, 3, 5].map { start.addingTimeInterval($0) })
+        history.append(7, at: start)
+        #expect(history.values == [7] && history.dates == [start])
+        history.removeAll()
+        #expect(history.dates.isEmpty)
+    }
+
+    @Test func aPausedPlotKeepsBothLinesAndUsesElapsedTimeInsteadOfAssumingOneSamplePerSecond() {
+        let start = Date(timeIntervalSinceReferenceDate: 1_000_000)
+        var download = SampleHistory(capacity: 300), upload = download
+        for second in [0.0, 3, 60, 100, 241, 300, 301] {
+            let date = start.addingTimeInterval(second)
+            download.append(second, at: date)
+            upload.append(second * 2, at: date)
+        }
+        let minute = ActivityReadings(download, "Down", seconds: 60, second: upload, label: "Up")
+        let five = ActivityReadings(download, "Down", seconds: 300)
+        download.append(999, at: start.addingTimeInterval(505))
+        upload.removeAll()
+        #expect(minute.dates.first == start.addingTimeInterval(241))
+        #expect(minute.dates.last == start.addingTimeInterval(301))
+        #expect(minute.lines.map(\.values) == [[241, 300, 301], [482, 600, 602]])
+        #expect(five.lines.first?.values == [3, 60, 100, 241, 300, 301])
+        #expect(ActivityReadings(upload, "Up", seconds: 60).dates.isEmpty)
+        #expect(ActivityReadings(download, "Down", seconds: 60).lines.first?.values == [999])
+    }
+
     @Test func keepsTheNewestSamples() {
         var history = SampleHistory(capacity: 3)
         for value in [1.0, 2, 3, 4, .nan, 5] { history.append(value) }

@@ -8,6 +8,7 @@ nonisolated enum SystemMetric: String, CaseIterable, Sendable {
 
 /// Values collected off the main actor during a single baseline or tick pass.
 nonisolated struct SystemSnapshot: Sendable {
+    let sampledAt = Date()
     var cpu: CPULoad?
     var networkRates: (download: Double, upload: Double)?
     var gpu: GPUReading?
@@ -161,22 +162,23 @@ final class SystemMonitor {
     let gpuModel: String?
     private(set) var uptime: TimeInterval?
     private(set) var cpu: CPULoad?
-    private(set) var cpuHistory = SampleHistory(capacity: 60)
+    // A tick is at least a second apart. Only the expanded dashboard shows the full five minutes.
+    private(set) var cpuHistory = SampleHistory(capacity: 300)
     private(set) var memory: MemoryReading?
     /// Nil on a Mac without a battery.
     private(set) var battery: BatteryReading?
     private(set) var storage: StorageReading?
     private(set) var downloadRate: Double?
     private(set) var uploadRate: Double?
-    private(set) var downloadHistory = SampleHistory(capacity: 60)
-    private(set) var uploadHistory = SampleHistory(capacity: 60)
+    private(set) var downloadHistory = SampleHistory(capacity: 300)
+    private(set) var uploadHistory = SampleHistory(capacity: 300)
     private(set) var interface: NetworkInterface?
     private(set) var thermalState = ProcessInfo.processInfo.thermalState
     private(set) var gpu: GPUReading?
-    private(set) var gpuHistory = SampleHistory(capacity: 60)
+    private(set) var gpuHistory = SampleHistory(capacity: 300)
     private(set) var disk: DiskActivity?
-    private(set) var diskReadHistory = SampleHistory(capacity: 60)
-    private(set) var diskWriteHistory = SampleHistory(capacity: 60)
+    private(set) var diskReadHistory = SampleHistory(capacity: 300)
+    private(set) var diskWriteHistory = SampleHistory(capacity: 300)
 
     @ObservationIgnored private let engine: SystemSamplerEngine
     @ObservationIgnored private let readStorage: @Sendable () throws -> StorageReading
@@ -415,25 +417,25 @@ final class SystemMonitor {
     private func apply(_ snapshot: SystemSnapshot, recordHistory: Bool) {
         if let load = snapshot.cpu {
             if cpu != load { cpu = load }
-            if recordHistory { cpuHistory.append(load.total * 100) }
+            if recordHistory { cpuHistory.append(load.total * 100, at: snapshot.sampledAt) }
         }
         if let rates = snapshot.networkRates {
             if downloadRate != rates.download { downloadRate = rates.download }
             if uploadRate != rates.upload { uploadRate = rates.upload }
-            if recordHistory {
-                downloadHistory.append(rates.download)
-                uploadHistory.append(rates.upload)
+            if recordHistory, rates.download.isFinite, rates.upload.isFinite {
+                downloadHistory.append(rates.download, at: snapshot.sampledAt)
+                uploadHistory.append(rates.upload, at: snapshot.sampledAt)
             }
         }
         if let reading = snapshot.gpu {
             if gpu != reading { gpu = reading }
-            if recordHistory { gpuHistory.append(reading.utilization * 100) }
+            if recordHistory { gpuHistory.append(reading.utilization * 100, at: snapshot.sampledAt) }
         }
         if let activity = snapshot.disk {
             if disk != activity { disk = activity }
-            if recordHistory {
-                diskReadHistory.append(activity.readRate)
-                diskWriteHistory.append(activity.writeRate)
+            if recordHistory, activity.readRate.isFinite, activity.writeRate.isFinite {
+                diskReadHistory.append(activity.readRate, at: snapshot.sampledAt)
+                diskWriteHistory.append(activity.writeRate, at: snapshot.sampledAt)
             }
         }
         if let reading = snapshot.memory {

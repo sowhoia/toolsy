@@ -20,13 +20,13 @@ struct GlassSwitch: View {
         self.label = label
     }
 
-    static let trackSize = CGSize(width: 54, height: 24)
-    private static let thumbSize = CGSize(width: 32, height: 20)
+    static let trackSize = CGSize(width: 43, height: 23)
+    private static let thumbSize = CGSize(width: 21, height: 19)
     private static let inset: CGFloat = 2
     private static let travel = trackSize.width - thumbSize.width - 2 * inset
     /// How far the lens reaches past the resting thumb on each side: well past the track, so the
     /// track is seen running through the clear glass.
-    private static let lensGrowth = CGSize(width: 8, height: 8)
+    private static let lensGrowth = CGSize(width: 5, height: 5)
 
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -58,7 +58,9 @@ struct GlassSwitch: View {
             .frame(width: Self.trackSize.width, height: Self.trackSize.height)
         }
         .frame(width: Self.trackSize.width, height: Self.trackSize.height)
-        .brightness(isHovered && interactive ? 0.04 : 0)
+        .overlay {
+            Capsule().strokeBorder(Color.ink.opacity(isHovered && interactive ? 0.38 : 0), lineWidth: 1)
+        }
         .opacity(isEnabled ? 1 : 0.4)
         .saturation(isBusy ? 0.6 : 1)
         .contentShape(.capsule)
@@ -205,7 +207,7 @@ struct SwitchRow: View {
     }
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             ControlLabel(label, icon: icon)
                 .accessibilityHidden(true)
             Spacer(minLength: 8)
@@ -231,8 +233,8 @@ struct ControlLabel: View {
     var body: some View {
         HStack(spacing: 8) {
             if let icon {
-                SymbolImage(icon)
-                    .font(.system(size: 13))
+                SymbolImage(icon, renderingMode: .monochrome)
+                    .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(tint ?? .secondary)
                     .frame(width: 18)
             }

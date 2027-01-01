@@ -14,7 +14,7 @@ import ToolsyShared
 ///     waitdialog                     dialog               click <anchor>
 ///     clickat <anchor> <x> <y>       drag <anchor> <from> <to>
 ///     press <anchor> <x> <y>         moveto <anchor> <x> <y>             release
-///     type <text>                    key return|tab|escape               blur
+///     type <text>                    key return|tab|escape|up|down|left|right|command-k|command-n        blur
 ///     allowkey                       reveal <anchor>      scroll <points>
 ///     waitfor <mod> <expression>     assert <mod> <expression>
 ///     set <mod> <key> <json> [command]                    run <mod> <command>
@@ -24,9 +24,12 @@ import ToolsyShared
 ///     sh <shell command>             processes (whether apps are being sampled, and how many groups)
 ///     dropstatus on|off              droppanel on|off     capturedir <folder>
 ///     capture <name> [anchor]        burst <name> [<n>]   print <text>         quit
+///     workspace [width height]       (read the window state or change its size outside full screen)
+///     clipboard …  shelf …  notes …  tool …  network …  apps …  large-files …  keys …  (the tools: see DebugScript+<Tool>.swift)
 ///     dashboard edit|look|done|reset|print|add <widget>|remove <widget>|move <widget> <index>
-///               size <widget> small|medium|wide|tall|large|style <widget> line|area|bar|edge|scale|level|dial|unit <widget> bytes|bits
-///               deviceline on|off|figures wide|plain|rounded|mono|serif|gauges edge|scale|level|dial
+///               page <id>|page-add|page-remove <id>|page-name <id> <name>|page-move <id> <index>|to-page <widget> <page>
+///               size <widget> small|medium|wide|tall|large|style <widget> line|area|bar|capsule|edge|scale|level|dial|unit <widget> bytes|bits
+///               deviceline|conditionline on|off|figures wide|plain|rounded|mono|serif|gauges capsule|edge|scale|level|dial
 ///     optimize condition smooth|busy|overloaded|hot|memory|pressure|disk|disk-full|real (how the Mac is said to be doing)
 ///     optimize advice disk|disk-full|memory|busy|left-running|crowd|idle|idle-one…|none|real (the suggestions, about the
 ///              largest programs, to which everything is only pretended; crowd is 300 made-up ones. `busy:<name>` and
@@ -48,19 +51,20 @@ import ToolsyShared
 ///     update check|install|wait|print (Check Now; start installing the release found; wait until that has
 ///                                     failed or restarts Toolsy; print what the check found and the installation)
 ///
-/// Pages are root, optimize, processes, clean-up, settings, gallery, mod:<id> and appearance:<id>. Anchors are the names given with `debugAnchor`
+/// Pages are root, optimize, processes, clean-up, apps, large-files, protection, clipboard, shelf, notes, network,
+/// subscriptions, widgets, settings, gallery, mod:<id> and appearance:<id>. Anchors are the names given with `debugAnchor`
 /// (`tile:<id>`, `tile-switch:<id>`, `tile-listed:<id>`, `tile-option-size`, `widget:<widget>`, `widget-remove:<widget>`,
-/// `gallery:<widget>`, `edit-widgets`, `edit-done`, `option-size`, `fold:<section title>`, `widget-switch:<widget>`, `mod-reload`, `recent-runs`, `detail:memory`,
+/// `gallery:<widget>`, `widget-resize:<widget>`, `tab:root|optimize|processes|clean-up`, `settings`, `edit-widgets`, `edit-done`, `option-size`, `fold:<section title>`, `widget-switch:<widget>`, `mod-reload`, `recent-runs`, `detail:memory`,
 /// `memory-optimize`, `memory-status`, `memory-dismiss`, `process-list:memory|cpu|energy`, `process-list-all:<measure>`,
 /// `process-open:<measure>:<n>` for the n-th row of that list, `process-quit:<n>` for the n-th quit control of the memory list,
 /// …; a widget is `cpu`, `gpu`, … or `mod:<mod>/<widget>`). Those of the Processes page are `processes-search`,
 /// `processes-search-clear`, `processes-measure`, `processes-list`, `processes-all`, `process-row:<n>`, `process-detail`, and in
 /// that `process-pace` (Slow Down or Full Speed), `process-end` (Quit or Stop), `process-more` (a native menu, which would block
-/// the script) and `process-stop:<n>` on the n-th line. Those of the Optimise page, which the header's `optimize` opens, are
+/// the script) and `process-stop:<n>` on the n-th line. Those of the Optimise page are
 /// `condition`, `condition-headline`, `advice:<id>` with `advice-action:disk|memory|busy|left-running|idle`,
 /// `advice-unfold:left-running|idle`, `advice-memory:<n>`, `idle-quit:<n>`, `left-stop:<n>` and `left-show-all`, `quit-status`,
 /// `quit-dismiss`, `slowed`, `full-speed:<n>`, `full-speed-all`, `overload`, `overload-switch`, `overload-status`,
-/// `unprotect:<n>`, `ways-on` and `way:processes|clean-up|login-items`. A mod's control is `<id>/<index path>`
+/// `unprotect:<n>` and `login-items`. A mod's control is `<id>/<index path>`
 /// or found by a field,
 /// `<id>:bind=<key>`, `<id>:command=<name>`, `<id>:label=<text>`. `clickat` takes fractions of the
 /// anchor's width and height from its top left; `drag` positions are fractions of its width along
@@ -69,6 +73,7 @@ import ToolsyShared
 /// `release` lets go. `capture` with an anchor captures only that control. `set` and `run` go through
 /// the same model calls as the controls (for the menu picker, whose native menu would block the script).
 /// The Clean Up page has `cleanup-scan` (scans again, or stops a scan), `cleanup-status` (its top tile),
+/// `cleanup-choose:recommended|all|none`, `cleanup-kind:<kind>` (opens a kind's places) and `cleanup-kind-check:<kind>`,
 /// `cleanup-place:<place>` (chooses a place that is one thing, unfolds any other), `cleanup-check:<place>` (the check box of
 /// one that unfolds), `cleanup-item:<place>/<n>`, `cleanup-show-all:<place>`, `cleanup-remove`, `cleanup-stop`,
 /// `cleanup-skipped` and `cleanup-done`; a place is an id of `CleanUpCatalogue` (`npm`, `derived-data`, …).
@@ -120,7 +125,10 @@ extension DebugScript {
 
         var mods: ModsModel { app.mods }
         var panel: PanelState { app.panelState }
-        var window: NSWindow? { app.panelController?.window }
+        var window: NSWindow? {
+            let main = app.panelController?.window
+            return main?.attachedSheet ?? main
+        }
 
         func run(_ text: String) async {
             await mods.waitUntilStarted()
@@ -151,6 +159,20 @@ extension DebugScript {
             case "close":
                 app.panelController?.hide()
                 try await Task.sleep(for: .seconds(0.4))
+            case "workspace":
+                guard let window = app.panelController?.window, panel.isExpanded else { throw ScriptError("the dashboard is not open") }
+                if !arguments.isEmpty {
+                    guard arguments.count == 2, let width = Int(arguments[0]), let height = Int(arguments[1]),
+                          width > 0, height > 0, !window.styleMask.contains(.fullScreen) else {
+                        throw ScriptError("workspace <width> <height> outside full screen")
+                    }
+                    window.setContentSize(NSSize(width: width, height: height))
+                    window.center()
+                    try await Task.sleep(for: .milliseconds(400))
+                }
+                let fillsScreen = window.frame == window.screen?.visibleFrame
+                say("WORKSPACE \(window.frame.size) fullScreen=\(window.styleMask.contains(.fullScreen)) fillsDesktop=\(fillsScreen)"
+                    + " sheet=\(window.attachedSheet != nil) active=\(NSApp.isActive) key=\(window.isKeyWindow)")
             case "page":
                 if rest == "back" { panel.pop() } else { panel.push(try page(rest)) }
                 try await Task.sleep(for: .seconds(0.6))
@@ -294,6 +316,14 @@ extension DebugScript {
                 try await dashboard(arguments)
             case "optimize":
                 try await optimize(arguments)
+            case "clipboard": try await clipboard(rest)
+            case "shelf": try await shelf(rest)
+            case "notes": try await notes(rest)
+            case "tool": try await tool(rest)
+            case "network": try await network(rest)
+            case "apps": try await apps(rest)
+            case "large-files": try await largeFiles(rest)
+            case "keys": try await keys(rest)
             case "modlist":
                 try await modList(rest)
             case "statusmenu":
@@ -353,17 +383,9 @@ extension DebugScript {
         // MARK: Helpers
 
         func page(_ name: String) throws -> PanelPage {
-            switch name {
-            case "root": return .root
-            case "optimize": return .optimize
-            case "processes": return .processes()
-            case "clean-up": return .cleanUp
-            case "settings": return .settings
-            case "gallery": return .gallery
-            case let mod where mod.hasPrefix("mod:"): return .mod(String(mod.dropFirst(4)))
-            case let mod where mod.hasPrefix("appearance:"): return .modAppearance(String(mod.dropFirst(11)))
-            default: throw ScriptError("unknown page \(name)")
-            }
+            if name.hasPrefix("appearance:") { return .modAppearance(String(name.dropFirst(11))) }
+            guard let page = PanelPage(name: name) else { throw ScriptError("unknown page \(name)") }
+            return page
         }
 
         func modAndRest(_ rest: String) throws -> (Mod, String) {

@@ -53,12 +53,12 @@ struct GlassChip<S: InsettableShape>: View {
             ZStack {
                 shape
                     .fill(tint ?? Color.white.opacity(dark ? 0.1 : 0.6))
-                if tint != nil {
+                if let tint, tint != .ink {
                     // Tinted glass is lighter where the light enters and deeper where it leaves.
                     shape.fill(LinearGradient(colors: [.white.opacity(0.2), .white.opacity(0), .black.opacity(0.1)],
                                               startPoint: .top, endPoint: .bottom))
                 }
-                GlassRim(shape: shape, intensity: tint == nil ? 1 : 0.7)
+                if tint != .ink { GlassRim(shape: shape, intensity: tint == nil ? 1 : 0.7) }
                 if contrast == .increased {
                     shape.strokeBorder(Color.primary.opacity(0.5), lineWidth: 1)
                 }

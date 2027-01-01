@@ -6,15 +6,19 @@ struct ProgramDetailView: View {
     /// Nil once it has ended.
     let detail: ProgramDetail?
     let actions: ProgramActions
+    var hasEnergyColumn = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let detail {
                 let group = detail.group
-                EqualColumns(spacing: 12) {
-                    fact(String(localized: "CPU"), .cpu, of: group)
-                    fact(String(localized: "Memory"), .memory, of: group)
-                    if ProcessSampler.tellsEnergy { fact(String(localized: "Energy"), .energy, of: group) }
+                Hairline()
+                if !actions.panel.isExpanded || (ProcessSampler.tellsEnergy && !hasEnergyColumn) {
+                    EqualColumns(spacing: 12) {
+                        fact(String(localized: "CPU"), .cpu, of: group)
+                        fact(String(localized: "Memory"), .memory, of: group)
+                        if ProcessSampler.tellsEnergy { fact(String(localized: "Energy"), .energy, of: group) }
+                    }
                 }
                 if let about = detail.about() {
                     DetailNote(text: about)
@@ -22,6 +26,7 @@ struct ProgramDetailView: View {
                 }
                 if detail.only == nil {
                     ProgramProcesses(detail: detail, actions: actions)
+                        .padding(.trailing, hasEnergyColumn ? WorkspaceProcessTable.columnWidth + WorkspaceProcessTable.columnSpacing : 0)
                 }
                 if group.role.isControllable {
                     ProgramButtons(group: group, actions: actions)
@@ -35,7 +40,18 @@ struct ProgramDetailView: View {
     }
 
     private func fact(_ label: String, _ measure: ProcessMeasure, of group: ProcessGroup) -> some View {
-        DetailFact(label: label, value: measure.format(group))
+        let value = measure.format(group)
+        return VStack(alignment: .leading, spacing: 2) {
+            Text(label)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Readout(text: value, size: 19)
+                .frame(height: 23)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label)
+        .accessibilityValue(value)
     }
 }
 
@@ -61,25 +77,16 @@ private struct ProgramProcesses: View {
 
     var body: some View {
         let stoppable = Set(detail.group.stoppableMembers.map(\.key))
-        Grid(alignment: .trailing, horizontalSpacing: 10, verticalSpacing: 6) {
+        let table = actions.panel.isExpanded
+        Grid(alignment: .trailing, horizontalSpacing: table ? WorkspaceProcessTable.columnSpacing : 10, verticalSpacing: 6) {
             ForEach(detail.lines) { line in
                 GridRow {
-                    name(of: line)
-                    numbers(memory: line.member.memory, cpu: line.member.cpu)
-                    if stopping.contains(line.id) {
-                        ProgressView()
-                            .controlSize(.small)
-                            .frame(width: RowEndButton.size, height: RowEndButton.size)
-                    } else if stoppable.contains(line.id) {
-                        RowEndButton(label: String(localized: "Stop “\(line.place.name)”…")) {
-                            Task {
-                                await actions.stop(line.member, of: detail.group) { isWaiting in
-                                    if isWaiting { stopping.insert(line.id) } else { stopping.remove(line.id) }
-                                }
-                            }
-                        }
-                        .debugAnchor("process-stop:\(detail.lines.firstIndex(of: line) ?? 0)")
+                    HStack {
+                        name(of: line)
+                        if table { stop(line, allowed: stoppable.contains(line.id)) }
                     }
+                    numbers(memory: line.member.memory, cpu: line.member.cpu)
+                    if !table { stop(line, allowed: stoppable.contains(line.id)) }
                 }
             }
             if let others = detail.others {
@@ -92,6 +99,24 @@ private struct ProgramProcesses: View {
             }
         }
         .font(.system(size: 12))
+    }
+
+    @ViewBuilder
+    private func stop(_ line: ProgramDetail.Line, allowed: Bool) -> some View {
+        if stopping.contains(line.id) {
+            ProgressView()
+                .controlSize(.small)
+                .frame(width: RowEndButton.size, height: RowEndButton.size)
+        } else if allowed {
+            RowEndButton(label: String(localized: "Stop “\(line.place.name)”…")) {
+                Task {
+                    await actions.stop(line.member, of: detail.group) { isWaiting in
+                        if isWaiting { stopping.insert(line.id) } else { stopping.remove(line.id) }
+                    }
+                }
+            }
+            .debugAnchor("process-stop:\(detail.lines.firstIndex(of: line) ?? 0)")
+        }
     }
 
     private func name(of line: ProgramDetail.Line) -> some View {
@@ -114,8 +139,8 @@ private struct ProgramProcesses: View {
 
     @ViewBuilder
     private func numbers(memory: UInt64?, cpu: Double) -> some View {
-        number(memory.map(Format.memory) ?? "—")
         number(ProcessMeasure.formatCPU(cpu))
+        number(memory.map(Format.memory) ?? "—")
     }
 
     private func number(_ text: String) -> some View {
@@ -124,6 +149,7 @@ private struct ProgramProcesses: View {
             .foregroundStyle(.secondary)
             .lineLimit(1)
             .fixedSize()
+            .frame(width: actions.panel.isExpanded ? WorkspaceProcessTable.columnWidth : nil, alignment: .trailing)
             .tickingValue()
     }
 }
@@ -165,38 +191,13 @@ private struct ProgramButtons: View {
                         EmptyView()
                     }
                 }
-                MoreButton { ProgramMenu(group: group, actions: actions, isBesideButtons: true) }
-                    .debugAnchor("process-more")
+                IconMenu("ellipsis", label: String(localized: "More")) {
+                    ProgramMenu(group: group, actions: actions, isBesideButtons: true)
+                }
+                .debugAnchor("process-more")
             }
             DetailNote(text: actions.note(on: group))
         }
         .padding(.top, 2)
-    }
-}
-
-/// A round glass button that opens a menu.
-private struct MoreButton<Items: View>: View {
-    @ViewBuilder let items: Items
-
-    @State private var isHovered = false
-
-    var body: some View {
-        Menu {
-            items
-        } label: {
-            Image(systemName: "ellipsis")
-                .font(.system(size: 13, weight: .semibold))
-                .frame(width: Metrics.controlHeight, height: Metrics.controlHeight)
-                .background { GlassChip(shape: Circle(), isHovered: isHovered) }
-                .contentShape(.circle)
-        }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .onHover { isHovered = $0 }
-        .animation(Motion.fade, value: isHovered)
-        .help(String(localized: "More"))
-        .accessibilityLabel(String(localized: "More"))
     }
 }

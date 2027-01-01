@@ -1,27 +1,50 @@
 import SwiftUI
 
-/// How the Mac is doing, what would help it, what is slowed down, overload protection, and the ways on to the pages with
-/// the details.
+/// How the Mac is doing, what would help it, what is slowed down, overload protection, and what opens at login.
 struct OptimizePage: View {
+    @Environment(PanelState.self) private var panel
     @Environment(SystemMonitor.self) private var system
     @Environment(ProcessMonitor.self) private var processes
     @Environment(ProcessControl.self) private var control
     @Environment(OverloadGuard.self) private var overload
     @Environment(AdviceModel.self) private var advice
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var condition = MacConditionModel()
     @State private var suggestions = AdviceList()
 
-    /// What the rings show and the advice goes by.
+    /// What the scale shows and the advice goes by.
     private static let metrics: Set<SystemMetric> = [.cpu, .memory, .storage]
 
     var body: some View {
-        PageScaffold(String(localized: "Optimise")) {
-            ConditionTile(model: condition)
-            AdviceSection(list: suggestions)
-            SlowedDownSection()
-            OverloadProtectionSection()
-            WaysOnSection()
+        PageScaffold(PanelTab.mac.label) {
+            PageColumns {
+                ConditionTiles()
+                AdviceSection(list: suggestions)
+            } trailing: {
+                if panel.isExpanded {
+                    Tile {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(system.device.model).font(.headline)
+                            DeviceLine()
+                            Text(system.device.system).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    if system.availableMetrics.contains(.battery) {
+                        Tile {
+                            VStack(alignment: .leading, spacing: 12) {
+                                Text("Battery").font(.headline)
+                                BatteryMetrics()
+                            }
+                        }
+                        .onAppear { system.startShowing([.battery]) }
+                        .onDisappear { system.stopShowing([.battery]) }
+                    }
+                }
+                SectionGroup {
+                    if !control.slowed.isEmpty { SlowedDownSection() }
+                    OverloadProtectionSection()
+                    LoginItemsRow()
+                }
+            }
         }
         .animation(Motion.resolve(Motion.gentle, reduceMotion: reduceMotion), value: outline)
         .background { SampleObserver(onSample: takeSample) }
@@ -63,6 +86,18 @@ struct OptimizePage: View {
         #endif
         advice.update(from: system)
         suggestions.show(advice.advice)
+    }
+}
+
+/// The way to what macOS itself settles: what opens by itself.
+private struct LoginItemsRow: View {
+    @Environment(LoginItem.self) private var loginItem
+
+    var body: some View {
+        ListRow(String(localized: "Login Items"), subtitle: String(localized: "What opens by itself, in System Settings")) {
+            loginItem.openSystemSettings()
+        }
+        .debugAnchor("login-items")
     }
 }
 

@@ -61,7 +61,7 @@ final class ProcessMonitor {
     init(panel: PanelState, interval: TimeInterval = 2.5, toolsy: ToolsyPresence = ToolsyPresence()) {
         self.interval = interval
         sampler = ProcessSampler(toolsy: toolsy)
-        panel.addVisibilityHandler { [weak self] visible in
+        panel.addSamplingHandler { [weak self] visible in
             self?.isPanelVisible = visible
             self?.updateSampling()
         }

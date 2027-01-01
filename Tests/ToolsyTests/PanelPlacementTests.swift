@@ -18,7 +18,7 @@ import Testing
     @Test func theWindowHasRoomForTheTallestPanel() {
         let placement = PanelPlacement(anchor: item(x: 869), visibleFrame: visible)
         #expect(placement.maxContentHeight == 921 - 70 - 2 * Metrics.panelInset)
-        #expect(placement.frame == NSRect(x: 861, y: 70, width: 368, height: 851))
+        #expect(placement.frame == NSRect(x: 861, y: 70, width: 416, height: 851))
     }
 
     @Test func staysOnScreenNearTheEdges() {
@@ -50,5 +50,21 @@ import Testing
     @Test func hangsUnderARevealedMenuBar() {
         #expect(PanelPlacement.isInMenuBar(item(x: 869), of: screen))
         #expect(PanelPlacement(anchor: item(x: 869), visibleFrame: screen).top == 921)
+    }
+
+    /// The panel has no Edit menu, so Command and a letter would do nothing in its fields.
+    @Test func editingKeysReachTheFieldBeingTypedIn() throws {
+        let panel = GlassPanel(), field = NSTextView()
+        field.string = "12:30"
+        panel.contentView = field
+        #expect(panel.makeFirstResponder(field))
+        let event = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: panel.windowNumber, context: nil,
+            characters: "a", charactersIgnoringModifiers: "a", isARepeat: false, keyCode: 0))
+        field.setSelectedRange(NSRange(location: 0, length: 0))
+        #expect(panel.performKeyEquivalent(with: event))
+        #expect(field.selectedRange() == NSRange(location: 0, length: 5))
+        panel.makeFirstResponder(nil)
+        #expect(!panel.performKeyEquivalent(with: event))
     }
 }

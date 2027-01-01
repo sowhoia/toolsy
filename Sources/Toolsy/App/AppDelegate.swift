@@ -18,11 +18,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let overload: OverloadGuard
     let advice: AdviceModel
     let cleanUp: CleanUpModel
+    let protection: ProtectionModel
+    let subscriptions: SubscriptionStore
+    /// The clipboard, the shelf, the switches and the other tools among the tiles.
+    let toolbox: Toolbox
     /// Mods' system events and notifications.
     let systemEvents: SystemEventMonitor
     let notifier: ModNotifier
     /// Toolsy's own preferences, its alerts about the Mac, its check for updates and their installation.
     let settings: AppSettings
+    let metrics: MenuBarMetrics
     let alerts: SystemAlerts
     let updates: UpdateChecker
     let installer: UpdateInstaller
@@ -30,8 +35,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let options: LaunchOptions
     private let hasBattery: Bool
     private var statusItem: NSStatusItem?
-    /// The mods the menu bar shows beside Toolsy's icon.
     private var menuBarReadings: [MenuBarReading] = []
+    private var hidesMenuIcon = false
+    private var isDropTarget = false
+    private var springLoad: Task<Void, Never>?
     /// Created on first open: the window, the SwiftUI tree and the system monitor cost nothing
     /// until the user asks for them.
     private(set) var panelController: PanelController?
@@ -52,10 +59,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.options = options
         pendingStartPage = options.startPage
         let directories = options.directories
+        let isolated = options.usesSimulatedServices
         let privileged: any PrivilegedExecuting & SystemMaintaining
         #if DEBUG
         // A run on scratch data never talks to the real helper, so it can never install it.
-        if options.simulateHelper || options.dataRoot != nil {
+        if isolated {
             let simulated = SimulatedHelper(store: directories.root.appending(path: "SimulatedHelper", directoryHint: .isDirectory))
             simulatedHelper = simulated
             privileged = simulated
@@ -66,8 +74,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         privileged = HelperClient()
         #endif
         let store = ModStore(directories: directories, privileged: privileged)
-        let hasBattery = !options.simulateNoBattery && BatteryReader.isPresent
+        let hasBattery = !options.simulateNoBattery && (isolated || BatteryReader.isPresent)
         self.hasBattery = hasBattery
+        metrics = MenuBarMetrics(hasBattery: hasBattery, isSimulated: isolated)
         dashboard = DashboardStore(file: directories.root.appending(path: "Dashboard.json"), hasBattery: hasBattery)
         mods = ModsModel(store: store, directories: directories, panel: panelState, dashboard: dashboard)
         let presence = ToolsyPresence(dataRoot: directories.root)
@@ -81,6 +90,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         processControl = ProcessControl(dataRoot: directories.root, calls: processCalls)
         activity = AppActivity()
         cleanUp = CleanUpModel(home: options.cleanUpHome, panel: panelState)
+        let home = isolated ? directories.root.appending(path: "Home", directoryHint: .isDirectory) : FileManager.default.homeDirectoryForCurrentUser
+        protection = ProtectionModel(home: home, isSimulated: isolated)
+        subscriptions = SubscriptionStore(file: directories.root.appending(path: "Subscriptions.json"), notificationsEnabled: !isolated)
+        toolbox = Toolbox(root: directories.root, home: home, isSimulated: isolated, panel: panelState)
         loginItem = LoginItem(canChange: options.managesLoginItem)
         systemEvents = SystemEventMonitor(observing: { store.observedEvents }, post: { store.post($0) })
         notifier = ModNotifier(center: ModNotifier.center(for: options), mods: mods)
@@ -107,9 +120,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                              overload: overload, activity: activity)
         var fetchRelease: () async throws -> (Data, URLResponse) = { try await UpdateCheck.session.data(for: UpdateCheck.request()) }
         var installation = UpdateInstaller.Environment.running(
-            isBusy: { [panelState, mods, memoryOptimizer, cleanUp, processControl] in
+            isBusy: { [panelState, mods, memoryOptimizer, cleanUp, processControl, protection, toolbox] in
                 panelState.dialog != nil || mods.isInstalling || mods.isChangingHelper || memoryOptimizer.isBusy
-                    || cleanUp.isRemoving || AppQuitting.shared.isBusy || !processControl.reopening.isEmpty
+                    || toolbox.apps.trash.busy || toolbox.files.trash.busy || toolbox.shelf.isBusy
+                    || cleanUp.isRemoving || protection.isBusy || AppQuitting.shared.isBusy || !processControl.reopening.isEmpty
+                    // What is being typed into a sheet would be lost.
+                    || NSApp.windows.contains { $0.attachedSheet != nil }
             },
             restart: { [options, panelState] bundle in
                 try AppReplacement.relaunch(bundle, after: getpid(), arguments: options.relaunchArguments(openingPanel: panelState.isVisible))
@@ -131,12 +147,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         super.init()
         notifier.openPanel = { [weak self] page in self?.openPanel(on: page) }
         mods.presentPanel = { [weak self] in self?.openPanel(on: nil) }
+        toolbox.actions.presentPanel = { [weak self] in self?.openPanel(on: nil) }
+        toolbox.keys.perform = { [weak self] in self?.perform($0) }
         processes.addSampleHandler { [processControl] in processControl.follow($0) }
         activity.addActivationHandler { [processControl] application in processControl.activated(application) }
         panelState.addVisibilityHandler { [dashboard, updates] visible in
             guard !visible else { return }
             dashboard.isEditing = false  // closing the panel ends editing
             dashboard.expanded = nil
+            dashboard.show(page: DashboardPage.home)
             updates.dismissUpdated()  // the panel has said that Toolsy was updated
         }
     }
@@ -155,14 +174,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let dropView = StatusItemDropView(frame: button.bounds)
             dropView.toolTip = button.toolTip
             dropView.onTargetChange = { [weak self] targeted in self?.showDropTarget(targeted) }
-            dropView.onDrop = { [weak self] urls in self?.mods.install(urls) }
+            dropView.onDrop = { [weak self] urls in self?.accept(DroppedFiles(urls)) }
+            dropView.shelfDrop = .menuBar(toolbox.shelf, view: dropView) { [weak self] in self?.openPanel(on: .shelf) }
             button.addSubview(dropView)
         }
         statusItem = item
+        metrics.observeSleep(in: NSWorkspace.shared.notificationCenter)
         followMenuBarReadings()
-        panelState.addVisibilityHandler { [weak self] visible in
-            self?.statusItem?.button?.highlight(visible)
-        }
+        highlightPanel()
         handOffObserver = SingleInstance.observeHandOffs { [weak self] in
             self?.openPanel(on: nil)
         }
@@ -176,6 +195,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         activity.start()
         overload.start()
         updates.start()
+        subscriptions.start()
+        #if !DEBUG
+        toolbox.keys.enableGlobalKeys()
+        #endif
+        toolbox.start()
         loginItem.registerOnFirstLaunch()
         if options.openAtLaunch {
             // The menu bar places the new status item asynchronously; open once it has a frame.
@@ -196,6 +220,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         mods.install(urls.filter(\.isFileURL))
     }
 
+    /// Files dropped on the menu bar icon. The shelf opens with what was put on it.
+    private func accept(_ files: DroppedFiles) {
+        if !files.others.isEmpty {
+            toolbox.shelf.add(files.others)
+            openPanel(on: .shelf)
+        }
+        if !files.mods.isEmpty { mods.install(files.mods) }
+    }
+
+    /// Does what a combination of keys stands for. Pressed again, the one that opened a page closes the panel.
+    private func perform(_ action: HotKeyAction, fromMenu: Bool = false) {
+        guard panelState.dialog == nil, panelController?.window.attachedSheet == nil else {
+            openPanel(on: nil)
+            return
+        }
+        if let tool = action.tool { return toolbox.actions.use(tool, fromKeys: true) }
+        if action == .clipboard { return toolbox.clipboard.togglePopup() }
+        if action == .pasteNext { return toolbox.clipboard.pasteNext() }
+        let page: PanelPage? = switch action {
+        case .shelf: .shelf
+        case .note: .notes
+        default: nil
+        }
+        if !fromMenu, panelState.isPresented, !panelState.isExpanded,
+           action == .openPanel || (action == .search ? panelState.isSearching : !panelState.isSearching && panelState.currentPage == page) {
+            panelController?.hide()
+        } else {
+            openPanel(on: fromMenu && action == .openPanel ? .root : page)
+            if action == .search { panelState.isSearching = true }
+            if action == .note { toolbox.notes.add("") }
+        }
+    }
+
     // MARK: Quitting
 
     /// Mods' services are children of the app and must stop with it. The answer waits for them, but
@@ -208,11 +265,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         alerts.stop()
         overload.stop()
         updates.stop()
+        protection.cancel()
+        springLoad?.cancel()
+        metrics.show([])
+        toolbox.stop()
         Task {
             // Being slowed down would outlast Toolsy.
             async let restored: Void = processControl.shutdown()
+            async let shelved: Void = toolbox.shelf.finish(within: .seconds(4))
             await mods.shutdown(within: .seconds(4))
-            await restored
+            _ = await (restored, shelved)
             NSApp.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
@@ -243,13 +305,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Status item
 
+    private func highlightPanel() {
+        let selected = withObservationTracking { panelState.isVisible && !panelState.isExpanded } onChange: { [weak self] in
+            Task { @MainActor in self?.highlightPanel() }
+        }
+        statusItem?.button?.highlight(isDropTarget || selected)
+    }
+
     @objc private func statusItemClicked(_ sender: NSStatusBarButton) {
         let event = NSApp.currentEvent
         let wantsMenu = event?.type == .rightMouseDown || event?.modifierFlags.contains(.control) == true
         if wantsMenu {
-            panelController?.hide()
+            if !panelState.isExpanded { panelController?.hide() }
             showMenu()
-        } else if panelState.isPresented {
+        } else if panelState.isPresented && !panelState.isExpanded {
             panelController?.hide()
         } else {
             openPanel(on: nil, anchor: event?.window)
@@ -257,28 +326,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private static func statusImage(dropTarget: Bool) -> NSImage? {
-        let image = NSImage(systemSymbolName: dropTarget ? "square.and.arrow.down.fill" : MenuBarImage.icon,
+        let image = NSImage(systemSymbolName: dropTarget ? "tray.and.arrow.down.fill" : MenuBarImage.icon,
                             accessibilityDescription: "Toolsy")
         image?.isTemplate = true
         return image
     }
 
-    /// While a file is dragged over the menu bar icon, it turns into a highlighted "drop here" symbol.
+    /// Moving the pointer away or dropping directly on the icon cancels the delayed opening.
     func showDropTarget(_ targeted: Bool) {
-        guard let button = statusItem?.button else { return }
-        button.image = targeted || menuBarReadings.isEmpty ? Self.statusImage(dropTarget: targeted) : MenuBarImage.make(menuBarReadings)
-        button.highlight(targeted || panelState.isPresented)
+        guard targeted != isDropTarget else { return }
+        isDropTarget = targeted
+        drawStatus()
+        springLoad?.cancel()
+        guard targeted else { return }
+        springLoad = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+            guard let self, panelState.dialog == nil, !isTerminating else { return }
+            openPanel(on: .shelf)
+        }
     }
 
-    /// Keeps the mods beside the icon up to date: reads what they show now and again once any of it has changed.
+    private func drawStatus() {
+        guard let item = statusItem, let button = item.button else { return }
+        // Keep the drop target the same width under the pointer, even when a new reading arrives.
+        if isDropTarget {
+            item.length = button.bounds.width
+            button.image = Self.statusImage(dropTarget: true)
+        } else {
+            item.length = menuBarReadings.isEmpty ? NSStatusItem.squareLength : NSStatusItem.variableLength
+            button.image = menuBarReadings.isEmpty ? Self.statusImage(dropTarget: false)
+                : MenuBarImage.make(menuBarReadings, hideIcon: hidesMenuIcon)
+        }
+        button.highlight(isDropTarget || (panelState.isPresented && !panelState.isExpanded))
+    }
+
     private func followMenuBarReadings() {
-        let readings = withObservationTracking { mods.menuBarReadings } onChange: { [weak self] in
+        guard !isTerminating else { return }
+        let (readings, hide) = withObservationTracking {
+            metrics.show(settings.menuMetrics)
+            return (metrics.readings + mods.menuBarReadings, settings.hidesMenuIcon)
+        } onChange: { [weak self] in
             Task { @MainActor in self?.followMenuBarReadings() }
         }
-        guard readings != menuBarReadings, let item = statusItem, let button = item.button else { return }
+        guard readings != menuBarReadings || hide != hidesMenuIcon, let button = statusItem?.button else { return }
         menuBarReadings = readings
-        item.length = readings.isEmpty ? NSStatusItem.squareLength : NSStatusItem.variableLength
-        button.image = readings.isEmpty ? Self.statusImage(dropTarget: false) : MenuBarImage.make(readings)
+        hidesMenuIcon = hide
+        drawStatus()
         let texts = readings.map { [$0.name, $0.value].compactMap(\.self).joined(separator: ": ") }
         button.toolTip = (["Toolsy"] + texts).joined(separator: "\n")
         // The view that takes dropped files lies over the button, and the pointer is over it.
@@ -288,18 +381,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Opens the panel, optionally on a given page. `anchor` is the status bar window that was
     /// clicked; with several displays it tells which menu bar the panel belongs under.
-    func openPanel(on page: PanelPage?, anchor: NSWindow? = nil) {
+    func openPanel(on page: PanelPage?, anchor: NSWindow? = nil, expanded: Bool = false) {
         let controller = panelController ?? makePanelController()
-        controller.show(page: page ?? pendingStartPage, anchor: anchor ?? statusItem?.button?.window)
+        controller.show(page: page ?? pendingStartPage, anchor: anchor ?? statusItem?.button?.window, expanded: expanded)
         pendingStartPage = nil
     }
 
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if panelState.isExpanded { openPanel(on: nil) }
+        return true
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        (panelController?.window as? DashboardWindow)?.enterFullScreenWhenReady()
+    }
+
     private func makePanelController() -> PanelController {
-        let controller = PanelController(state: panelState, options: options, hasBattery: hasBattery, mods: mods,
+        let controller = PanelController(state: panelState, options: options, settings: settings, metrics: metrics,
+                                         hasBattery: hasBattery, mods: mods,
                                          loginItem: loginItem, dashboard: dashboard, processes: processes,
                                          memoryOptimizer: memoryOptimizer, processControl: processControl,
                                          overload: overload, advice: advice, cleanUp: cleanUp, alerts: alerts,
-                                         updates: updates, installer: installer)
+                                         updates: updates, installer: installer, protection: protection, subscriptions: subscriptions, toolbox: toolbox)
         panelController = controller
         return controller
     }
@@ -321,13 +424,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let menu = NSMenu()
         // A mod whose switch is changing has its item disabled, which autoenabling would undo.
         menu.autoenablesItems = false
-        menu.addItem(withTitle: String(localized: "Open Toolsy"), action: #selector(openFromMenu), keyEquivalent: "")
-            .image = NSImage(systemSymbolName: MenuBarImage.icon, accessibilityDescription: nil)
+        func add(_ action: HotKeyAction) {
+            let key = toolbox.keys.refused.contains(action) ? nil : toolbox.keys.bindings[action]
+            let item = menu.addItem(withTitle: action.title, action: #selector(openFromMenu(_:)), keyEquivalent: key?.equivalent ?? "")
+            item.keyEquivalentModifierMask = key?.flags ?? []
+            item.image = NSImage(systemSymbolName: action.symbol, accessibilityDescription: nil)
+            item.representedObject = action
+        }
+        add(.openPanel)
+        menu.addItem(withTitle: String(localized: "Open Dashboard"), action: #selector(openDashboard), keyEquivalent: "")
+            .image = NSImage(systemSymbolName: PanelTab.home.symbol, accessibilityDescription: nil)
         menu.addItem(withTitle: String(localized: "Optimise…"), action: #selector(openOptimize), keyEquivalent: "")
-            .image = NSImage(systemSymbolName: OptimizeButton.symbol, accessibilityDescription: nil)
+            .image = NSImage(systemSymbolName: PanelTab.mac.symbol, accessibilityDescription: nil)
         let freeUp = menu.addItem(withTitle: String(localized: "Free Up Memory"), action: #selector(freeUpMemory), keyEquivalent: "")
         freeUp.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: nil)
         freeUp.isEnabled = !memoryOptimizer.isBusy
+        menu.addItem(.separator())
+        add(.search)
+        add(.note)
+        add(.clipboard)
+        add(.shelf)
+        add(.screenshot)
+        add(.screenText)
+        add(.colour)
         let entries = mods.menuEntries
         if !entries.isEmpty {
             menu.addItem(.separator())
@@ -356,8 +475,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return menu
     }
 
-    @objc private func openFromMenu() {
-        openPanel(on: .root)
+    @objc private func openFromMenu(_ sender: NSMenuItem) {
+        guard let action = sender.representedObject as? HotKeyAction else { return }
+        perform(action, fromMenu: true)
+    }
+
+    @objc private func openDashboard() {
+        openPanel(on: .root, expanded: true)
     }
 
     @objc private func openOptimize() {
@@ -443,13 +567,14 @@ private struct QuickControlReference {
 /// itself cannot be a drop target (it belongs to the system), so this view is, and hands every
 /// mouse event on to the button so clicks, the highlight and the menu behave as before.
 final class StatusItemDropView: NSView {
+    var shelfDrop: ShelfDrop?
     var onTargetChange: (Bool) -> Void = { _ in }
     var onDrop: ([URL]) -> Void = { _ in }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         autoresizingMask = [.width, .height]
-        registerForDraggedTypes([.fileURL])
+        registerForDraggedTypes(ShelfDrop.types)
         setAccessibilityElement(false)
     }
 
@@ -466,7 +591,7 @@ final class StatusItemDropView: NSView {
     override func otherMouseDown(with event: NSEvent) { superview?.otherMouseDown(with: event) }
 
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        let accepts = !Self.fileURLs(in: sender).isEmpty
+        let accepts = shelfDrop?.accepts(sender) ?? false
         onTargetChange(accepts)
         return accepts ? .copy : []
     }
@@ -476,14 +601,7 @@ final class StatusItemDropView: NSView {
     }
 
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-        let urls = Self.fileURLs(in: sender)
         onTargetChange(false)
-        onDrop(urls)
-        return !urls.isEmpty
-    }
-
-    private static func fileURLs(in info: any NSDraggingInfo) -> [URL] {
-        let objects = info.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
-        return (objects as? [URL]) ?? []
+        return shelfDrop?.receive(sender) ?? false
     }
 }

@@ -73,9 +73,7 @@ final class ModNotifier: NSObject {
     /// the owner's Notification Centre, and `UNUserNotificationCenter.current()` traps in a process without a
     /// bundle identifier (a bare executable).
     static func center(for options: LaunchOptions) -> any UserNotificationCenter {
-        #if DEBUG
-        if options.dataRoot != nil || options.simulateHelper { return LoggedNotifications() }
-        #endif
+        if options.usesSimulatedServices { return LoggedNotifications() }
         return Bundle.main.bundleIdentifier == nil ? LoggedNotifications() : UNUserNotificationCenter.current()
     }
 
@@ -155,7 +153,9 @@ final class ModNotifier: NSObject {
     /// A click on the notification `identifier` of the group `thread`: one of Toolsy's own opens its page, a mod's the
     /// mod's.
     func open(thread: String, identifier: String) async {
-        if let topic = Topic(rawValue: thread) {
+        if thread == SubscriptionReminder.thread {
+            openPanel(SubscriptionReminder.paymentDay(for: identifier).map(PanelPage.payment) ?? .subscriptions)
+        } else if let topic = Topic(rawValue: thread) {
             openPanel(topic.page(for: String(identifier.dropFirst(topic.identifier(for: "").count))))
         } else {
             await open(modID: thread)
@@ -171,7 +171,7 @@ final class ModNotifier: NSObject {
 }
 
 extension ModNotifier: UNUserNotificationCenterDelegate {
-    /// Toolsy has no windows a notification would compete with: show it while the panel is open too.
+    /// A reminder should still appear while another page of Toolsy is in front.
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
                                             willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
         [.banner, .list]

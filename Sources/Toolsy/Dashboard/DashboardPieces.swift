@@ -24,6 +24,7 @@ struct TileChart: View {
     var height: CGFloat?
     /// See `SeriesChart`.
     var corner: CGFloat = 0
+    var marksLatest = false
 
     /// How many samples span a tile this wide: bars stand as close as the ticks of a scale, and on a small tile a line
     /// of all the samples there are would be a scribble.
@@ -49,19 +50,32 @@ struct TileChart: View {
             : Self.spanned(values, capacity: capacity)
         SeriesChart(series: zip(series, shown.values).map { ChartSeries($0.label, tint: $0.tint, values: $1) },
                     style: style, min: min, max: max, capacity: shown.capacity, height: height, corner: corner,
-                    showsReadout: false, isDecorative: true)
+                    showsReadout: false, isDecorative: true, marksLatest: marksLatest)
+    }
+}
+
+/// Something a tile with room for it says besides its reading: "User 22 %".
+struct TileFact: Equatable {
+    let label: String
+    let value: String
+
+    init(_ label: String, _ value: String?) {
+        self.label = label
+        self.value = value ?? "—"
     }
 }
 
 /// The content of a widget's tile: a caption, its readings and what it draws, laid out for the columns and rows the tile
-/// has. What is drawn is part of the tile rather than a picture on it: a line reaches from edge to edge, a gauge runs
-/// along the edge or fills the tile. The grid cell around it makes it clickable, selectable or draggable.
+/// has. The grid cell around it makes it clickable, selectable or draggable.
 struct TileFace: View {
     let title: String
     let symbol: String
     let readings: [Readout]
     /// What the reading is measured against ("of 16 GB"), where there is room for it.
     var note: String?
+    /// Shown by a tile of two rows, and by a wide one with a gauge.
+    var facts: [TileFact] = []
+    var coreLoads: [Double] = []
     let visual: TileVisual
     /// The colour of the symbol of a tile that draws nothing else.
     var tint: Color = .secondary
@@ -73,7 +87,19 @@ struct TileFace: View {
             .background { backdrop }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(title)
-            .accessibilityValue((readings.map(\.text) + [note].compactMap(\.self)).joined(separator: ", "))
+            .accessibilityValue(spokenValue)
+    }
+
+    private var spokenValue: String {
+        var parts = readings.map(\.text)
+        if readings.count > 1, case .chart(let series, _, _, _, _) = visual {
+            for index in parts.indices where index < series.count {
+                if let label = series[index].label { parts[index] = "\(label) \(parts[index])" }
+            }
+        }
+        if let note { parts.append(note) }
+        parts += shownFacts.map { "\($0.label) \($0.value)" }
+        return parts.joined(separator: ", ")
     }
 
     /// A dial needs the height of two rows.
@@ -85,23 +111,27 @@ struct TileFace: View {
     private var isNarrow: Bool { span.columns == 1 }
     private var isLow: Bool { span.rows == 1 }
 
+    private var shownFacts: [TileFact] {
+        if !isLow, !isNarrow { return facts }
+        switch gaugeStyle {
+        case .capsule, .scale: return isLow && span.columns < 3 ? [] : facts
+        case .edge, .level, .dial: return []
+        case nil: return isLow ? [] : facts
+        }
+    }
+
     // MARK: Behind the readings
 
     @ViewBuilder
     private var backdrop: some View {
         switch visual {
-        case .chart(_, let style, _, _, _) where style != .bar:
-            VStack(spacing: 0) {
-                Spacer(minLength: 0)
-                chart(height: !isLow ? 100 : isNarrow && readings.count > 1 ? 22 : 31, corner: Metrics.tileRadius)
-            }
         case .gauge(let fraction, let tint, _) where gaugeStyle == .edge:
             EdgeGauge(fraction: fraction, tint: tint)
         case .gauge(let fraction, let tint, _) where gaugeStyle == .level:
             GaugeFill(form: .level(isUpright: span.rows > span.columns), fraction: fraction, tint: tint)
                 .clipShape(.rect(cornerRadius: Metrics.tileRadius, style: .continuous))
-        case .none:
-            TileMark(symbol: symbol, tint: tint, isLow: isLow)
+        case .none where !isLow:
+            TileMark(symbol: symbol, tint: tint)
         default:
             EmptyView()
         }
@@ -111,7 +141,33 @@ struct TileFace: View {
 
     @ViewBuilder
     private var content: some View {
-        if gaugeStyle == .edge {
+        if case .chart(let series, let style, let min, let max, let capacity) = visual {
+            VStack(alignment: .leading, spacing: 0) {
+                caption
+                if !isLow, !isNarrow, readings.count == 1 {
+                    HStack(spacing: 8) {
+                        readouts(size: 56)
+                        Spacer(minLength: 0)
+                        if !coreLoads.isEmpty {
+                            CoreBarsCanvas(loads: coreLoads, tint: .primary, barWidth: 4, barSpacing: 4, barHeight: 36)
+                                .frame(maxWidth: 86, alignment: .trailing)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    .frame(height: 66)
+                } else {
+                    values
+                        .padding(.top, isLow && readings.count > 1 && isNarrow ? 2 : 5)
+                }
+                TileChart(series: series, style: style, min: min, max: max, capacity: capacity, columns: span.columns,
+                          marksLatest: true)
+                    .padding(.top, isLow ? 3 : 5)
+                if !shownFacts.isEmpty {
+                    TileFacts(facts: shownFacts, stacked: isNarrow).padding(.top, isNarrow ? 7 : 10)
+                }
+            }
+            .padding(Metrics.gridTilePadding)
+        } else if gaugeStyle == .edge {
             if isNarrow { framed } else { framedWide }
         } else {
             plain
@@ -132,20 +188,35 @@ struct TileFace: View {
                     }
                 } else {
                     values
+                    footer
                 }
             case .dial:
                 dial
             default:
+                Spacer(minLength: 0).frame(maxHeight: isLow ? (gaugeStyle == nil ? nil : 5) : 8)
                 values
-                Spacer(minLength: 0)
-                switch visual {
-                case .chart(_, .bar, _, _, _): chart(height: !isLow ? 84 : isNarrow && readings.count > 1 ? 10 : 18)
-                case .gauge(let fraction, let tint, _): LevelBar(fraction: fraction, tint: tint, height: isLow ? 13 : 30)
-                default: EmptyView()
-                }
+                drawing
             }
         }
         .padding(Metrics.gridTilePadding)
+    }
+
+    @ViewBuilder
+    private var drawing: some View {
+        if case .gauge(let fraction, let tint, _) = visual {
+            Spacer(minLength: isLow ? 0 : 6)
+            if gaugeStyle == .scale {
+                GaugeFill(form: .scale, fraction: fraction, tint: tint)
+                    .frame(height: isLow ? 11 : isNarrow ? 18 : 26)
+                    .padding(.top, isLow ? 5 : 0)
+            } else {
+                LevelBar(fraction: fraction, tint: tint, height: isLow ? 6 : 12)
+                    .padding(.top, isLow ? 7 : 0)
+            }
+            if !isLow, !shownFacts.isEmpty {
+                TileFacts(facts: shownFacts, stacked: isNarrow).padding(.top, 13)
+            }
+        }
     }
 
     /// On a narrow tile whose gauge runs along its edge everything stands on its axis.
@@ -172,32 +243,63 @@ struct TileFace: View {
             caption
             if !isLow { Spacer(minLength: 0) }
             values
+            footer
         }
         .padding(.horizontal, EdgeGauge.room + 4)
         .padding(.vertical, isLow ? EdgeGauge.room - 1 : EdgeGauge.room + 4)
         .frame(maxHeight: .infinity)
     }
 
+    @ViewBuilder
+    private var footer: some View {
+        if !shownFacts.isEmpty {
+            Spacer(minLength: 8)
+            TileFacts(facts: shownFacts, stacked: false)
+        }
+    }
+
     private var caption: some View {
         // Where both do not fit the title keeps its words and the symbol goes.
         ViewThatFits(in: .horizontal) {
-            HStack(spacing: 4) {
-                Text(title).font(.system(size: 11, weight: .semibold)).lineLimit(1).fixedSize()
-                Spacer(minLength: 2)
+            HStack(spacing: 6) {
                 mark
+                Text(title).font(.tileTitle).lineLimit(1).fixedSize()
+                Spacer(minLength: 4)
+                if hasNoteInCaption, let note {
+                    Text(note).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+                } else if case .none = visual, isLow {
+                    // At the end of the line, clear of a reading that may take the whole width under it.
+                    SymbolImage(symbol, renderingMode: .monochrome).font(.system(size: 13, weight: .medium)).foregroundStyle(tint)
+                }
             }
-            FittedText(title, size: 11).frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 6) {
+                mark
+                Text(title).font(.tileTitle).lineLimit(1).fixedSize()
+                Spacer(minLength: 0)
+            }
+            HStack(spacing: 5) {
+                mark
+                Text(title).font(.system(size: 12, weight: .medium).width(.condensed)).lineLimit(1).fixedSize()
+                Spacer(minLength: 0)
+            }
+            FittedText(title, size: 12).frame(maxWidth: .infinity, alignment: .leading)
         }
         // One height whatever the symbol and however the title is set, so readings side by side share a baseline.
-        .frame(height: 14)
-        .foregroundStyle(.secondary)
+        .frame(height: 16)
     }
 
-    /// The symbol beside the caption; a tile that shows it large has no second one, and one that fills up has no place.
+    /// What is measured against something says so beside its reading; what only has a remark, a chart, at the top.
+    private var hasNoteInCaption: Bool {
+        if case .chart = visual { !isNarrow } else { false }
+    }
+
+    /// The symbol beside the caption; a tile that shows it large has no second one.
     @ViewBuilder
     private var mark: some View {
-        if case .none = visual {} else if gaugeStyle != .level {
-            SymbolImage(symbol).font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary).opacity(0.85)
+        if case .none = visual {} else if !isNarrow || !isLow {
+            SymbolImage(symbol, renderingMode: .monochrome)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
         }
     }
 
@@ -206,24 +308,26 @@ struct TileFace: View {
     private var values: some View {
         if isNarrow, readings.count > 1 {
             // Side by side they have no room.
-            VStack(alignment: .leading, spacing: isLow ? 0 : 4) {
+            VStack(alignment: .leading, spacing: isLow ? 0 : 2) {
                 ForEach(Array(readings.enumerated()), id: \.offset) { _, reading in
-                    Readout(text: reading.text, symbol: reading.symbol, tint: reading.tint, size: isLow ? 17 : 24)
+                    Readout(text: reading.text, symbol: reading.symbol, tint: reading.tint, size: isLow ? 16 : 20)
+                        .frame(height: isLow ? 18 : 23)
                 }
             }
             .padding(.top, 1)
         } else if isLow {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                readouts(size: 27)
+                readouts(size: 28)
+                if !isNarrow, !hasNoteInCaption { noteText }
                 Spacer(minLength: 0)
-                if !isNarrow { noteText }
+                if !shownFacts.isEmpty { FactLine(facts: shownFacts).layoutPriority(1) }
             }
-            .frame(height: 29)
+            .frame(height: 30)
         } else {
             VStack(alignment: .leading, spacing: 0) {
-                readouts(size: isNarrow ? 31 : 48)
-                    .frame(height: isNarrow ? 38 : 54)
-                noteText
+                readouts(size: isNarrow ? 34 : 46)
+                    .frame(height: isNarrow ? 40 : 50)
+                if !hasNoteInCaption { noteText }
             }
         }
     }
@@ -233,7 +337,7 @@ struct TileFace: View {
             ForEach(Array(readings.enumerated()), id: \.offset) { _, reading in
                 // Two readings share the room one would have.
                 Readout(text: reading.text, symbol: reading.symbol, tint: reading.tint,
-                        size: readings.count == 1 ? size : Swift.min(size, span.columns == 2 ? 22 : 34), isStacked: isStacked)
+                        size: readings.count == 1 ? size : Swift.min(size, span.columns == 2 ? 24 : 32), isStacked: isStacked)
             }
         }
     }
@@ -247,15 +351,7 @@ struct TileFace: View {
 
     // MARK: Drawings
 
-    @ViewBuilder
-    private func chart(height: CGFloat, corner: CGFloat = 0) -> some View {
-        if case .chart(let series, let style, let min, let max, let capacity) = visual {
-            TileChart(series: series, style: style, min: min, max: max, capacity: capacity, columns: span.columns,
-                      height: height, corner: corner)
-        }
-    }
-
-    /// A dial with the reading in it, or on a wide tile beside it.
+    /// A dial with the reading at its centre and, on a large tile, a legend beside it.
     @ViewBuilder
     private var dial: some View {
         if case .gauge(let fraction, let tint, _) = visual {
@@ -268,18 +364,18 @@ struct TileFace: View {
                 // Its line is kept without a note too, so that dials side by side stand at one height.
                 Color.clear.frame(height: 14).overlay { noteText }
             } else {
-                HStack(alignment: .bottom, spacing: 12) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        Spacer(minLength: 0)
-                        readouts(size: 34)
-                        noteText
-                    }
-                    Spacer(minLength: 0)
+                HStack(spacing: 12) {
                     GaugeFill(form: .dial(tick: 10), fraction: fraction, tint: tint)
                         .aspectRatio(1, contentMode: .fit)
-                        .frame(maxWidth: 116)
+                        .frame(maxWidth: shownFacts.isEmpty ? 150 : 126)
+                        .overlay { readouts(size: 29, isStacked: true).padding(.horizontal, 15) }
+                    if !shownFacts.isEmpty {
+                        TileFacts(facts: shownFacts, stacked: true)
+                    }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(.top, 6)
+                noteText
             }
         }
     }
@@ -306,31 +402,68 @@ struct EdgeGauge: View {
 struct TileMark: View {
     let symbol: String
     let tint: Color
-    let isLow: Bool
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         SymbolImage(symbol, renderingMode: .monochrome)
-            .font(.system(size: isLow ? 40 : 96, weight: .medium))
-            .foregroundStyle(tint.opacity(colorScheme == .dark ? 0.3 : 0.32))
-            .offset(x: isLow ? 4 : 12, y: isLow ? 12 : 16)
+            .font(.system(size: 96, weight: .medium))
+            .foregroundStyle(tint.opacity(colorScheme == .dark ? 0.22 : 0.2))
+            .offset(x: 12, y: 16)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
             .clipShape(.rect(cornerRadius: Metrics.tileRadius, style: .continuous))
             .accessibilityHidden(true)
     }
 }
 
-/// A caption-sized "label value" pair for detail views.
+/// The last line of the legend sits on the same baseline on neighbouring tall and large tiles.
+private struct TileFacts: View {
+    let facts: [TileFact]
+    let stacked: Bool
+
+    var body: some View {
+        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 7)) : AnyLayout(EqualColumns())
+        layout {
+            ForEach(facts, id: \.label) { fact in
+                DetailFact(label: fact.label, value: fact.value)
+            }
+        }
+    }
+}
+
+/// The facts of a tile of one row, beside its reading.
+private struct FactLine: View {
+    let facts: [TileFact]
+
+    var body: some View {
+        HStack(spacing: 12) { ForEach(facts, id: \.label) { FactPair(fact: $0) } }
+    }
+}
+
+private struct FactPair: View {
+    let fact: TileFact
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
+            FittedText(fact.label, size: 11, weight: .regular).foregroundStyle(.secondary)
+            Text(fact.value)
+                .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                .lineLimit(1)
+                .fixedSize()
+                .tickingValue()
+        }
+    }
+}
+
+/// One entry in the legend of a tile or a detail.
 struct DetailFact: View, Equatable {
     let label: String
     let value: String
 
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
-            Text(label).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            Text(value)
-                .font(.system(size: 13, weight: .medium).monospacedDigit())
-                .lineLimit(1)
+            FittedText(label, size: 11, weight: .regular).foregroundStyle(.secondary)
+            FittedText(value, size: 15)
+                .monospacedDigit()
                 .tickingValue()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -341,11 +474,13 @@ struct DetailFact: View, Equatable {
 /// The chip, thermal state and uptime of the Mac, under its name in the header of the root page. Static hardware text is
 /// separated from the dynamic thermal and uptime badges so changes to one never re-evaluate the others.
 struct DeviceLine: View {
+    var showsModel = false
     @Environment(SystemMonitor.self) private var monitor
 
     var body: some View {
         let device = monitor.device
         HStack(alignment: .firstTextBaseline, spacing: 8) {
+            if showsModel { Text(device.shortModel) }
             Text(device.chip)
             ThermalStatusBadge()
             UptimeBadge()
@@ -362,7 +497,10 @@ private struct ThermalStatusBadge: View {
     @Environment(SystemMonitor.self) private var monitor
 
     var body: some View {
-        StatusLabel(thermalText, level: thermalLevel)
+        HStack(spacing: 5) {
+            Circle().fill(thermalLevel.color).frame(width: 7, height: 7)
+            Text(thermalText)
+        }
             .help(String(localized: "Thermal state"))
     }
 

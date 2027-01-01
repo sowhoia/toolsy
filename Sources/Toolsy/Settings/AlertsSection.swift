@@ -1,20 +1,15 @@
 import SwiftUI
 
-/// The switches of the alerts about the Mac, in Settings.
+/// An alert is identified by its condition, including the threshold when it has one.
 struct AlertsSection: View {
     @Environment(SystemAlerts.self) private var alerts
 
     var body: some View {
-        SectionGroup(
-            String(localized: "Alerts"),
-            footer: String(localized: "A notification when it happens, and again only once it has passed. Nothing is watched for an alert that is off.")
-        ) {
+        SectionGroup(String(localized: "Alerts")) {
             ForEach(alerts.available, id: \.self) { alert in
-                SwitchRow(Self.label(for: alert), icon: Self.icon(for: alert), isOn: Binding(
-                    get: { alerts.isOn(alert) },
-                    set: { alerts.set(alert, on: $0) }
-                ))
-                .debugAnchor("alert:\(alert.rawValue)")
+                SettingsSwitch(title: Self.label(for: alert), icon: Self.icon(for: alert), anchor: "alert:\(alert.rawValue)",
+                               isOn: Binding(get: { alerts.isOn(alert) }, set: { alerts.set(alert, on: $0) }))
+                    .help(String(localized: "A notification when it happens, and again only once it has passed. Nothing is watched for an alert that is off."))
             }
             if alerts.notificationsRefused, alerts.available.contains(where: alerts.isOn) {
                 Text("Toolsy may not show notifications. Allow them in System Settings → Notifications.")

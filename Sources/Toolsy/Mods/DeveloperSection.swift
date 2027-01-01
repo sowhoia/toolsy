@@ -9,7 +9,7 @@ struct DeveloperSection: View {
 
     var body: some View {
         SectionGroup(String(localized: "Developer")) {
-            ListRow(String(localized: "Show in Finder"), icon: "folder.fill", tint: .blue) {
+            ListRow(String(localized: "Show in Finder"), icon: "folder.fill") {
                 NSWorkspace.shared.activateFileViewerSelecting([mod.folder])
             }
             .debugAnchor("mod-folder")
@@ -50,6 +50,7 @@ private struct RecentRuns: View {
 private struct RunRow: View {
     let run: CommandRun
     @State private var showsError = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let failed = ModInterface.isFailure(run.outcome)
@@ -90,7 +91,7 @@ private struct RunRow: View {
         let (name, color): (String, Color) = switch run.outcome {
         case _ where failed: ("xmark.octagon.fill", .red)
         case .succeeded: ("checkmark.circle.fill", .green)
-        case .started, .restarted: ("play.circle.fill", .blue)
+        case .started, .restarted: ("play.circle.fill", .ink)
         default: ("stop.circle.fill", .gray)  // a service that ended with status 0
         }
         return Image(systemName: name).foregroundStyle(color)
@@ -99,7 +100,7 @@ private struct RunRow: View {
     private func standardErrorView(_ text: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Button {
-                withAnimation(Motion.snappy) { showsError.toggle() }
+                withAnimation(Motion.resolve(Motion.snappy, reduceMotion: reduceMotion)) { showsError.toggle() }
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "chevron.right")
@@ -111,7 +112,7 @@ private struct RunRow: View {
                 .foregroundStyle(.secondary)
                 .contentShape(.rect)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(RowButtonStyle())
             .accessibilityValue(showsError ? String(localized: "Expanded") : String(localized: "Collapsed"))
             .debugAnchor("run-error")
             Text(showsError ? text : text.split(separator: "\n").last.map(String.init) ?? text)

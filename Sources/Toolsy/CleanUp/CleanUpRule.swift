@@ -114,6 +114,7 @@ nonisolated struct CleanUpContext: Sendable {
     let now: Date
     /// Where the app with a bundle id is installed.
     let appPath: @Sendable (_ bundleID: String) -> String?
+    var simulated = false
 
     /// The names of the folders in a place, or of the files. Empty when the place is missing or may not be cleaned up.
     func names(in place: CleanUpPath, of kind: FolderEntry.Kind = .folder) -> [String] {

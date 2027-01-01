@@ -107,6 +107,22 @@ struct ProcessListingTests {
         #expect(listing.ids == ["c", "b"])
     }
 
+    @Test func aNewLeaderCannotTakeTheClickOfAProgramThatJustEnded() {
+        let listing = ProcessListing(by: .cpu, count: 2)
+        listing.take([program("a", cpu: 60), program("b", cpu: 30)])
+        listing.isPointedAt = true
+        let next = [program("b", cpu: 90), program("c", cpu: 200)]
+        listing.take(next)
+        #expect(listing.ids == ["a", "b"] && listing.rows[0].hasEnded)
+        #expect(listing.rows[1].value == ProcessMeasure.formatCPU(90) && listing.rows[1].share == 0.45)
+        listing.toggle(listing.rows[0].id)
+        #expect(listing.unfolded == "a" && listing.detail == nil)
+        listing.toggle("a")
+        listing.isPointedAt = false
+        listing.take(next)
+        #expect(listing.ids == ["c", "b"])
+    }
+
     @Test func whatEndsKeepsItsPlaceWhileTheOrderHolds() {
         let listing = ProcessListing(by: .cpu, count: 3)
         listing.take([program("a", cpu: 50, pids: [1, 2]), program("b", cpu: 20), program("c", cpu: 10)])

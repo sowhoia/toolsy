@@ -9,7 +9,9 @@ import SwiftUI
 final class PanelController: NSObject, NSWindowDelegate {
     private let state: PanelState
     private let keepOpen: Bool
-    let window = GlassPanel()
+    private let compact = GlassPanel()
+    private var workspace: DashboardWindow?
+    var window: NSWindow { workspace ?? compact }
     private let monitor: SystemMonitor
     private let dashboard: DashboardStore
     private weak var anchor: NSWindow?
@@ -22,35 +24,48 @@ final class PanelController: NSObject, NSWindowDelegate {
     /// The app that was active before the open panel made Toolsy active; it gets activation back.
     private var appActiveBeforeModal: NSRunningApplication?
 
-    init(state: PanelState, options: LaunchOptions, hasBattery: Bool? = nil, mods: ModsModel, loginItem: LoginItem,
+    init(state: PanelState, options: LaunchOptions, settings: AppSettings, metrics: MenuBarMetrics,
+         hasBattery: Bool? = nil, mods: ModsModel, loginItem: LoginItem,
          dashboard: DashboardStore, processes: ProcessMonitor, memoryOptimizer: MemoryOptimizer, processControl: ProcessControl,
          overload: OverloadGuard, advice: AdviceModel, cleanUp: CleanUpModel, alerts: SystemAlerts,
-         updates: UpdateChecker, installer: UpdateInstaller) {
+         updates: UpdateChecker, installer: UpdateInstaller, protection: ProtectionModel, subscriptions: SubscriptionStore, toolbox: Toolbox) {
         self.state = state
         self.dashboard = dashboard
         keepOpen = options.keepOpen
         monitor = SystemMonitor(simulateNoBattery: options.simulateNoBattery, hasBattery: hasBattery)
         super.init()
-        window.delegate = self
+        compact.delegate = self
+        state.expand = { [weak self] in self?.expand() }
+        state.returnToPanel = { [weak self] in self?.collapse() }
+        state.stepAside = { [weak self] in
+            guard let self, self.workspace == nil else { return }
+            self.hide(animated: false)
+        }
         state.chooseFilesHandler = { [weak self] openPanel in
             await self?.runModal(openPanel) ?? []
         }
-        state.addVisibilityHandler { [monitor] visible in
+        state.addSamplingHandler { [monitor] visible in
             visible ? monitor.start() : monitor.stop()
         }
-        Absence.observe { [weak self] in self?.hide(animated: false) }
+        Absence.observe { [weak self] in
+            guard let self, self.workspace == nil else { return }
+            self.hide(animated: false)
+        }
         // A display that was unplugged or rearranged invalidates where an open panel was placed.
         // The controller lives as long as the app, so the observer is never removed.
         _ = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, self.window.isVisible else { return }
+                guard let self, self.compact.isVisible else { return }
                 self.place()
             }
         }
         let root = PanelRootView()
             .environment(state)
+            .environment(settings)
+            .environment(metrics)
+            .environment(CommandApplications())
             .environment(monitor)
             .environment(dashboard)
             .environment(mods)
@@ -64,26 +79,48 @@ final class PanelController: NSObject, NSWindowDelegate {
             .environment(alerts)
             .environment(updates)
             .environment(installer)
+            .environment(protection)
+            .environment(subscriptions)
+            .toolbox(toolbox)
         let hosting = PanelHostingView(rootView: root)
         // The window keeps the frame of its placement; the content never resizes it.
         hosting.sizingOptions = []
-        window.contentView = hosting
+        compact.contentView = hosting
     }
 
     // MARK: Showing and hiding
 
-    func show(page: PanelPage?, anchor: NSWindow?) {
-        if let page { state.show(page) }
+    func show(page: PanelPage?, anchor: NSWindow?, expanded: Bool = false) {
+        // A system sheet owns its page until it is answered.
+        if let workspace, workspace.attachedSheet != nil || state.dialog != nil {
+            workspace.bringForward()
+            return
+        }
+        if let page {
+            if state.isExpanded, page != .widgets { dashboard.isEditing = false }
+            state.show(page)
+        }
+        if let workspace {
+            workspace.bringForward()
+            return
+        }
+        self.anchor = anchor
+        if expanded || page?.tab.map({ !$0.isTool && !PanelTab.compact.contains($0) }) == true {
+            expand()
+            return
+        }
         if state.isPresented {
             window.makeKey()
             return
         }
-        self.anchor = anchor
         place()
         window.orderFrontRegardless()
         window.makeKey()
         installDismissalMonitors()
         state.setVisible(true)
+        // The page appears before the animation begins. A page that scrolls to its chosen row as it appears would
+        // otherwise end the animation at its first frame, with the panel still clear.
+        window.contentView?.layoutSubtreeIfNeeded()
         withAnimation(Motion.resolve(.spring(response: 0.3, dampingFraction: 0.82), reduceMotion: reduceMotion)) {
             state.isPresented = true
         }
@@ -94,6 +131,10 @@ final class PanelController: NSObject, NSWindowDelegate {
     }
 
     func hide(animated: Bool = true) {
+        if let workspace {
+            workspace.close()
+            return
+        }
         if !animated {
             guard state.isPresented || window.isVisible || state.isVisible else { return }
             removeDismissalMonitors()
@@ -115,7 +156,6 @@ final class PanelController: NSObject, NSWindowDelegate {
     }
 
     private func finishHiding() {
-        guard window.isVisible || state.isVisible else { return }
         if state.dialog != nil { state.dismissDialog(confirmed: false) }
         anchor = nil
         window.orderOut(nil)
@@ -126,6 +166,96 @@ final class PanelController: NSObject, NSWindowDelegate {
 
     private var reduceMotion: Bool {
         NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
+
+    // MARK: Full-size dashboard
+
+    /// Move the host, including the monitor and the rest of its environment, between the two windows.
+    /// Ordering out the panel here is not a dismissal: no sample history or selection has to be lost.
+    private func expand() {
+        guard workspace == nil, let screen = anchor?.screen ?? compact.screen ?? NSScreen.main else { return }
+        let full = DashboardWindow(on: screen) { [weak self] in self?.handleEscape() ?? false }
+        workspace = full
+        removeDismissalMonitors()
+        compact.orderOut(nil)
+        full.delegate = self
+        state.setExpanded(true)
+        state.isPresented = true
+        state.setVisible(true)
+        let host = compact.contentView
+        compact.contentView = nil
+        full.contentView = host
+        full.bringForward(enterFullScreen: true)
+    }
+
+    private func restorePanel(from workspace: DashboardWindow) {
+        workspace.delegate = nil
+        let host = workspace.contentView
+        workspace.contentView = nil
+        compact.contentView = host
+        self.workspace = nil
+        workspace.returnToMenuBar()
+        dashboard.isEditing = false
+        state.setExpanded(false)
+    }
+
+    private func collapse() {
+        guard let workspace, workspace.attachedSheet == nil, state.dialog == nil else { return }
+        if workspace.styleMask.contains(.fullScreen) {
+            guard !workspace.returnsToPanelAfterExit else { return }
+            workspace.returnsToPanelAfterExit = true
+            workspace.toggleFullScreen(nil)
+            return
+        }
+        showCompactPanel(from: workspace)
+    }
+
+    private func showCompactPanel(from workspace: DashboardWindow) {
+        restorePanel(from: workspace)
+        workspace.close()
+        place()
+        compact.orderFrontRegardless()
+        compact.makeKey()
+        installDismissalMonitors()
+        state.setOccluded(false)
+        state.setVisible(true)
+        handActivationBack()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard let workspace, notification.object as? NSWindow === workspace else { return }
+        restorePanel(from: workspace)
+        state.isPresented = false
+        finishHiding()
+        state.setOccluded(false)
+    }
+
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        guard let workspace, notification.object as? NSWindow === workspace else { return }
+        #if DEBUG
+        if GlassPanel.refusesKey { return }  // Scripted windows are deliberately ordered behind other apps.
+        #endif
+        state.setOccluded(!workspace.occlusionState.contains(.visible))
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        guard let workspace, notification.object as? NSWindow === workspace else { return }
+        workspace.enterFullScreenWhenReady()
+    }
+
+    func windowDidEndSheet(_ notification: Notification) {
+        guard let workspace, notification.object as? NSWindow === workspace else { return }
+        workspace.enterFullScreenWhenReady()
+    }
+
+    func windowDidExitFullScreen(_ notification: Notification) {
+        guard let workspace, notification.object as? NSWindow === workspace, workspace.returnsToPanelAfterExit else { return }
+        showCompactPanel(from: workspace)
+    }
+
+    func windowDidFailToExitFullScreen(_ window: NSWindow) {
+        guard let workspace, window === workspace else { return }
+        workspace.returnsToPanelAfterExit = false
     }
 
     // MARK: Geometry
@@ -151,7 +281,10 @@ final class PanelController: NSObject, NSWindowDelegate {
             // Local monitors run on the main thread; only the Sendable facts cross over.
             let isEscape = event.keyCode == 53
             let windowNumber = event.windowNumber
-            let handled = MainActor.assumeIsolated { self?.handleKeyDown(isEscape: isEscape, windowNumber: windowNumber) ?? false }
+            let handled = MainActor.assumeIsolated {
+                guard isEscape, let self, windowNumber == self.window.windowNumber else { return false }
+                return self.handleEscape()
+            }
             return handled ? nil : event
         }) {
             dismissalMonitors.append(monitor)
@@ -200,20 +333,21 @@ final class PanelController: NSObject, NSWindowDelegate {
         outsideDismissal = OutsideDismissal()
     }
 
-    /// Esc closes the dialog if one is shown, then leaves editing the dashboard, otherwise closes the
-    /// panel; while an input method composes text in a field, it is the field's. Returns whether it was
-    /// handled.
-    private func handleKeyDown(isEscape: Bool, windowNumber: Int) -> Bool {
-        guard isEscape, windowNumber == window.windowNumber else { return false }
+    /// Both windows dismiss the topmost overlay before leaving the current presentation.
+    private func handleEscape() -> Bool {
         // A field being edited has the window's field editor, a text view, as its first responder.
         let composing = (window.firstResponder as? NSTextView)?.hasMarkedText() == true
-        switch EscapeAction(composingText: composing, dialog: state.dialog, isEditing: dashboard.isEditing, keepOpen: keepOpen) {
+        if !composing, ToolPageKeys.escape(in: window) { return true }
+        switch EscapeAction(composingText: composing, dialog: state.dialog, isEditing: dashboard.isEditing, keepOpen: keepOpen,
+                            isExpanded: state.isExpanded, searching: state.isSearching) {
         case .passOn:
             return false
         case .ignore:
             break
         case .cancelDialog:
             state.dismissDialog(confirmed: false)
+        case .closeSearch:
+            state.escapeSearch()
         case .stopEditing:
             withAnimation(Motion.resolve(Motion.gentle, reduceMotion: reduceMotion)) { dashboard.isEditing = false }
         case .closePanel:
@@ -255,7 +389,7 @@ final class PanelController: NSObject, NSWindowDelegate {
     func windowDidResignKey(_ notification: Notification) {
         // Focus went to another app's window (Spotlight, a notification) rather than to one of
         // ours, e.g. the open panel.
-        guard state.isPresented, NSApp.keyWindow == nil else { return }
+        guard workspace == nil, state.isPresented, NSApp.keyWindow == nil else { return }
         somethingHappenedOutside(.leftClickOrFocusChange)
     }
 
@@ -263,6 +397,11 @@ final class PanelController: NSObject, NSWindowDelegate {
 
     /// Runs an open panel above the panel without dismissing it and returns the chosen URLs.
     private func runModal(_ openPanel: NSOpenPanel) async -> [URL] {
+        if let workspace {
+            guard workspace.attachedSheet == nil else { return [] }
+            let response = await openPanel.beginSheetModal(for: workspace)
+            return response == .OK ? openPanel.urls : []
+        }
         modalDepth += 1
         defer {
             modalDepth -= 1
@@ -339,4 +478,25 @@ final class GlassPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     #endif
     override var canBecomeMain: Bool { false }
+
+    /// Without a menu bar there is no Edit menu to bring these to the field being typed in.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if super.performKeyEquivalent(with: event) { return true }
+        guard let field = firstResponder as? NSTextView else { return false }
+        #if DEBUG
+        if Self.refusesKey { return false }  // The clipboard is the owner's as well.
+        #endif
+        // The letter the key has with Command held, which is a Latin one under a Russian layout too.
+        let letter = event.characters(byApplyingModifiers: .command)?.lowercased()
+        switch (event.modifierFlags.intersection([.command, .shift, .option, .control]), letter) {
+        case (.command, "a"): field.selectAll(nil)
+        case (.command, "x"): field.cut(nil)
+        case (.command, "c"): field.copy(nil)
+        case (.command, "v"): field.paste(nil)
+        case (.command, "z"): field.undoManager?.undo()
+        case ([.command, .shift], "z"): field.undoManager?.redo()
+        default: return false
+        }
+        return true
+    }
 }

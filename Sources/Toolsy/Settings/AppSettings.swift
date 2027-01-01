@@ -23,6 +23,27 @@ struct ProtectedProgram: Codable, Hashable, Identifiable {
 final class AppSettings {
     static let version = 1
 
+    private(set) var menuMetrics: [MenuMetric] {
+        didSet { if menuMetrics != oldValue { save() } }
+    }
+    var hidesMenuIcon: Bool {
+        didSet { if hidesMenuIcon != oldValue { save() } }
+    }
+    private(set) var recentCommands: [String]
+    private(set) var saveError: String?
+
+    func set(_ metric: MenuMetric, shown: Bool) {
+        guard shown != menuMetrics.contains(metric) else { return }
+        if shown { menuMetrics.append(metric) } else { menuMetrics.removeAll { $0 == metric } }
+    }
+
+    /// A launch or a search must never overwrite settings we could not read.
+    func remember(_ command: String) {
+        guard !keepsUnusableFile, recentCommands.first != command else { return }
+        recentCommands = [command] + recentCommands.filter { $0 != command }.prefix(7)
+        save()
+    }
+
     /// The alerts that are on; none until the user switches one on.
     var alerts: Set<MacAlert> {
         didSet { if alerts != oldValue { save() } }
@@ -63,7 +84,7 @@ final class AppSettings {
 
     @ObservationIgnored let file: URL
     /// A file is there that could not be used: damaged, or from a newer Toolsy.
-    @ObservationIgnored private let keepsUnusableFile: Bool
+    @ObservationIgnored private var keepsUnusableFile: Bool
 
     init(file: URL) {
         self.file = file
@@ -76,6 +97,10 @@ final class AppSettings {
         announcedVersion = saved?.announcedVersion
         dismissedUpdate = saved?.dismissedUpdate
         lastRunVersion = saved?.lastRunVersion
+        var seen: Set<MenuMetric> = []
+        menuMetrics = (saved?.menuMetrics ?? []).compactMap(MenuMetric.init(rawValue:)).filter { seen.insert($0).inserted }
+        hidesMenuIcon = saved?.hidesMenuIcon ?? false
+        recentCommands = Array((saved?.recentCommands ?? []).prefix(8))
     }
 
     // MARK: File
@@ -91,9 +116,13 @@ final class AppSettings {
         var announcedVersion: String?
         var dismissedUpdate: String?
         var lastRunVersion: String?
+        var menuMetrics: [String]?
+        var hidesMenuIcon: Bool?
+        var recentCommands: [String]?
 
         private enum CodingKeys: String, CodingKey {
             case version, alerts, overloadProtection, neverSlowDown, checksForUpdates, announcedVersion, dismissedUpdate, lastRunVersion
+            case menuMetrics, hidesMenuIcon, recentCommands
         }
 
         init(version: Int, alerts: Set<MacAlert>, overloadProtection: Bool, neverSlowDown: [ProtectedProgram],
@@ -118,6 +147,9 @@ final class AppSettings {
             announcedVersion = try container.decodeIfPresent(String.self, forKey: .announcedVersion)
             dismissedUpdate = try container.decodeIfPresent(String.self, forKey: .dismissedUpdate)
             lastRunVersion = try container.decodeIfPresent(String.self, forKey: .lastRunVersion)
+            menuMetrics = try container.decodeIfPresent([String].self, forKey: .menuMetrics)
+            hidesMenuIcon = try container.decodeIfPresent(Bool.self, forKey: .hidesMenuIcon)
+            recentCommands = try container.decodeIfPresent([String].self, forKey: .recentCommands)
         }
 
         func encode(to encoder: any Encoder) throws {
@@ -130,6 +162,9 @@ final class AppSettings {
             try container.encodeIfPresent(announcedVersion, forKey: .announcedVersion)
             try container.encodeIfPresent(dismissedUpdate, forKey: .dismissedUpdate)
             try container.encodeIfPresent(lastRunVersion, forKey: .lastRunVersion)
+            try container.encodeIfPresent(menuMetrics, forKey: .menuMetrics)
+            try container.encodeIfPresent(hidesMenuIcon, forKey: .hidesMenuIcon)
+            try container.encodeIfPresent(recentCommands, forKey: .recentCommands)
         }
     }
 
@@ -138,15 +173,20 @@ final class AppSettings {
     }
 
     private func save() {
-        let saved = SavedSettings(version: Self.version, alerts: alerts, overloadProtection: overloadProtection,
+        var saved = SavedSettings(version: Self.version, alerts: alerts, overloadProtection: overloadProtection,
                                   neverSlowDown: neverSlowDown, checksForUpdates: checksForUpdates, announcedVersion: announcedVersion,
                                   dismissedUpdate: dismissedUpdate, lastRunVersion: lastRunVersion)
+        saved.menuMetrics = menuMetrics.map(\.rawValue)
+        saved.hidesMenuIcon = hidesMenuIcon
+        saved.recentCommands = recentCommands
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         do {
-            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try encoder.encode(saved).write(to: file, options: .atomic)
+            try ToolFile.write(encoder.encode(saved), to: file, replacing: true)
+            keepsUnusableFile = false
+            saveError = nil
         } catch {
+            saveError = String(localized: "Couldn’t save settings. Check the permissions on the Toolsy folder.")
             // The choice holds for this run; only the next launch would not know it.
             logger.error("settings could not be saved to \(self.file.path(percentEncoded: false)): \(error.localizedDescription, privacy: .public)")
         }

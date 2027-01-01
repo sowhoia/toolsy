@@ -1,33 +1,27 @@
 import SwiftUI
 
-/// What would help the Mac now: a card for each suggestion, and what quitting apps came to. When there is nothing to say,
-/// it is not there.
+/// One ranked list, including what quitting apps came to even when the last app has left the list.
 struct AdviceSection: View {
     let list: AdviceList
 
     var body: some View {
         let quitting = AppQuitting.shared
+        if !list.cards.isEmpty {
+            SectionTitle(String(localized: "What would help"))
+                .transition(.opacity)
+        }
         if !list.cards.isEmpty || quitting.phase != .idle {
-            Text("What would help")
-                .font(.system(size: 13, weight: .semibold))
-                .accessibilityAddTraits(.isHeader)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, Metrics.tilePadding)
-                .padding(.top, 6)
-                .transition(.opacity)
-            ForEach(list.cards) { advice in
-                card(advice)
-                    .transition(.opacity)
-                    .debugAnchor("advice:\(advice.id)")
-            }
-            // Below the card of the apps, and apart from it: when the last of them has quit, that card is gone.
-            if let message = OptimizationMessage(quitting: quitting.phase, total: ProcessInfo.processInfo.physicalMemory) {
-                Tile {
-                    OptimizationStatus(message: message, anchor: "quit", onDismiss: quitting.dismissResult)
-                        .padding(.vertical, -8)
+            SectionGroup {
+                ForEach(list.cards) { advice in
+                    card(advice)
+                        .transition(.opacity)
+                        .debugAnchor("advice:\(advice.id)")
                 }
-                .transition(.opacity)
+                if let message = OptimizationMessage(quitting: quitting.phase, total: ProcessInfo.processInfo.physicalMemory) {
+                    MacReport(message: message, anchor: "quit", onDismiss: quitting.dismissResult)
+                }
             }
+            .transition(.opacity)
         }
     }
 
@@ -60,11 +54,13 @@ private struct DiskCard: View {
     let disk: StorageReading
     @Environment(PanelState.self) private var panel
     @Environment(CleanUpModel.self) private var cleanUp
+    @Environment(MacConditionModel.self) private var condition
 
     var body: some View {
-        AdviceCard(String(localized: "Make room on the startup disk"), text: AdviceWords.disk(disk, found: cleanUp.recentEstimate()),
-                   symbol: "internaldrive.fill", severity: severity) {
-            GlassButton(String(localized: "Clean Up…"), fillsWidth: true) { panel.push(.cleanUp) }
+        let isTheTrouble = if case .diskNearlyFull = condition.condition { true } else { false }
+        AdviceCard(title: String(localized: "Low disk space"), words: .disk(disk, found: cleanUp.recentEstimate()),
+                   severity: severity) {
+            GlassButton(String(localized: "Clean Up…"), kind: isTheTrouble ? .prominent : .normal) { panel.push(.cleanUp) }
                 .debugAnchor("advice-action:disk")
         }
     }
@@ -75,56 +71,30 @@ private struct MemoryCard: View {
     let severity: Advice.Severity
     let largest: [ProcessGroup]
     @Environment(PanelState.self) private var panel
+    @Environment(ProcessControl.self) private var control
 
     var body: some View {
-        AdviceCard(String(localized: "Quit what holds the most memory"), text: AdviceWords.memory, symbol: "memorychip.fill",
-                   severity: severity) {
+        VStack(alignment: .leading, spacing: 6) {
+            AdviceCard(title: String(localized: "High memory use"), words: .memory, severity: severity) {
+                GlassButton(String(localized: "Processes")) { panel.push(.processes(by: .memory)) }
+                    .accessibilityLabel(String(localized: "Show Processes by Memory"))
+                    .debugAnchor("advice-action:memory")
+            }
             if !largest.isEmpty {
-                VStack(spacing: 6) {
+                let maximum = largest.map { ProcessMeasure.memory.value(of: $0) }.max()
+                let slowed = Set(control.slowed.map(\.id))
+                VStack(spacing: ProgramRow.spacing) {
                     ForEach(largest) { group in
-                        Row(group: group) { panel.push(.processes(by: .memory, showing: group.id)) }
-                            .equatable()
-                            .debugAnchor("advice-memory:\(largest.firstIndex { $0.id == group.id } ?? 0)")
+                        let row = ProcessRow(group, measure: .memory, highest: maximum)
+                        ProgramRow(row: row, isSlowed: slowed.contains(group.id)) {
+                            panel.push(.processes(by: .memory, showing: group.id))
+                        }
+                        .equatable()
+                        .debugAnchor("advice-memory:\(largest.firstIndex { $0.id == group.id } ?? 0)")
                     }
                 }
+                .animation(nil, value: largest.map(\.id))
             }
-            GlassButton(String(localized: "Show Processes by Memory"), fillsWidth: true) { panel.push(.processes(by: .memory)) }
-                .debugAnchor("advice-action:memory")
-        }
-    }
-
-    private struct Row: View, Equatable {
-        let group: ProcessGroup
-        let action: () -> Void
-
-        static func == (lhs: Self, rhs: Self) -> Bool {
-            lhs.group.id == rhs.group.id && lhs.group.name == rhs.group.name && lhs.group.icon === rhs.group.icon
-                && ProcessMeasure.memory.format(lhs.group) == ProcessMeasure.memory.format(rhs.group)
-        }
-
-        var body: some View {
-            Button(action: action) {
-                HStack(spacing: 8) {
-                    ProgramIcon(image: group.icon)
-                    Text(group.name)
-                        .font(.rowLabel)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Text(ProcessMeasure.memory.format(group))
-                        .font(.rowValue)
-                        .foregroundStyle(.secondary)
-                        .fixedSize()
-                        .tickingValue()
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.tertiary)
-                }
-                .frame(minHeight: 24)
-                .contentShape(.rect)
-                .accessibilityElement(children: .combine)
-            }
-            .buttonStyle(RowButtonStyle())
         }
     }
 }
@@ -141,15 +111,14 @@ private struct BusyCard: View {
     @Environment(SystemMonitor.self) private var system
 
     var body: some View {
-        AdviceCard(String(localized: "Slow down “\(group.name)”"),
-                   text: AdviceWords.busy(cpu: cpu, cores: ProcessInfo.processInfo.activeProcessorCount,
-                                          hasEfficiencyCores: system.device.coreKinds?.contains(.efficiency) == true),
-                   symbol: "tortoise.fill", severity: severity) {
-            GlassButton(String(localized: "Slow Down"), icon: "tortoise.fill", fillsWidth: true) {
+        let words = AdviceWords.busy(cpu: cpu, cores: ProcessInfo.processInfo.activeProcessorCount,
+                                     hasEfficiencyCores: system.device.coreKinds?.contains(.efficiency) == true)
+        AdviceCard(title: group.name, words: words, severity: severity) {
+            GlassButton(String(localized: "Slow Down")) {
                 ProgramActions(monitor: monitor, control: control, overload: overload, panel: panel).slowDown(group)
             }
             .accessibilityLabel(String(localized: "Slow down “\(group.name)”"))
-                .debugAnchor("advice-action:busy")
+            .debugAnchor("advice-action:busy")
         }
     }
 }

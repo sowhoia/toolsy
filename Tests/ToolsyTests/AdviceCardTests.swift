@@ -120,30 +120,39 @@ struct AdviceListTests {
 struct AdviceWordsTests {
     @Test func theDiskCardTellsWhatAScanHasFound() {
         let estimate = CleanUpEstimate(recommended: 12_000_000_000, total: 30_000_000_000, scanned: now)
-        #expect(AdviceWords.disk(disk, found: estimate) == "20 GB are free. Clean Up has found 12 GB that can go.")
+        let scanned = AdviceWords.disk(disk, found: estimate)
+        #expect(scanned.explanation == "20 GB are free. Clean Up has found 12 GB that can go.")
+        #expect(scanned.reason == "20 GB free, 12 GB to clean up")
         let unknown = AdviceWords.disk(disk, found: nil)
-        #expect(!unknown.contains("found"))
+        #expect(!unknown.explanation.contains("found"))
+        #expect(unknown.reason == "20 GB free")
         let hardlyAnything = CleanUpEstimate(recommended: 40_000_000, total: 40_000_000, scanned: now)
         #expect(AdviceWords.disk(disk, found: hardlyAnything) == unknown, "40 MB help nobody")
     }
 
     @Test func theCostOfQuittingIsTold() {
         let text = AdviceWords.idle([idle("Mail", 1), idle("Notes", 2)])
-        #expect(text.contains("hold 2 GB"))
-        #expect(text.contains("no longer notifies you"))
+        #expect(text.explanation.contains("hold 2 GB"))
+        #expect(text.explanation.contains("no longer notifies you"))
+        #expect(text.reason == "2 GB. Notifications will stop.")
     }
 
     @Test func theCostOfSlowingDownIsTold() {
-        #expect(AdviceWords.busy(cpu: 423, cores: 10, hasEfficiencyCores: true)
+        let words = AdviceWords.busy(cpu: 423, cores: 10, hasEfficiencyCores: true)
+        #expect(words.reason == "4.2 of 10 cores. Work will take longer.")
+        #expect(words.explanation
             == "In the background it uses 4.2 of 10 cores. Slowed down, it runs only on the efficiency cores and takes longer.")
-        #expect(!AdviceWords.busy(cpu: 423, cores: 10, hasEfficiencyCores: false).contains("efficiency"), "an Intel Mac has none")
+        #expect(!AdviceWords.busy(cpu: 423, cores: 10, hasEfficiencyCores: false).explanation.contains("efficiency"), "an Intel Mac has none")
     }
 
     @Test func whatWasLeftRunningIsWeighed() {
-        #expect(AdviceWords.leftRunning([left("node", member(1), member(2))]).hasSuffix("still holds 2 GB."))
-        #expect(AdviceWords.leftRunning([left("node", member(1, cpu: 9))]).hasSuffix("still holds 1 GB."), "too little to say")
-        #expect(AdviceWords.leftRunning([left("node", member(1, cpu: 90)), left("vite", member(2, cpu: 60))])
-            .hasSuffix("still holds 2 GB and uses 1.5 cores."))
+        #expect(AdviceWords.leftRunning([left("node", member(1), member(2))]).explanation.hasSuffix("still holds 2 GB."))
+        let quiet = AdviceWords.leftRunning([left("node", member(1, cpu: 9))])
+        #expect(quiet.explanation.hasSuffix("still holds 1 GB."), "too little to say")
+        #expect(quiet.reason == "1 GB in use")
+        let busy = AdviceWords.leftRunning([left("node", member(1, cpu: 90)), left("vite", member(2, cpu: 60))])
+        #expect(busy.explanation.hasSuffix("still holds 2 GB and uses 1.5 cores."))
+        #expect(busy.reason == "2 GB and 1.5 cores in use")
     }
 
     @Test func sinceWhenAnAppIsUnused() {

@@ -1,51 +1,70 @@
 import AppKit
 import SwiftUI
 
-/// One suggestion: what to do, the numbers that speak for it, and below what the card adds, such as the button that does it.
-struct AdviceCard<Content: View>: View {
-    private let severity: Advice.Severity
-    private let symbol: String
-    private let title: String
-    private let text: String
-    private let content: Content
-
-    init(_ title: String, text: String, symbol: String, severity: Advice.Severity, @ViewBuilder content: () -> Content) {
-        self.title = title
-        self.text = text
-        self.symbol = symbol
-        self.severity = severity
-        self.content = content()
-    }
+/// One line for the reason to act, with the full explanation available before acting.
+struct AdviceCard<Action: View>: View {
+    let title: String
+    let words: AdviceWords
+    let severity: Advice.Severity
+    var disclosure: (expanded: Binding<Bool>, id: String, label: String)?
+    @ViewBuilder let action: Action
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        Tile {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(alignment: .top, spacing: 10) {
-                    IconBadge(symbol, tint: tint, size: 32)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(title)
-                            .font(.system(size: 13, weight: .semibold))
-                        Text(text)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .tickingValue()
+        HStack(spacing: 12) {
+            if let disclosure {
+                Button {
+                    withAnimation(Motion.resolve(Motion.gentle, reduceMotion: reduceMotion)) {
+                        disclosure.expanded.wrappedValue.toggle()
                     }
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityElement(children: .combine)
-                }
-                content
+                } label: { label }
+                .buttonStyle(RowButtonStyle())
+                .accessibilityValue(disclosure.expanded.wrappedValue ? String(localized: "Expanded") : String(localized: "Collapsed"))
+                .accessibilityHint(disclosure.expanded.wrappedValue
+                                   ? String(localized: "Folds the section") : String(localized: "Unfolds the section"))
+                .debugAnchor("fold:\(disclosure.label)")
+                .debugAnchor("advice-unfold:\(disclosure.id)")
+            } else {
+                label
             }
+            action.fixedSize()
         }
+        .padding(.vertical, 3)
     }
 
-    /// The cards stand in this order too, the most pressing first.
-    private var tint: Color {
-        switch severity {
-        case .notice: .blue
-        case .warning: .orange
-        case .serious: .red
+    private var label: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Text(title)
+                    .font(.rowLabel.weight(.semibold))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                if severity != .notice {
+                    Circle()
+                        .fill(severity == .serious ? StatusLevel.error.color : StatusLevel.warn.color)
+                        .frame(width: 6, height: 6)
+                        .accessibilityHidden(true)
+                }
+                if let disclosure {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(disclosure.expanded.wrappedValue ? 90 : 0))
+                        .accessibilityHidden(true)
+                }
+            }
+            Text(words.reason)
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .tickingValue()
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .multilineTextAlignment(.leading)
+        .contentShape(.rect)
+        .help("\(title)\n\(words.explanation)")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(title). \(words.explanation)")
     }
 }
 

@@ -11,13 +11,17 @@ struct IdleAppsCard: View {
     var body: some View {
         let quitting = AppQuitting.shared
         let one = apps.count == 1 ? apps[0].group.name : nil
-        AdviceCard(String(localized: "Quit apps you aren’t using"), text: AdviceWords.idle(apps), symbol: "moon.zzz.fill",
-                   severity: severity) {
-            GlassButton(one.map { String(localized: "Quit “\($0)”…") } ?? String(localized: "Quit All…"),
-                        isBusy: quitting.isBusy, fillsWidth: true) { askToQuit(apps.map(\.group)) }
+        let title = one.map { String(localized: "Unused: \($0)") } ?? String(localized: "Unused apps (\(apps.count))")
+        let label = one.map { String(localized: "Quit “\($0)”…") } ?? String(localized: "Quit All…")
+        VStack(alignment: .leading, spacing: 8) {
+            AdviceCard(title: title, words: .idle(apps), severity: severity,
+                       disclosure: ($isUnfolded, "idle", String(localized: "Apps: \(apps.count)"))) {
+                GlassButton(one == nil ? label : String(localized: "Quit…"), isBusy: quitting.isBusy) {
+                    askToQuit(apps.map(\.group))
+                }
+                .accessibilityLabel(label)
                 .debugAnchor("advice-action:idle")
-            FoldableTitle(String(localized: "Apps: \(apps.count)"), isExpanded: $isUnfolded)
-                .debugAnchor("advice-unfold:idle")
+            }
             if isUnfolded {
                 VStack(spacing: 6) {
                     ForEach(apps) { app in

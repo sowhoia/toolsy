@@ -56,6 +56,24 @@ struct PlotDataTests {
         #expect(xs(data) == [-20, 10, 40, 70, 100], "the carried sample waits one step before the leading edge")
     }
 
+    @Test func theLastPointFollowsTheCurveAsTheHistorySlides() {
+        let data = PlotData(values: [[100, 0, 100]], capacity: 3, fixedMin: 0, fixedMax: 100)
+        let points = data.points(ofSeries: 0, in: rect)
+        let line = data.line(ofSeries: 0, in: rect).copy(strokingWithWidth: 1, lineCap: .round, lineJoin: .round, miterLimit: 1)
+        let step = data.step(width: rect.width)
+        // A full history slides at constant spacing. The third sample also halves the distance between samples.
+        for oldStep in [step, step * 2] {
+            let heights = PlotData.arrivalHeights(through: points, from: oldStep)
+            #expect(heights.first == rect.maxY && heights.last == rect.minY)
+            for (index, y) in heights.enumerated() {
+                let progress = CGFloat(index) / CGFloat(heights.count - 1)
+                let scale = (1 - progress) * oldStep / step + progress
+                let x = rect.maxX - (1 - progress) * oldStep / scale
+                #expect(line.contains(CGPoint(x: x, y: y)))
+            }
+        }
+    }
+
     @Test func barsStandInTheMiddleOfTheirSlots() {
         let data = PlotData(values: [[1, 2, 3]], style: .bar, capacity: 3)
         #expect(data.step(width: rect.width) == 30)

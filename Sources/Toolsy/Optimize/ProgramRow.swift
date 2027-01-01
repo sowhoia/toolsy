@@ -1,10 +1,10 @@
 import SwiftUI
 
 /// A program in a list: its icon and name, what runs it and in how many processes, a tortoise while it is slowed down, and its
-/// value. On the Processes page a click unfolds it, in the dashboard's details it opens that page.
+/// value beside a line in proportion to it. On the Processes page a click unfolds it, in the dashboard's details it opens that page.
 struct ProgramRow: View, Equatable {
-    static let height: CGFloat = 24
-    static let spacing: CGFloat = 4
+    static let height: CGFloat = 26
+    static let spacing: CGFloat = 2
 
     let row: ProcessRow
     let isSlowed: Bool
@@ -19,6 +19,7 @@ struct ProgramRow: View, Equatable {
             && lhs.row.group.role == rhs.row.group.role
             && lhs.row.caption == rhs.row.caption
             && lhs.row.value == rhs.row.value
+            && lhs.row.share == rhs.row.share
             && lhs.row.hasEnded == rhs.row.hasEnded
             && lhs.isSlowed == rhs.isSlowed
             && lhs.isUnfolded == rhs.isUnfolded
@@ -27,37 +28,20 @@ struct ProgramRow: View, Equatable {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 8) {
-                ProgramIcon(image: row.group.icon, role: row.group.role)
-                HStack(spacing: 5) {
-                    Text(row.group.name)
-                        .font(.rowLabel)
-                        .lineLimit(1)
-                        // The ends tell “com.apple.WebKit.WebContent” from “com.apple.WebKit.GPU”.
-                        .truncationMode(.middle)
-                    if let caption = row.caption {
-                        Text(caption)
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.tertiary)
-                            .fixedSize()
-                    }
-                    if isSlowed {
-                        Image(systemName: "tortoise.fill")
-                            .font(.system(size: 10))
-                            .foregroundStyle(.secondary)
-                            .help(String(localized: "Slowed down"))
-                    }
-                }
+                ProgramLabel(row: row, isSlowed: isSlowed)
                 Spacer(minLength: 0)
+                ShareLine(share: row.share)
                 Text(row.value)
-                    .font(.rowValue)
-                    .foregroundStyle(.secondary)
+                    .font(.rowValue.weight(.semibold))
                     .lineLimit(1)
-                    .fixedSize()
+                    .minimumScaleFactor(0.85)
+                    .frame(width: 68, alignment: .trailing)
                     .tickingValue()
                 if let isUnfolded {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(.tertiary)
+                        .frame(width: 8)
                         .rotationEffect(.degrees(isUnfolded ? 90 : 0))
                 }
             }
@@ -78,6 +62,56 @@ struct ProgramRow: View, Equatable {
                 isSlowed ? String(localized: "Slowed down") : nil,
                 isUnfolded.map { $0 ? String(localized: "Expanded") : String(localized: "Collapsed") }]
             .compactMap(\.self).joined(separator: ", ")
+    }
+}
+
+/// The same name and count in the panel and the window. Keep the ends of long names to tell helpers apart.
+struct ProgramLabel: View {
+    let row: ProcessRow
+    let isSlowed: Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ProgramIcon(image: row.group.icon, role: row.group.role)
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                Text(row.group.name)
+                    .font(.rowLabel.weight(.medium))
+                    .truncationMode(.middle)
+                    .help(row.group.name)
+                if let caption = row.caption {
+                    Text(caption)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .layoutPriority(1)
+                        .tickingValue()
+                }
+                if isSlowed {
+                    Image(systemName: "tortoise.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(StatusLevel.warn.color)
+                        .help(String(localized: "Slowed down"))
+                        .accessibilityLabel(String(localized: "Slowed down"))
+                }
+            }
+            .lineLimit(1)
+        }
+    }
+}
+
+/// The highest value sets the length of the line. The faint track keeps zero and small shares readable.
+struct ShareLine: View {
+    let share: Double
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        let width: CGFloat = 46
+        Capsule()
+            .fill(Color.ink.opacity(contrast == .increased ? 0.25 : 0.12))
+            .frame(width: width, height: 2)
+            .overlay(alignment: .leading) {
+                Capsule().fill(Color.ink.opacity(0.8)).frame(width: width * share)
+            }
+            .accessibilityHidden(true)
     }
 }
 
@@ -130,7 +164,8 @@ struct RowEndButton: View {
                 .contentShape(.circle)
         }
         .buttonStyle(.plain)
-        .foregroundStyle(isHovered ? .secondary : .tertiary)
+        .contentShape(.focusEffect, .circle)
+        .foregroundStyle(isHovered ? .primary : .secondary)
         .onHover { isHovered = $0 }
         .animation(Motion.fade, value: isHovered)
         .help(label)
@@ -153,11 +188,9 @@ struct MoreProgramsRow: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 Spacer(minLength: 8)
-                if isLink {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.tertiary)
-                }
+                Image(systemName: isLink ? "chevron.right" : "chevron.down")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.secondary)
             }
             .frame(height: ProgramRow.height)
             .contentShape(.rect)

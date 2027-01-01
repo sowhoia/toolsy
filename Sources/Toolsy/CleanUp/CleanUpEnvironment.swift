@@ -16,6 +16,16 @@ extension CleanUpModel {
         /// Smaller things are not worth a row.
         var smallestItem: Int64 = 1_000_000
         var clock: any Clock<Duration> = ContinuousClock()
+        var simulated = false
+
+        static var app: Environment {
+            #if DEBUG
+            Environment(runningApps: { [:] }, appPath: { _ in nil }, readUse: { _ in FileUse(programs: [], uses: []) },
+                        readSpace: { _ in nil }, simulated: true)
+            #else
+            Environment()
+            #endif
+        }
 
         private static func readRunningApps() -> [String: String] {
             Dictionary(NSWorkspace.shared.runningApplications.compactMap { app in

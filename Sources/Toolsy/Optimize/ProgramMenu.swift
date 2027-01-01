@@ -25,6 +25,19 @@ struct ProgramMenu: View {
                 }
                 Divider()
             }
+            if group.canReopen {
+                Button(String(localized: "Reopen…"), systemImage: "arrow.clockwise") { actions.reopen(group) }
+                    .disabled(actions.control.reopening.contains(group.id))
+            }
+            Button(String(localized: "Show in Finder"), systemImage: "folder") { actions.showInFinder(group) }
+            if offersProtection {
+                Section(String(localized: "Overload Protection")) {
+                    Toggle(String(localized: "Never Slow Down"), isOn: Binding(
+                        get: { actions.isProtected(group) }, set: { actions.setProtected($0, group) }
+                    ))
+                }
+            }
+            if ending != nil { Divider() }
             switch ending {
             case .quit:
                 Button(String(localized: "Force Quit…"), systemImage: "exclamationmark.octagon", role: .destructive) {
@@ -37,19 +50,6 @@ struct ProgramMenu: View {
             case nil:
                 EmptyView()
             }
-            if group.canReopen {
-                Button(String(localized: "Reopen…"), systemImage: "arrow.clockwise") { actions.reopen(group) }
-                    .disabled(actions.control.reopening.contains(group.id))
-            }
-            if offersProtection {
-                Section(String(localized: "Overload Protection")) {
-                    Toggle(String(localized: "Never Slow Down"), isOn: Binding(
-                        get: { actions.isProtected(group) }, set: { actions.setProtected($0, group) }
-                    ))
-                }
-            }
-            if ending != nil || offersProtection { Divider() }
-            Button(String(localized: "Show in Finder"), systemImage: "folder") { actions.showInFinder(group) }
         }
     }
 }

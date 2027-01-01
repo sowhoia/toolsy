@@ -38,6 +38,7 @@ struct ModQuickControl: View {
     @Environment(ModsModel.self) private var model
     @Environment(\.modTint) private var tint
     @State private var copied = CopyFeedback()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// Which control gives up its text first: what a button does its symbol tells best, a toggle's text says what is on,
     /// and a picker has to show the choice.
@@ -66,7 +67,7 @@ struct ModQuickControl: View {
             let press = { model.press(button, of: mod) { copied.copy($0) } }
             Group {
                 if place == .end, let icon {
-                    IconButton(icon, label: label, action: press)
+                    SymbolButton(symbol: icon, label: label, kind: kind, tint: tint, isBusy: isBusy, action: press)
                 } else {
                     let full = GlassButton(copied.isShowing ? String(localized: "Copied") : label, icon: icon, kind: kind, tint: tint,
                                            isBusy: isBusy, fillsWidth: place != .end, action: press)
@@ -83,7 +84,7 @@ struct ModQuickControl: View {
             }
             // Nothing to copy yet: copying would only empty the pasteboard.
             .disabled(button.copy.map { mod.render($0).isEmpty } ?? false)
-            .animation(Motion.snappy, value: copied.isShowing)
+            .animation(Motion.resolve(Motion.snappy, reduceMotion: reduceMotion), value: copied.isShowing)
         case .toggle(let toggle):
             let label = mod.render(toggle.label)
             let isOn = ModInterface.isOn(mod.state[toggle.bind])
@@ -102,7 +103,8 @@ struct ModQuickControl: View {
                                    set: { model.setValue($0, for: picker.bind, command: picker.command, of: mod) }),
                 options: options.map { PickerOption(value: $0.value, label: $0.label, icon: $0.icon) },
                 label: label,
-                fillsWidth: place != .end
+                fillsWidth: place != .end,
+                icon: picker.icon
             )
             // The capsule shows the choice; what is chosen is said by its tooltip.
             .help(control.help ?? label)
@@ -127,6 +129,7 @@ private struct ToggleChip: View {
     let fillsWidth: Bool
     let action: () -> Void
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Group {
@@ -139,7 +142,7 @@ private struct ToggleChip: View {
                 full(isCut: true)
             }
         }
-        .animation(Motion.snappy, value: isOn)
+        .animation(Motion.resolve(Motion.snappy, reduceMotion: reduceMotion), value: isOn)
         .accessibilityLabel(label)
         .accessibilityValue(isOn ? String(localized: "On") : String(localized: "Off"))
         .accessibilityAddTraits(.isToggle)
@@ -152,6 +155,7 @@ private struct ToggleChip: View {
                 Image(systemName: isOn ? "checkmark.circle.fill" : "circle")
                     .foregroundStyle(isOn ? tint : Color.secondary)
                     .contentTransition(.symbolEffect(.replace))
+                    .symbolEffectsRemoved(reduceMotion)
                 if isCut {
                     Text(label).lineLimit(1).minimumScaleFactor(0.75)
                 } else {
@@ -171,7 +175,7 @@ private struct ToggleChip: View {
             SymbolImage(symbol, renderingMode: .monochrome)
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(isOn ? (tint.prefersDarkLabel(in: colorScheme) ? .black : .white) : Color.primary)
-                .frame(width: fillsWidth ? nil : Metrics.controlHeight, height: Metrics.controlHeight)
+                .frame(width: fillsWidth ? nil : ModBadge.trackWidth(for: Metrics.controlHeight), height: Metrics.controlHeight)
                 .frame(maxWidth: fillsWidth ? .infinity : nil)
         }
         .buttonStyle(ChipStyle(wash: isOn ? tint : nil))
@@ -197,7 +201,7 @@ private struct ChipStyle: ButtonStyle {
             .contentShape(.focusEffect, .capsule)
             .scaleEffect(configuration.isPressed && !reduceMotion ? 1.04 : 1)
             .opacity(isEnabled ? 1 : 0.45)
-            .animation(Motion.liquid, value: configuration.isPressed)
+            .animation(Motion.resolve(Motion.snappy, reduceMotion: reduceMotion), value: configuration.isPressed)
             .animation(Motion.fade, value: isHovered)
             .onHover { isHovered = $0 }
     }

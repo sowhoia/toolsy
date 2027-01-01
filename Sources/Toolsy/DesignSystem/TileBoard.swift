@@ -23,6 +23,8 @@ final class TileBoard {
         var face: (String, TileSpan) -> AnyView
         /// Puts the tile at a position among the others of the grid.
         var receive: (_ key: String, _ position: Int, _ among: [String]) -> Void
+        /// A fixed target above the scrolling board, in window coordinates.
+        var pinnedFrame: CGRect?
     }
 
     struct Target: Equatable {
@@ -118,7 +120,8 @@ final class TileBoard {
     private func follow() {
         guard var current = drag, !current.isSettling else { return }
         let location = CGPoint(x: pointer.x - origin.x, y: pointer.y - origin.y)
-        let place = Self.target(for: current.key, at: location, in: grids)
+        let pinned = grids.first { $0.value.pinnedFrame?.contains(pointer) == true }
+        let place = pinned.map { Target(grid: $0.key, index: 0) } ?? Self.target(for: current.key, at: location, in: grids)
         current.isInside = place != nil
         current.target = place ?? current.source
         let hasMoved = current.target != drag?.target || current.isInside != drag?.isInside
@@ -131,7 +134,7 @@ final class TileBoard {
             }
         }
         floating.origin = CGPoint(x: location.x - current.grab.x * floating.width, y: location.y - current.grab.y * floating.height)
-        scrollSpeed = Self.scrollSpeed(at: pointer.y, in: viewport)
+        scrollSpeed = pinned == nil ? Self.scrollSpeed(at: pointer.y, in: viewport) : 0
     }
 
     /// Lets the tile go: it glides into its place, and the grid that has it now shows it there.
@@ -185,6 +188,7 @@ final class TileBoard {
 
     private func landingFrame(of drag: Drag) -> CGRect {
         guard let grid = grids[drag.target.grid] else { return floating }
+        if let frame = grid.pinnedFrame { return frame.offsetBy(dx: -origin.x, dy: -origin.y) }
         let slot = Self.slots(of: drag.key, at: drag.target.index, in: grid).own
         return grid.geometry.frame(of: slot).offsetBy(dx: grid.frame.minX, dy: grid.frame.minY)
     }
@@ -206,7 +210,7 @@ final class TileBoard {
         func distance(_ frame: CGRect) -> CGFloat {
             hypot(max(frame.minX - location.x, 0, location.x - frame.maxX), max(frame.minY - location.y, 0, location.y - frame.maxY))
         }
-        let near = grids.filter { $0.value.span(key) != nil && distance($0.value.frame) <= slack }
+        let near = grids.filter { $0.value.pinnedFrame == nil && $0.value.span(key) != nil && distance($0.value.frame) <= slack }
         guard let (id, grid) = near.min(by: { distance($0.value.frame) < distance($1.value.frame) }), let span = grid.span(key) else { return nil }
         let point = CGPoint(x: location.x - grid.frame.minX, y: location.y - grid.frame.minY)
         let others = grid.tiles.filter { $0.key != key }.map(\.span)

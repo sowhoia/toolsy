@@ -26,6 +26,7 @@ private struct AppearanceEditor: View {
     let mod: Mod
     @Environment(ModsModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(PanelState.self) private var panel
     @State private var part = Part.look
 
     private enum Part { case look, tile, place }
@@ -33,7 +34,14 @@ private struct AppearanceEditor: View {
     var body: some View {
         let look = model.preferences.look(of: mod.id)
         let appearance = model.appearance(of: mod)
-        PageScaffold(String(localized: "Appearance"), subtitle: appearance.name) {
+        // Only the choices scroll. The tile stays at its actual size even at the end of the symbol palette.
+        VStack(spacing: Metrics.tileSpacing) {
+            PageHeader(title: String(localized: "Appearance"), subtitle: appearance.name,
+                       showsBack: !panel.path.isEmpty, onBack: panel.pop) {
+                EmptyView()
+            } accessory: {
+                EmptyView()
+            }
             ModPreview(mod: mod)
             SegmentedPicker(selection: Binding(
                 get: { part },
@@ -44,15 +52,23 @@ private struct AppearanceEditor: View {
                 PickerOption(value: .place, label: String(localized: "Place")),
             ], label: String(localized: "Appearance"))
             .debugAnchor("look-part")
-            Group {
-                switch part {
-                case .look: LookChoices(mod: mod, look: look, change: change)
-                case .tile: TileChoices(mod: mod, look: look, change: change)
-                case .place: SectionGroup { ModPlacementRows(mod: mod) }
+            ScrollView {
+                VStack(spacing: Metrics.tileSpacing) {
+                    switch part {
+                    case .look: LookChoices(mod: mod, look: look, change: change)
+                    case .tile: TileChoices(mod: mod, look: look, change: change)
+                    case .place: SectionGroup { ModPlacementRows(mod: mod) }
+                    }
                 }
+                .padding(.horizontal, Metrics.panelPadding)
+                .padding(.vertical, 4)
             }
+            .id(part)
+            .padding(.horizontal, -Metrics.panelPadding)
+            .debugAnchor("scroll")
             .transition(.opacity)
         }
+        .frame(maxHeight: panel.isExpanded ? nil : panel.maxPageHeight, alignment: .top)
     }
 
     private func change(_ body: (inout ModLook) -> Void) {
@@ -66,7 +82,7 @@ private struct AppearanceEditor: View {
 private struct ModPreview: View {
     let mod: Mod
     @Environment(ModsModel.self) private var model
-    @State private var width: CGFloat = 0
+    @State private var width = Metrics.panelWidth - 2 * Metrics.panelPadding
 
     var body: some View {
         let geometry = GridGeometry(width: width, tileHeight: Metrics.gridTileHeight)
@@ -75,7 +91,7 @@ private struct ModPreview: View {
             switch model.tileStyle(of: mod) {
             case .grid:
                 let span = model.tileSize(of: mod).span
-                let surface = model.surface(of: mod)
+                let surface = model.surface(of: mod).keySurface
                 ModTileFace(mod: mod, span: span)
                     .onTile(surface)
                     .groupSurface(surface)
@@ -92,7 +108,7 @@ private struct ModPreview: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(appearance.name)
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 8)
+        .padding(.vertical, 4)
         .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width = $0 }
         .debugAnchor("look-preview")
     }
@@ -107,24 +123,33 @@ private struct LookChoices: View {
     var body: some View {
         let own = ModAppearance(manifest: mod.manifest)
         let tint = ModAppearance(manifest: mod.manifest, look: look).tint
-        SectionGroup(footer: String(localized: "Leave it empty for the mod’s own name, “\(own.name)”.")) {
+        VStack(alignment: .leading, spacing: 6) {
             TextFieldRow(String(localized: "Name"), placeholder: own.name, value: look.name ?? "") { name in
                 change { $0.name = name }
             }
             .debugAnchor("look-name")
+            Text("Leave it empty for the mod’s own name, “\(own.name)”.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
-        SectionGroup(String(localized: "Colour")) {
+        .padding(Metrics.gridTilePadding)
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Colour").font(.system(size: 15, weight: .bold)).accessibilityAddTraits(.isHeader)
             ColourChoices(selection: look.tint, own: own.tint) { name in change { $0.tint = name } }
                 .padding(.vertical, 2)
             SpectrumField(colour: tint) { hex in change { $0.tint = hex } }
                 .padding(.vertical, 2)
         }
-        SectionGroup(String(localized: "Icon")) {
-            SymbolChoices(selection: look.icon, own: own.symbol, tint: tint) { symbol in change { $0.icon = symbol } }
+        .padding(.horizontal, Metrics.gridTilePadding)
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Icon").font(.system(size: 15, weight: .bold)).accessibilityAddTraits(.isHeader)
+            SymbolChoices(selection: look.icon, own: own.symbol) { symbol in change { $0.icon = symbol } }
                 .padding(.vertical, 2)
             SymbolNameRow(selection: look.icon) { symbol in change { $0.icon = symbol } }
         }
-        GlassButton(String(localized: "Use the Mod’s Own Look"), icon: "arrow.uturn.backward", fillsWidth: true) {
+        .padding(Metrics.gridTilePadding)
+        GlassButton(String(localized: "Use the Mod’s Own Look"), icon: "arrow.uturn.backward") {
             // A name still being typed is kept when its field loses focus; it does, and then everything goes.
             NSApp.keyWindow?.makeFirstResponder(nil)
             DispatchQueue.main.async { change { $0 = ModLook(finish: $0.finish) } }
@@ -233,13 +258,14 @@ private struct SpectrumField: View {
     @Environment(\.self) private var environment
     /// Where the drop is while it is dragged.
     @State private var dragged: SpectrumPoint?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var size: CGSize = .zero
 
     var body: some View {
         let resolved = colour.resolve(in: environment)
         let hex = SpectrumPoint.hex(red: Double(resolved.red), green: Double(resolved.green), blue: Double(resolved.blue))
         let point = dragged ?? SpectrumPoint(red: Double(resolved.red), green: Double(resolved.green), blue: Double(resolved.blue))
-        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Metrics.innerRadius, style: .continuous)
         VStack(spacing: 8) {
             shape
                 .fill(LinearGradient(colors: stride(from: 0.0, through: 1, by: 1 / 12).map { Color(hue: $0, saturation: 1, brightness: 1) },
@@ -252,7 +278,7 @@ private struct SpectrumField: View {
                         .init(color: .black.opacity(1 - SpectrumPoint.leastBrightness), location: 1),
                     ], startPoint: .top, endPoint: .bottom))
                 }
-                .frame(height: 84)
+                .frame(height: 60)
                 .onGeometryChange(for: CGSize.self, of: { $0.size }) { size = $0 }
                 .overlay {
                     Circle()
@@ -260,8 +286,8 @@ private struct SpectrumField: View {
                         .strokeBorder(.white, lineWidth: 2.5)
                         .shadow(color: .black.opacity(0.35), radius: 3, y: 1)
                         .frame(width: 22, height: 22)
-                        .scaleEffect(dragged == nil ? 1 : 1.25)
-                        .animation(Motion.snappy, value: dragged == nil)
+                        .scaleEffect(dragged == nil || reduceMotion ? 1 : 1.2)
+                        .animation(Motion.resolve(Motion.snappy, reduceMotion: reduceMotion), value: dragged == nil)
                         .position(x: 11 + point.hue * max(size.width - 22, 0), y: 11 + point.depth * max(size.height - 22, 0))
                 }
                 .contentShape(shape)
@@ -416,7 +442,7 @@ private struct ColourChoices: View {
     }
 }
 
-/// A round drop of colour; the chosen one is ringed in its colour. The mod's own carries a mark that says so.
+/// A round drop of colour; the chosen one is ringed in ink. The mod's own carries a mark that says so.
 private struct ColourSwatch: View {
     let colour: Color
     let isSelected: Bool
@@ -430,30 +456,29 @@ private struct ColourSwatch: View {
         Button(action: action) {
             ZStack {
                 Circle().fill(colour)
-                Circle().fill(LinearGradient(colors: [.white.opacity(0.24), .white.opacity(0)], startPoint: .top, endPoint: .center))
-                GlassRim(shape: Circle(), intensity: 0.7, lineWidth: 0.75)
-                if isOwn {
-                    Image(systemName: "arrow.uturn.backward")
+                Circle().strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
+                if isOwn || isSelected {
+                    Image(systemName: isOwn ? "arrow.uturn.backward" : "checkmark")
                         .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(colour.prefersDarkLabel(in: colorScheme) ? .black : .white)
+                        .foregroundStyle(colour.prefersDarkLabel(in: colorScheme, above: 0.3) ? .black : .white)
                 }
             }
             .frame(width: 26, height: 26)
             .padding(4)
             .overlay {
                 Circle()
-                    .strokeBorder(colour, lineWidth: 2)
+                    .strokeBorder(Color.ink, lineWidth: 2)
                     .opacity(isSelected ? 1 : 0)
-                    .scaleEffect(isSelected ? 1 : 0.8)
             }
-            .scaleEffect(isHovered && !isSelected ? 1.06 : 1)
+            .overlay { Circle().strokeBorder(Color.ink.opacity(isHovered && !isSelected ? 0.4 : 0), lineWidth: 1) }
             .contentShape(.circle)
         }
         .buttonStyle(.plain)
+        .contentShape(.focusEffect, .circle)
         .help(label)
         .accessibilityLabel(label)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
-        .animation(Motion.snappy, value: isSelected)
+        .animation(Motion.fade, value: isSelected)
         .animation(Motion.fade, value: isHovered)
         .onHover { isHovered = $0 }
     }
@@ -463,57 +488,49 @@ private struct ColourSwatch: View {
 private struct SymbolChoices: View {
     let selection: String?
     let own: String
-    let tint: Color
     let onSelect: (String?) -> Void
 
     var body: some View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 0), count: 7), spacing: 6) {
             // A chosen icon that is the mod's own (an update of the mod can make it so) is shown as the mod's own.
-            SymbolCell(symbol: own, isSelected: selection == nil || selection == own, tint: tint,
+            SymbolCell(symbol: own, isSelected: selection == nil || selection == own,
                        label: String(localized: "The mod’s own icon")) {
                 onSelect(nil)
             }
             .debugAnchor("look-icon:own")
             ForEach(ModLook.symbols.filter { $0 != own }, id: \.self) { symbol in
-                SymbolCell(symbol: symbol, isSelected: selection == symbol, tint: tint) { onSelect(symbol) }
+                SymbolCell(symbol: symbol, isSelected: selection == symbol) { onSelect(symbol) }
                     .debugAnchor("look-icon:\(symbol)")
             }
         }
     }
 }
 
-/// An icon on a well of glass; the chosen one is a badge in the mod's colour. Without a `label` VoiceOver reads the
+/// An icon lies directly on the panel until it is chosen. Without a `label` VoiceOver reads the
 /// symbol's own description.
-private struct SymbolCell: View {
+struct SymbolCell: View {
     let symbol: String
     let isSelected: Bool
-    let tint: Color
     var label: String?
     let action: () -> Void
     @State private var isHovered = false
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        let surface = TileSurface.choice(isSelected)
+        let shape = RoundedRectangle(cornerRadius: Metrics.innerRadius, style: .continuous)
         Button(action: action) {
             SymbolImage(symbol, renderingMode: .monochrome)
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(isSelected ? AnyShapeStyle(.white) : AnyShapeStyle(.primary.opacity(isHovered ? 0.9 : 0.7)))
+                .font(.system(size: 16, weight: .medium))
                 .frame(width: 36, height: 36)
-                .background {
-                    if isSelected {
-                        shape.fill(tint)
-                        shape.fill(LinearGradient(colors: [.white.opacity(0.24), .white.opacity(0)], startPoint: .top, endPoint: .center))
-                        GlassRim(shape: shape, intensity: 0.7, lineWidth: 0.75)
-                    } else {
-                        shape.fill(Color.primary.opacity(isHovered ? 0.1 : 0.05))
-                    }
-                }
+                .onTile(surface)
+                .background { shape.fill(Color.ink.opacity(isSelected ? 1 : isHovered ? 0.1 : 0)) }
                 .contentShape(shape)
         }
         .buttonStyle(.plain)
+        .contentShape(.focusEffect, shape)
         .modifier(OptionalLabel(label: label))
         .accessibilityAddTraits(isSelected ? .isSelected : [])
-        .animation(Motion.snappy, value: isSelected)
+        .animation(Motion.fade, value: isSelected)
         .animation(Motion.fade, value: isHovered)
         .onHover { isHovered = $0 }
     }

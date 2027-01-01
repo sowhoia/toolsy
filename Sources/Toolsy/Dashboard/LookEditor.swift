@@ -4,6 +4,7 @@ import ToolsyEngine
 /// How all the tiles look: the face of the figures, the style of the gauges, the finish of the mods' tiles and what the
 /// header names, under a few of the user's own tiles that follow every choice.
 struct LookEditor: View {
+    var showsPreview = true
     @Environment(DashboardStore.self) private var store
     @Environment(ModsModel.self) private var mods
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -14,53 +15,47 @@ struct LookEditor: View {
 
     var body: some View {
         let layout = store.layout
-        LookPreview()
-        SectionGroup(String(localized: "Figures")) {
-            HStack(spacing: 6) {
-                ForEach(FigureStyle.allCases, id: \.self) { style in
-                    ChoiceCell(isSelected: style == layout.figures, label: style.label) {
-                        withAnimation(motion) { store.setFigures(style) }
-                    } content: {
-                        VStack(spacing: 3) {
-                            Text(verbatim: "24")
-                                .font(style.font(23))
-                                .tracking(style.tracking(23))
-                                .frame(height: 30)
-                            ChoiceLabel(style.label, isSelected: style == layout.figures)
-                        }
-                        .padding(.vertical, 6)
+        let mod = mods.arrangedMods.first { !mods.preferences.isHidden($0.id) }
+        if showsPreview { LookPreview(mod: mod) }
+        SectionTitle(String(localized: "Figures"))
+        EqualColumns(spacing: 6) {
+            ForEach(FigureStyle.allCases, id: \.self) { style in
+                ChoiceCell(isSelected: style == layout.figures, label: style.label) {
+                    withAnimation(motion) { store.setFigures(style) }
+                } content: {
+                    VStack(spacing: 4) {
+                        Text(verbatim: "24")
+                            .font(style.font(34))
+                            .tracking(style.tracking(34))
+                            .frame(height: 40)
+                        ChoiceLabel(style.label, isSelected: style == layout.figures)
                     }
-                    .debugAnchor("figures:\(style.rawValue)")
+                    .padding(.vertical, 10)
                 }
+                .debugAnchor("figures:\(style.rawValue)")
             }
-            .padding(.vertical, 2)
         }
-        SectionGroup(String(localized: "Gauges")) {
-            HStack(spacing: 6) {
-                ForEach(GaugeStyle.allCases, id: \.self) { style in
-                    let label = WidgetStyle.gauge(style).label
-                    ChoiceCell(isSelected: style == layout.gauges, label: label) {
-                        withAnimation(motion) { store.setGauges(style) }
-                    } content: {
-                        VStack(spacing: 5) {
-                            StyleGlyph(style: .gauge(style), tint: style == layout.gauges ? .accentColor : .primary.opacity(0.6))
-                                .frame(width: 44, height: 32)
-                            ChoiceLabel(label, isSelected: style == layout.gauges)
-                        }
-                        .padding(.top, 7)
-                        .padding(.bottom, 6)
+        SectionTitle(String(localized: "Gauges"))
+        EqualColumns(spacing: 6) {
+            ForEach(GaugeStyle.allCases, id: \.self) { style in
+                let label = WidgetStyle.gauge(style).label
+                ChoiceCell(isSelected: style == layout.gauges, label: label) {
+                    withAnimation(motion) { store.setGauges(style) }
+                } content: {
+                    VStack(spacing: 6) {
+                        StyleGlyph(style: .gauge(style), tint: .primary)
+                            .frame(width: 46, height: 38)
+                        ChoiceLabel(label, isSelected: style == layout.gauges)
                     }
-                    .debugAnchor("gauges:\(style.rawValue)")
+                    .padding(.vertical, 10)
                 }
+                .debugAnchor("gauges:\(style.rawValue)")
             }
-            .padding(.vertical, 2)
         }
-        if !mods.store.mods.isEmpty {
-            SectionGroup(String(localized: "Mod Tiles")) {
-                FinishPicker(selection: mods.preferences.tileFinish, tint: .accentColor) { finish in
-                    withAnimation(motion) { mods.preferences.tileFinish = finish ?? .quiet }
-                }
-                .padding(.vertical, 2)
+        if let mod = mod ?? mods.arrangedMods.first {
+            SectionTitle(String(localized: "Mod Tiles"))
+            FinishPicker(selection: mods.preferences.tileFinish, tint: mods.appearance(of: mod).tint) { finish in
+                withAnimation(motion) { mods.preferences.tileFinish = finish ?? .quiet }
             }
         }
         SectionGroup {
@@ -69,6 +64,11 @@ struct LookEditor: View {
                 set: { shows in withAnimation(motion) { store.setShowsDeviceLine(shows) } }
             ))
             .debugAnchor("device-line")
+            SwitchRow(String(localized: "How the Mac Is Doing"), icon: PanelTab.mac.symbol, isOn: Binding(
+                get: { layout.showsCondition },
+                set: { shows in withAnimation(motion) { store.setShowsCondition(shows) } }
+            ))
+            .debugAnchor("condition-line")
         }
     }
 }
@@ -88,6 +88,7 @@ extension FigureStyle {
 /// Two of the user's widgets, one with a gauge and one with a chart where there are such, and the tile of the first mod, as
 /// they are now. Only to be looked at.
 private struct LookPreview: View {
+    let mod: Mod?
     @Environment(DashboardStore.self) private var store
     @Environment(SystemMonitor.self) private var monitor
     @Environment(ModsModel.self) private var mods
@@ -95,19 +96,31 @@ private struct LookPreview: View {
 
     var body: some View {
         let geometry = GridGeometry(width: width, tileHeight: Metrics.gridTileHeight)
+        let widgets = widgets
+        let count = widgets.count + (mod == nil ? 0 : 1)
+        // The dial needs two rows. Give its preview the same room as a tall tile even on a dashboard of small ones.
         HStack(spacing: Metrics.tileSpacing) {
-            ForEach(widgets) { widget in
-                WidgetFaceView(widget: widget, span: TileSpan(columns: 1))
+            if let first = widgets.first {
+                let span = count == 1 ? WidgetSize.large.span : WidgetSize.tall.span
+                WidgetFaceView(widget: first, span: span)
                     .groupSurface()
-                    .frame(width: geometry.columnWidth)
+                    .frame(width: count == 1 ? width : geometry.columnWidth)
             }
-            if let mod {
-                let surface = mods.surface(of: mod), span = TileSpan(columns: 3 - widgets.count)
-                ModTileFace(mod: mod, span: span)
-                    .onTile(surface)
-                    .groupSurface(surface)
-                    .environment(\.modTint, mods.appearance(of: mod).tint)
-                    .frame(width: geometry.width(ofSpan: span.columns))
+            if widgets.count > 1 || mod != nil {
+                let span = TileSpan(columns: widgets.isEmpty ? 3 : 2, rows: count == 2 ? 2 : 1)
+                VStack(spacing: Metrics.tileSpacing) {
+                    ForEach(widgets.dropFirst()) { widget in
+                        WidgetFaceView(widget: widget, span: span)
+                            .groupSurface()
+                    }
+                    if let mod {
+                        let surface = mods.surface(of: mod).keySurface
+                        ModTileFace(mod: mod, span: span)
+                            .onTile(surface)
+                            .groupSurface(surface)
+                            .environment(\.modTint, mods.appearance(of: mod).tint)
+                    }
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -118,12 +131,8 @@ private struct LookPreview: View {
         .debugAnchor("look-preview")
     }
 
-    private var mod: Mod? {
-        mods.arrangedMods.first { !mods.preferences.isHidden($0.id) }
-    }
-
     private var widgets: [ShownWidget] {
-        let all = store.layout.widgets.compactMap { placed in
+        let all = store.layout.allWidgets.compactMap { placed in
             WidgetInfo.resolve(placed.id, metrics: monitor.availableMetrics, mods: mods).map {
                 ShownWidget(placed: placed, info: $0, gauges: store.layout.gauges)
             }

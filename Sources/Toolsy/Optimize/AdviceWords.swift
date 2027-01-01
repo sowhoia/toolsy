@@ -1,44 +1,65 @@
 import Foundation
 
-/// What the cards say: the numbers that speak for a suggestion, and what following it costs.
-enum AdviceWords {
+/// The short reason next to an action and the full explanation in help and VoiceOver use the same measurements.
+struct AdviceWords: Equatable {
+    let reason: String
+    let explanation: String
+
     /// `found` is the result of a scan of Clean Up, if one was made since Toolsy was started.
-    static func disk(_ disk: StorageReading, found: CleanUpEstimate?) -> String {
+    static func disk(_ disk: StorageReading, found: CleanUpEstimate?) -> Self {
         let free = Format.storage(disk.available)
         if let found, found.recommended >= worthCleaning {
-            return String(localized: "\(free) are free. Clean Up has found \(Format.storage(found.recommended)) that can go.")
+            let amount = Format.storage(found.recommended)
+            return Self(reason: String(localized: "\(free) free, \(amount) to clean up"),
+                        explanation: String(localized: "\(free) are free. Clean Up has found \(amount) that can go."))
         }
-        return String(localized: "\(free) are free. Clean Up finds files that can be made or downloaded again, such as caches.")
+        return Self(
+            reason: String(localized: "\(free) free"),
+            explanation: String(localized: "\(free) are free. Clean Up finds files that can be made or downloaded again, such as caches.")
+        )
     }
 
     /// 100 MB: with less nobody makes room on a disk that is nearly full.
     private static let worthCleaning: Int64 = 100_000_000
 
-    static var memory: String {
-        String(localized: "Freeing up memory helps little now, as the apps soon take it back. Quitting one of these gives the most.")
+    static var memory: Self {
+        Self(
+            reason: String(localized: "Quitting an app frees more memory."),
+            explanation: String(localized: "Freeing up memory helps little now, as the apps soon take it back. Quitting one of these gives the most.")
+        )
     }
 
     /// `cpu` is 100 for one core. A Mac without efficiency cores (Intel) can only put the program last.
-    static func busy(cpu: Double, cores: Int, hasEfficiencyCores: Bool) -> String {
+    static func busy(cpu: Double, cores: Int, hasEfficiencyCores: Bool) -> Self {
         let used = Format.tenths(cpu / 100)
-        return hasEfficiencyCores
+        let explanation = hasEfficiencyCores
             ? String(localized: "In the background it uses \(used) of \(Int64(cores)) cores. Slowed down, it runs only on the efficiency cores and takes longer.")
             : String(localized: "In the background it uses \(used) of \(Int64(cores)) cores. Slowed down, it gives way to everything else and takes longer.")
+        return Self(reason: String(localized: "\(used) of \(Int64(cores)) cores. Work will take longer."), explanation: explanation)
     }
 
-    static func leftRunning(_ programs: [Advice.LeftRunning]) -> String {
+    static func leftRunning(_ programs: [Advice.LeftRunning]) -> Self {
         let memory = Format.memory(programs.reduce(0) { $0 + $1.memory }), cores = programs.reduce(0) { $0 + $1.cpu } / 100
-        return cores >= worthwhileCores
-            ? String(localized: "The app or script that started it has ended, but it still holds \(memory) and uses \(Format.tenths(cores)) cores.")
-            : String(localized: "The app or script that started it has ended, but it still holds \(memory).")
+        if cores >= worthwhileCores {
+            let used = Format.tenths(cores)
+            return Self(
+                reason: String(localized: "\(memory) and \(used) cores in use"),
+                explanation: String(localized: "The app or script that started it has ended, but it still holds \(memory) and uses \(used) cores.")
+            )
+        }
+        return Self(reason: String(localized: "\(memory) in use"),
+                    explanation: String(localized: "The app or script that started it has ended, but it still holds \(memory)."))
     }
 
     /// A tenth of a core, the last digit shown.
     private static let worthwhileCores = 0.1
 
-    static func idle(_ apps: [Advice.IdleApp]) -> String {
+    static func idle(_ apps: [Advice.IdleApp]) -> Self {
         let memory = Format.memory(apps.reduce(0) { $0 + ($1.group.memory ?? 0) })
-        return String(localized: "Apps that haven’t been in front for a long time hold \(memory). Once quit, a messenger or mail app no longer notifies you.")
+        return Self(
+            reason: String(localized: "\(memory). Notifications will stop."),
+            explanation: String(localized: "Apps that haven’t been in front for a long time hold \(memory). Once quit, a messenger or mail app no longer notifies you.")
+        )
     }
 
     // MARK: Rows

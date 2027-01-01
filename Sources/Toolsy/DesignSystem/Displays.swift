@@ -22,10 +22,7 @@ struct StyledText: View, Equatable {
     }
 }
 
-/// An SF Symbol on a tinted rounded square of glass, like the icons in System Settings. Unlit, for a mod that is
-/// switched off, the symbol keeps the colour on a faint wash of it, as a lamp that is out; it lights up when the
-/// mod comes on. `isRound` makes it a circle, the shape of a switch in Control Center (a mod's tile); `isBusy` puts a
-/// spinner in the symbol's place. On a tile filled with its own colour (`tileIsFilled`) the two change places.
+/// A badge identifies the item in a header. Off, the symbol keeps its colour on a faint ground.
 struct IconBadge: View {
     private let symbol: String
     private let tint: Color
@@ -33,11 +30,10 @@ struct IconBadge: View {
     private let isLit: Bool
     private let isRound: Bool
     private let isBusy: Bool
-    @Environment(\.tileIsFilled) private var tileIsFilled
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
 
-    init(_ symbol: String, tint: Color = .accentColor, size: CGFloat = Metrics.badgeSize, isLit: Bool = true,
+    init(_ symbol: String, tint: Color = .ink, size: CGFloat = Metrics.badgeSize, isLit: Bool = true,
          isRound: Bool = false, isBusy: Bool = false) {
         self.symbol = symbol
         self.tint = tint
@@ -48,40 +44,27 @@ struct IconBadge: View {
     }
 
     var body: some View {
+        let light = tint.prefersDarkLabel(in: colorScheme, above: 0.3)
+        let lit: Color = light ? .black : .white
+        let unlit = light == (colorScheme == .light) ? tint.mix(with: .ink, by: 0.4) : tint
+        let shape = RoundedRectangle(cornerRadius: isRound ? size / 2 : size * 0.3, style: .continuous)
         SymbolImage(symbol, renderingMode: .monochrome)
-            .font(.system(size: size * 0.5, weight: .medium))
-            .foregroundStyle(tileIsFilled ? tint : isLit ? .white : unlitSymbol)
-            .symbolEffect(.bounce, options: .nonRepeating, value: isLit)
-            .symbolEffectsRemoved(reduceMotion)
+            .font(.system(size: size * 0.52, weight: .semibold))
+            .foregroundStyle(isLit ? lit : unlit)
             .opacity(isBusy ? 0 : 1)
             .overlay {
                 if isBusy {
-                    // On the colour the spinner is light, as the symbol is.
-                    ProgressView()
-                        .controlSize(.small)
-                        .environment(\.colorScheme, tileIsFilled ? (colorScheme == .dark ? .light : .dark) : isLit ? .dark : colorScheme)
+                    ProgressView().controlSize(.small).colorScheme(isLit ? (light ? .light : .dark) : colorScheme)
                 }
             }
             .frame(width: size, height: size)
             .background {
-                let shape = RoundedRectangle(cornerRadius: isRound ? size / 2 : size * 0.28, style: isRound ? .circular : .continuous)
-                let glows = isRound && isLit && !tileIsFilled
-                shape.fill(tileIsFilled ? .primary : tint.opacity(isLit ? 1 : colorScheme == .dark ? 0.2 : 0.15))
-                    // A round badge is a lamp: lit, it shines on what is around it.
-                    .shadow(color: tint.opacity(glows ? (colorScheme == .dark ? 0.7 : 0.4) : 0), radius: size * 0.28)
-                shape.fill(RadialGradient(colors: [.white.opacity(isRound ? 0.4 : 0.26), .white.opacity(0)],
-                                          center: UnitPoint(x: 0.5, y: 0), startRadius: 0, endRadius: size * 0.7))
-                    .opacity(isLit && !tileIsFilled ? 1 : 0)
-                GlassRim(shape: shape, intensity: 0.7, lineWidth: 0.75)
+                shape.fill(tint.opacity(isLit ? 1 : 0.13))
+                shape.strokeBorder(Color.primary.opacity(contrast == .increased ? 0.5 : 0.1), lineWidth: 1)
             }
             .animation(Motion.fade, value: isLit)
             .animation(Motion.fade, value: isBusy)
             .accessibilityHidden(true)
-    }
-
-    /// A light tint (yellow) is too faint on its own wash in Light Mode, so the symbol takes a deeper shade of it there.
-    private var unlitSymbol: Color {
-        colorScheme == .light && tint.prefersDarkLabel(in: .light) ? tint.mix(with: .black, by: 0.3) : tint
     }
 }
 
@@ -112,11 +95,12 @@ struct ValueRow: View, Equatable {
 
     @State private var copied = CopyFeedback()
     @State private var isHovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         if copyable {
             Button { copied.copy(value) } label: { content }
-                .buttonStyle(.plain)
+                .buttonStyle(RowButtonStyle())
                 .onHover { isHovered = $0 }
                 .help(String(localized: "Click to copy"))
                 .accessibilityHint(String(localized: "Copies the value"))
@@ -132,7 +116,8 @@ struct ValueRow: View, Equatable {
             ZStack(alignment: .trailing) {
                 Text(value)
                     .font(.rowValue)
-                    .foregroundStyle(tint ?? .secondary)
+                    .foregroundStyle(tint ?? Color.primary.opacity(0.85))
+                    .tickingValue()
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .opacity(copied.isShowing ? 0 : 1)
@@ -140,19 +125,20 @@ struct ValueRow: View, Equatable {
                     Label(String(localized: "Copied"), systemImage: "checkmark")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(.green)
-                        .transition(.opacity.combined(with: .scale(scale: 0.9)))
+                        .transition(.opacity)
                 }
             }
             if copyable {
                 Image(systemName: "doc.on.doc")
                     .font(.system(size: 11))
-                    .foregroundStyle(.tertiary)
-                    .opacity(isHovered && !copied.isShowing ? 1 : 0)
+                    .foregroundStyle(.secondary)
+                    .opacity(copied.isShowing ? 0 : isHovered ? 1 : 0.7)
+                    .accessibilityHidden(true)
             }
         }
         .frame(minHeight: Metrics.rowMinHeight)
         .contentShape(.rect)
-        .animation(Motion.snappy, value: copied.isShowing)
+        .animation(Motion.resolve(Motion.snappy, reduceMotion: reduceMotion), value: copied.isShowing)
         .animation(Motion.fade, value: isHovered)
         .accessibilityElement(children: .combine)
     }
@@ -187,9 +173,13 @@ struct ListRow: View {
     }
 
     private func content(showsChevron: Bool) -> some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             if let icon {
-                IconBadge(icon, tint: tint ?? .gray, size: 24)
+                SymbolImage(icon, renderingMode: .monochrome)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(tint ?? .secondary)
+                    .frame(width: 18)
+                    .accessibilityHidden(true)
             }
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).font(.rowLabel).lineLimit(1)
@@ -202,12 +192,14 @@ struct ListRow: View {
                 Text(value)
                     .font(.rowValue)
                     .foregroundStyle(icon == nil ? (tint ?? .secondary) : .secondary)
+                    .tickingValue()
                     .lineLimit(1)
             }
             if showsChevron {
                 Image(systemName: "chevron.right")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
             }
         }
         .frame(minHeight: Metrics.rowMinHeight)
@@ -260,11 +252,12 @@ struct StatusLabel: View, Equatable {
     }
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(alignment: .top, spacing: 5) {
             Circle()
                 .fill(tileIsFilled ? .primary : level.color)
                 .frame(width: 7, height: 7)
                 .overlay { Circle().strokeBorder(Color.primary.opacity(level == .off ? 0.3 : 0), lineWidth: 1) }
+                .frame(height: 14)
             StatusText(text)
         }
         .accessibilityElement(children: .combine)
@@ -272,8 +265,8 @@ struct StatusLabel: View, Equatable {
     }
 }
 
-/// The status of a mod where there may be little room for it: rather than cut a status of several parts short, it keeps
-/// the first whole ("Wi-Fi" of "Wi-Fi · 192.168.1.20").
+/// A split status such as "Wi-Fi · 192.168.1.20" fits a narrow key on two lines. If the second part
+/// cannot fit even then, keep the first whole and read both to VoiceOver.
 struct StatusText: View {
     private let text: String
 
@@ -282,14 +275,20 @@ struct StatusText: View {
     }
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
+        ViewThatFits {
             Text(text).fixedSize()
-            Text(text).fontWidth(.condensed).fixedSize()
-            if let end = text.range(of: " · ") { Text(text[..<end.lowerBound]).fixedSize() }
-            Text(text)
+            if let separator = text.range(of: " · ") {
+                Text(text.replacingCharacters(in: separator, with: "\n"))
+                    .font(.system(size: 11, weight: .medium).monospacedDigit())
+                    .lineLimit(2)
+                    .fixedSize()
+                Text(text[..<separator.lowerBound]).fixedSize()
+            }
+            Text(text).minimumScaleFactor(0.92)
         }
-        .font(.caption)
-        .tileSecondary()
+        .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+        .foregroundStyle(Color.primary.opacity(0.78))
+        .tickingValue()
         .lineLimit(1)
         .accessibilityLabel(text)
     }
@@ -331,7 +330,7 @@ struct InlineBanner: View {
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if let action {
-                    GlassButton(action.title, kind: .prominent, tint: color, isBusy: action.isBusy, action: action.perform)
+                    GlassButton(action.title, kind: .prominent, isBusy: action.isBusy, action: action.perform)
                         .debugAnchor("banner-action")
                 }
             }
@@ -346,10 +345,10 @@ struct InlineBanner: View {
                 .accessibilityLabel(String(localized: "Dismiss"))
             }
         }
-        .padding(10)
+        .padding(Metrics.gridTilePadding)
         .background {
-            RoundedRectangle(cornerRadius: Metrics.innerRadius + 2, style: .continuous)
-                .fill(color.opacity(0.14))
+            RoundedRectangle(cornerRadius: Metrics.tileRadius, style: .continuous)
+                .fill(color.opacity(0.1))
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(kind == .error ? String(localized: "Error") : String(localized: "Warning"))

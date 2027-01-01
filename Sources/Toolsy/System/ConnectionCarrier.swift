@@ -48,6 +48,10 @@ nonisolated enum ConnectionCarrier {
 
     /// Whether the process accepts connections on one of `ports`.
     static func listens(_ pid: pid_t, on ports: Set<Int>) -> Bool {
+        hasListener(pid) { port, _ in ports.contains(port) }
+    }
+
+    static func hasListener(_ pid: pid_t, matching matches: (Int, socket_info) -> Bool) -> Bool {
         let stride = MemoryLayout<proc_fdinfo>.stride
         let expected = Int(proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)) / stride
         guard expected > 0 else { return false }  // exited, or not the user's
@@ -56,11 +60,11 @@ nonisolated enum ConnectionCarrier {
         let bytes = files.withUnsafeMutableBytes { proc_pidinfo(pid, PROC_PIDLISTFDS, 0, $0.baseAddress, Int32($0.count)) }
         return files.prefix(max(0, Int(bytes)) / stride).contains { file in
             guard file.proc_fdtype == UInt32(PROX_FDTYPE_SOCKET) else { return false }
-            return listeningPort(of: file.proc_fd, in: pid).map(ports.contains) ?? false
+            return listeningPort(of: file.proc_fd, in: pid).map { matches($0.0, $0.1) } ?? false
         }
     }
 
-    private static func listeningPort(of file: Int32, in pid: pid_t) -> Int? {
+    private static func listeningPort(of file: Int32, in pid: pid_t) -> (Int, socket_info)? {
         var info = socket_fdinfo()
         let size = Int32(MemoryLayout<socket_fdinfo>.size)
         guard proc_pidfdinfo(pid, file, PROC_PIDFDSOCKETINFO, &info, size) == size,
@@ -68,7 +72,7 @@ nonisolated enum ConnectionCarrier {
         let tcp = info.psi.soi_proto.pri_tcp
         guard tcp.tcpsi_state == TSI_S_LISTEN else { return nil }
         // A 16-bit number in network byte order in an `int`.
-        return Int(UInt16(bigEndian: UInt16(truncatingIfNeeded: tcp.tcpsi_ini.insi_lport)))
+        return (Int(UInt16(bigEndian: UInt16(truncatingIfNeeded: tcp.tcpsi_ini.insi_lport))), info.psi)
     }
 
     // MARK: Tunnels

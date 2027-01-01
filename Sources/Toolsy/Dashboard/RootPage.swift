@@ -1,86 +1,119 @@
 import SwiftUI
 
-/// The page the panel opens on: an update when there is one, the dashboard and the lists of mods above and below it. In
-/// Customise it is the same page with its tiles loose: they are dragged anywhere on it, and under them are the widgets that
-/// can be added; or the look of all of them is chosen.
+/// The preview in the window is the panel at its real width. Its catalogue scrolls independently so the
+/// page being arranged stays in sight, even at the end of a long list of mods.
 struct RootPage: View {
-    @Environment(PanelState.self) private var panel
     @Environment(DashboardStore.self) private var dashboard
-    @Environment(SystemMonitor.self) private var monitor
+    @Environment(PanelState.self) private var panel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var board = TileBoard()
+    @State private var sourcePage: String?
 
     var body: some View {
-        // The header names the Mac the panel is about; without the device info it names the app.
-        let showsDevice = dashboard.layout.showsDeviceLine && !dashboard.isEditing
-        PageScaffold(dashboard.isEditing ? String(localized: "Customise") : showsDevice ? monitor.device.shortModel : "Toolsy", board: board) {
-            if dashboard.isEditing {
-                EditedPartPicker()
-                    .transition(.opacity)
-            } else {
-                UpdateBanner()
-            }
-            if dashboard.isEditing, dashboard.editedPart == .look {
-                LookEditor()
-                    .transition(.opacity)
-            } else {
-                if dashboard.isEditing {
-                    ModsArrangement(place: .aboveDashboard).transition(.opacity)
-                } else {
-                    ModsSection(place: .aboveDashboard).transition(.opacity)
+        HStack(alignment: .top, spacing: 20) {
+            PageScaffold(nil, board: board, scrollID: dashboard.page) {
+                if let error = dashboard.saveError {
+                    InlineBanner(error, action: .init(title: String(localized: "Try again"), perform: dashboard.save))
                 }
-                DashboardView()
-                if dashboard.isEditing {
-                    Group {
-                        ModsArrangement(place: .belowDashboard)
-                        WidgetGallery()
+                if dashboard.isEditing, dashboard.editedPart == .look, !panel.isExpanded {
+                    LookEditor()
+                } else {
+                    pages
+                    if !panel.isExpanded, dashboard.isArranging {
+                        TileCatalogue()
                         ResetDashboardButton()
                     }
-                    .transition(.opacity)
-                } else {
-                    ModsSection(place: .belowDashboard).transition(.opacity)
+                }
+            } details: {
+                PageSwitcher(board: board)
+            }
+            .frame(width: panel.isExpanded ? Metrics.panelWidth - 2 * Metrics.panelPadding : nil)
+            if panel.isExpanded { inspector }
+        }
+        .frame(maxWidth: 1160, alignment: .top)
+        .background {
+            if !panel.isExpanded {
+                PageSwipeView { offset in
+                    guard panel.currentPage == .root, panel.isPresented, !panel.isSearching, panel.dialog == nil,
+                          board.drag == nil, let id = dashboard.neighbour(offset) else { return }
+                    withAnimation(Motion.resolve(Motion.tab, reduceMotion: reduceMotion)) { dashboard.show(page: id) }
                 }
             }
-        } details: {
-            if showsDevice { DeviceLine() }
-        } accessory: {
-            if dashboard.isEditing {
-                GlassButton(String(localized: "Done"), kind: .prominent) { setEditing(false) }
-                    .keyboardShortcut(.defaultAction)
-                    .debugAnchor("edit-done")
-            } else {
-                OptimizeButton()
-                IconButton("square.grid.2x2", label: String(localized: "Customise")) { setEditing(true) }
-                    .debugAnchor("edit-widgets")
-                IconButton("gearshape", label: String(localized: "Settings")) { panel.push(.settings) }
-                    .debugAnchor("settings")
+        }
+        .onChange(of: dashboard.isArranging) {
+            board.cancel()
+            if !dashboard.isArranging { dashboard.selection = nil }
+            dashboard.expanded = nil
+            dashboard.choosingTool = nil
+        }
+        .onChange(of: board.drag?.token) { _, token in sourcePage = token == nil ? nil : dashboard.page }
+    }
+
+    /// A drag belongs to its source tile. Keep that page mounted off the board while another page opens
+    /// under the pointer, until the gesture ends.
+    private var pages: some View {
+        let visible = dashboard.page
+        let pages = dashboard.layout.allPages.filter { $0.id == visible || $0.id == sourcePage }
+        return ZStack(alignment: .top) {
+            ForEach(pages) { item in
+                page(item)
+                    .frame(height: item.id == visible ? nil : 0, alignment: .top)
+                    .offset(x: item.id == visible ? 0 : -2 * Metrics.panelWidth)
+                    .opacity(item.id == visible ? 1 : 0)
+                    .accessibilityHidden(item.id != visible)
+                    .transition(DashboardTransition(store: dashboard, reduceMotion: reduceMotion))
             }
         }
-        .onChange(of: dashboard.isEditing) { _, isEditing in
-            guard !isEditing else { return }
-            board.cancel()
-            dashboard.editedPart = .arrangement
+    }
+
+    private func page(_ page: DashboardPage) -> some View {
+        let home = page.id == DashboardPage.home
+        return VStack(spacing: Metrics.tileSpacing) {
+            if dashboard.isArranging { PageOptions(page: page) }
+            if home {
+                if !dashboard.isEditing, !panel.isExpanded { UpdateBanner() }
+                if panel.isExpanded, dashboard.layout.showsDeviceLine { DeviceLine(showsModel: true) }
+                if !dashboard.isArranging, dashboard.layout.showsCondition { ConditionStrip() }
+                if dashboard.isArranging {
+                    ModsArrangement(place: .aboveDashboard)
+                } else if !panel.isExpanded {
+                    ModsSection(place: .aboveDashboard)
+                }
+            }
+            DashboardView(page: page)
+            if home {
+                if dashboard.isArranging {
+                    ModsArrangement(place: .belowDashboard)
+                } else if !panel.isExpanded {
+                    ModsSection(place: .belowDashboard)
+                }
+            }
         }
     }
 
-    private func setEditing(_ editing: Bool) {
-        withAnimation(Motion.resolve(Motion.gentle, reduceMotion: reduceMotion)) { dashboard.isEditing = editing }
-    }
-}
-
-/// What Customise changes: where the tiles are or how they look.
-private struct EditedPartPicker: View {
-    @Environment(DashboardStore.self) private var dashboard
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        SegmentedPicker(selection: Binding(
-            get: { dashboard.editedPart },
-            set: { part in withAnimation(Motion.resolve(Motion.gentle, reduceMotion: reduceMotion)) { dashboard.editedPart = part } }
-        ), options: [
-            PickerOption(value: .arrangement, label: String(localized: "Arrangement"), icon: "hand.draw"),
-            PickerOption(value: .look, label: String(localized: "Look"), icon: "paintpalette"),
-        ], label: String(localized: "Customise"))
-        .debugAnchor("edited-part")
+    private var inspector: some View {
+        PageScaffold(nil) {
+            VStack(spacing: 14) {
+                if dashboard.isEditing, dashboard.editedPart == .look {
+                    LookEditor(showsPreview: false)
+                } else {
+                    if dashboard.isArranging {
+                        Text("Drag tiles, pull a corner to resize")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, Metrics.gridTilePadding)
+                            .padding(.top, 8)
+                    } else if dashboard.isHome {
+                        ModsSection(place: .aboveDashboard)
+                        ModsSection(place: .belowDashboard)
+                    }
+                    TileCatalogue()
+                    if dashboard.isArranging { ResetDashboardButton() }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .debugAnchor("catalogue-scroll")
     }
 }

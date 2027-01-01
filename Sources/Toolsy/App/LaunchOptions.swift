@@ -5,7 +5,8 @@ import ToolsyShared
 ///
 ///     --open                 open the panel at launch
 ///     --keep-open            never close the panel on focus loss, outside clicks or Esc
-///     --page <name>          start on a page: root, optimize, processes, clean-up, settings or mod:<id>
+///     --page <name>          start on a page: root, optimize, processes, clean-up, apps, large-files, protection,
+///                            clipboard, shelf, notes, network, subscriptions, widgets, settings or mod:<id>
 ///                            (debug builds: also gallery)
 ///     --appearance <name>    force light or dark for this app only
 ///     --simulate-no-battery  show the dashboard of a Mac without a battery
@@ -42,17 +43,11 @@ struct LaunchOptions {
             case "--keep-open": keepOpen = true
             case "--simulate-no-battery": simulateNoBattery = true
             case "--page":
-                switch remaining.popFirst() {
-                case "root": startPage = .root
-                case "optimize": startPage = .optimize
-                case "processes": startPage = .processes()
-                case "clean-up": startPage = .cleanUp
-                case "settings": startPage = .settings
-                #if DEBUG
-                case "gallery": startPage = .gallery
-                #endif
-                case let page? where page.hasPrefix("mod:"): startPage = .mod(String(page.dropFirst(4)))
-                case let other: Self.warn("--page expects root, optimize, processes, clean-up, settings or mod:<id>, got \(other ?? "nothing")")
+                let name = remaining.popFirst()
+                if let page = name.flatMap(PanelPage.init(name:)) {
+                    startPage = page
+                } else {
+                    Self.warn("--page expects root, optimize, processes, clean-up, apps, large-files, protection, clipboard, shelf, notes, network, subscriptions, widgets, settings or mod:<id>, got \(name ?? "nothing")")
                 }
             case "--appearance":
                 switch remaining.popFirst() {
@@ -97,6 +92,15 @@ struct LaunchOptions {
         return .user
     }
 
+    /// Scratch runs must not invoke the real helper, scanner or Notification Centre.
+    var usesSimulatedServices: Bool {
+        #if DEBUG
+        dataRoot != nil || simulateHelper
+        #else
+        false
+        #endif
+    }
+
     /// Whether this run may change the user's login items: never in a debug run on scratch data.
     var managesLoginItem: Bool {
         #if DEBUG
@@ -136,5 +140,23 @@ struct LaunchOptions {
 
     private static func warn(_ message: String) {
         FileHandle.standardError.write(Data("Toolsy: \(message)\n".utf8))
+    }
+}
+
+extension PanelPage {
+    /// The page `--page` and a debug script call so.
+    init?(name: String) {
+        switch name {
+        case "apps": self = .apps
+        case "large-files": self = .largeFiles
+        case "settings": self = .settings
+        #if DEBUG
+        case "gallery": self = .gallery
+        #endif
+        case _ where name.hasPrefix("mod:"): self = .mod(String(name.dropFirst(4)))
+        default:
+            guard let tab = PanelTab.allCases.first(where: { $0.name == name }) else { return nil }
+            self = tab.page
+        }
     }
 }

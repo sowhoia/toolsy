@@ -66,7 +66,7 @@ enum ProcessMeasure {
 
     /// Always in watts, so that values compare at a glance, and to a tenth: most programs take thousandths, which are as good
     /// as nothing and differ with every sample.
-    private static func formatPower(_ power: Double) -> String {
+    static func formatPower(_ power: Double) -> String {
         let isNoticeable = power >= 0.05
         let value = Measurement(value: isNoticeable ? power : 0.1, unit: UnitPower.watts).formatted(watts)
         return isNoticeable ? value : "<" + value
@@ -83,6 +83,9 @@ struct ProcessRow: Identifiable, Equatable {
     let offersQuit: Bool
     /// It no longer runs, and is still there because the list holds still.
     let hasEnded: Bool
+    /// Its value as a part of the highest one, 0...1, for the line beside it. In steps too small to see, so that the noise of
+    /// a program at rest draws nothing anew.
+    let share: Double
 
     var id: String { group.id }
 
@@ -92,9 +95,12 @@ struct ProcessRow: Identifiable, Equatable {
         return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
 
-    init(_ group: ProcessGroup, measure: ProcessMeasure, hasEnded: Bool = false) {
+    /// `highest` is the highest value there is; nil where rows are not compared.
+    init(_ group: ProcessGroup, measure: ProcessMeasure, highest: Double? = nil, hasEnded: Bool = false) {
         self.group = group
         self.hasEnded = hasEnded
+        let part = hasEnded ? 0 : measure.value(of: group) / max(highest ?? .infinity, .leastNonzeroMagnitude)
+        share = (min(part, 1) * 100).rounded() / 100
         value = hasEnded ? "—" : measure.format(group)
         processCount = group.processCount > 1 && !hasEnded ? "×\(group.processCount)" : nil
         offersQuit = measure == .memory && group.canQuit && !hasEnded
@@ -149,7 +155,6 @@ struct ProcessList: View {
     @Environment(ProcessControl.self) private var control
     @Environment(OverloadGuard.self) private var overload
     @Environment(PanelState.self) private var panel
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var listing: ProcessListing
 
     private let title: String
@@ -180,20 +185,20 @@ struct ProcessList: View {
                     let slowed = Set(control.slowed.map(\.id))
                     ForEach(listing.rows) { row in
                         program(row, isSlowed: slowed.contains(row.id), actions: actions)
-                            .transition(.opacity)
                     }
                 } else {
                     ForEach(0..<count, id: \.self) { PlaceholderRow(index: $0) }
                 }
             }
             .frame(height: CGFloat(count) * ProgramRow.height + CGFloat(count - 1) * ProgramRow.spacing, alignment: .top)
+            .contentShape(.rect)
             .onHover { listing.isPointedAt = $0 }
             .debugAnchor("process-list:\(measure)")
             MoreProgramsRow(title: String(localized: "All Processes"), isLink: true) { panel.push(.processes(by: measure)) }
                 .debugAnchor("process-list-all:\(measure)")
         }
         .background {
-            ProcessSampleObserver { listing.take($0, animation: Motion.resolve(Motion.gentle, reduceMotion: reduceMotion)) }
+            ProcessSampleObserver(onSample: listing.take)
         }
         .onAppear { monitor.start(for: measure) }
         .onDisappear { monitor.stop(for: measure) }

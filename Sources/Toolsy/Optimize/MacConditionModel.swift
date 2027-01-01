@@ -2,8 +2,9 @@ import Darwin
 import Foundation
 import Observation
 
-/// How the Mac is doing, renewed with each reading while the Optimise page is on screen. The page makes one each time it
-/// opens: what was true at an earlier opening has nothing to say about now.
+/// How the Mac is doing, renewed with each reading while a page says it: the dashboard and the Optimise page share one. It
+/// begins anew each time the panel opens, for what was true at an earlier opening has nothing to say about now; its words
+/// stay until the first reading, as the last readings themselves do.
 @Observable
 final class MacConditionModel {
     /// Nil until the first reading.
@@ -15,12 +16,18 @@ final class MacConditionModel {
     static let recentReadings = 10
 
     @ObservationIgnored private var rule: MacConditionRule
+    @ObservationIgnored private let cores: Int
     @ObservationIgnored private let readLoad: () -> Double?
 
     init(cores: Int = ProcessInfo.processInfo.activeProcessorCount,
          readLoad: @escaping () -> Double? = MacConditionModel.loadAverage) {
         rule = MacConditionRule(cores: cores)
+        self.cores = cores
         self.readLoad = readLoad
+    }
+
+    func restart() {
+        rule = MacConditionRule(cores: cores)
     }
 
     /// For each new reading. `system` has to show the processor, memory and storage meanwhile.

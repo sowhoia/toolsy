@@ -31,7 +31,8 @@ nonisolated enum AppCaches {
             return CleanUpCandidate(path: path, title: path.name, preselection: .never, app: app)
         }
         return browsers + context.names(in: caches).compactMap { folder in
-            guard let path = caches.appending(folder), let owner = owner(of: folder, appPath: context.appPath) else { return nil }
+            guard let path = caches.appending(folder),
+                  let owner = owner(of: folder, simulated: context.simulated, appPath: context.appPath) else { return nil }
             var candidate = CleanUpCandidate(path: path, title: folder, app: owner.app)
             if owner.app?.path != nil {
                 candidate.detail = folder
@@ -53,8 +54,8 @@ nonisolated enum AppCaches {
 
     /// Whose a folder of `Library/Caches` is. Nil when it is not offered here: Apple's, one the catalogue deals with, one
     /// with more in it than caches.
-    static func owner(of folder: String, appPath: (String) -> String?) -> Owner? {
-        guard !isLeftOut(folder), !AppleNames.contains(folder) else { return nil }
+    static func owner(of folder: String, simulated: Bool = false, appPath: (String) -> String?) -> Owner? {
+        guard !isLeftOut(folder), !AppleNames.contains(folder, simulated: simulated) else { return nil }
         // Squirrel, the updater of most Electron apps, adds this to the app's bundle id.
         let update = ".ShipIt"
         let id = folder.hasSuffix(update) ? String(folder.dropLast(update.count)) : folder
@@ -123,7 +124,7 @@ nonisolated enum OldLogs {
             let logs: CleanUpPath = "Library/Logs"
             let contents = CleanUpContents.files(unchangedSince: context.now.addingTimeInterval(-Double(age) * 86_400))
             func candidate(_ name: String, isFile: Bool) -> CleanUpCandidate? {
-                guard !AppleNames.contains(name), let path = logs.appending(name) else { return nil }
+                guard !AppleNames.contains(name, simulated: context.simulated), let path = logs.appending(name) else { return nil }
                 return CleanUpCandidate(path: path, title: name, contents: contents, isFile: isFile)
             }
             return context.names(in: logs).compactMap { candidate($0, isFile: false) }
@@ -135,11 +136,11 @@ nonisolated enum OldLogs {
 /// What macOS and Apple's programs call their folders in `Library/Caches` and `Library/Logs`. By no means all of them begin
 /// with `com.apple`.
 nonisolated enum AppleNames {
-    static func contains(_ name: String) -> Bool {
+    static func contains(_ name: String, simulated: Bool = false) -> Bool {
         // `DiscRecording.log` is DiscRecording's.
         let stem = stem(of: name), lowercased = name.lowercased()
         return lowercased == "com.apple" || lowercased.hasPrefix("com.apple.") || known.contains(stem.lowercased())
-            || isPartOfMacOS(stem)
+            || !simulated && isPartOfMacOS(stem)
     }
 
     /// Those that `isPartOfMacOS` does not find, in small letters.

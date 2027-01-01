@@ -18,6 +18,7 @@ struct TextFieldRow: View {
         self.onCommit = onCommit
     }
 
+    @Environment(\.colorSchemeContrast) private var contrast
     @State private var draft: String?
     @FocusState private var isFocused: Bool
     @State private var isHovered = false
@@ -30,8 +31,10 @@ struct TextFieldRow: View {
                     .layoutPriority(1)
                     .accessibilityHidden(true)
             }
-            TextField(placeholder, text: Binding(get: { draft ?? value }, set: { draft = $0 }))
+            TextField(placeholder, text: Binding(get: { draft ?? value }, set: { draft = $0 }), prompt: Text(verbatim: ""))
                 .textFieldStyle(.plain)
+                .placeholder(placeholder, shown: (draft ?? value).isEmpty)
+                .tint(.ink)
                 .font(.system(size: 13))
                 .focused($isFocused)
                 .onSubmit(commit)
@@ -40,18 +43,18 @@ struct TextFieldRow: View {
                 .background {
                     // A field is a well in the glass, where buttons are raised pieces of it.
                     RoundedRectangle(cornerRadius: Metrics.innerRadius, style: .continuous)
-                        .fill(Color.primary.opacity(isFocused ? 0.05 : isHovered ? 0.08 : 0.06)
-                            .shadow(.inner(color: .black.opacity(0.14), radius: 1.2, y: 0.8)))
+                        .fill(Color.ink.opacity(isHovered && isEnabled ? 0.105 : 0.065))
                 }
                 .overlay {
                     RoundedRectangle(cornerRadius: Metrics.innerRadius, style: .continuous)
-                        .strokeBorder(Color.accentColor.opacity(isFocused ? 0.9 : 0), lineWidth: 1.5)
+                        .strokeBorder(Color.ink.opacity(isFocused ? 0.85 : contrast == .increased ? 0.5 : 0.1), lineWidth: isFocused ? 1.5 : 1)
                 }
                 .onHover { isHovered = $0 }
                 .opacity(isEnabled ? 1 : 0.45)
                 .accessibilityLabel(label ?? placeholder)
         }
         .animation(Motion.fade, value: isFocused)
+        .animation(Motion.fade, value: isHovered)
         .onChange(of: isFocused) { _, focused in
             if !focused { commit() }
         }
@@ -63,5 +66,29 @@ struct TextFieldRow: View {
         guard let draft else { return }
         self.draft = nil
         if draft != value { onCommit(draft) }
+    }
+}
+
+extension View {
+    /// What an empty field is for. The system's own prompt is dimmed below what can be read on glass.
+    func placeholder(_ text: String, shown: Bool) -> some View {
+        modifier(Placeholder(text: text, isShown: shown))
+    }
+}
+
+private struct Placeholder: ViewModifier {
+    let text: String
+    let isShown: Bool
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func body(content: Content) -> some View {
+        content.background(alignment: .leading) {
+            if isShown {
+                Text(verbatim: text)
+                    .foregroundStyle(Color.ink.opacity(contrast == .increased ? 0.85 : 0.6))
+                    .lineLimit(1)
+                    .accessibilityHidden(true)
+            }
+        }
     }
 }

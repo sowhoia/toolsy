@@ -90,6 +90,20 @@ struct EscapeActionTests {
         #expect(EscapeAction(composingText: false, dialog: question, isEditing: false, keepOpen: true) == .cancelDialog)
     }
 
+    @Test func dashboardOverlaysGetEscapeBeforeAppKitLeavesFullScreen() {
+        func escape(_ dialog: ConfirmationRequest? = nil, composing: Bool = false,
+                    searching: Bool = false, editing: Bool = false) -> EscapeAction {
+            EscapeAction(composingText: composing, dialog: dialog, isEditing: editing, keepOpen: false,
+                         isExpanded: true, searching: searching)
+        }
+        #expect(escape(composing: true, searching: true) == .passOn)
+        #expect(escape(progress, searching: true) == .ignore)
+        #expect(escape(question, editing: true) == .cancelDialog)
+        #expect(escape(searching: true, editing: true) == .closeSearch)
+        #expect(escape(editing: true) == .stopEditing)
+        #expect(escape() == .passOn)
+    }
+
     /// An input method composing text in a field (kana before conversion, an accent held down): Esc cancels
     /// the composition, and nothing else.
     @Test func textBeingComposedKeepsItsEscape() {
@@ -133,7 +147,8 @@ struct ScrollRequestTests {
         let panel = PanelState(announce: { _ in })
         panel.setVisible(true)
         panel.scrollTarget = "mods-arrangement"
+        panel.revealTarget = "widget-detail"
         panel.setVisible(false)
-        #expect(panel.scrollTarget == nil)
+        #expect(panel.scrollTarget == nil && panel.revealTarget == nil)
     }
 }

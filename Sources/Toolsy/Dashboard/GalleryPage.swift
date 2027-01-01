@@ -5,6 +5,7 @@ import SwiftUI
 /// screenshots. Debug builds only; reached from Settings or with `--page gallery`.
 struct GalleryPage: View {
     @Environment(PanelState.self) private var panel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var switches = [true, false, true]
     @State private var busySwitch = true
@@ -52,7 +53,7 @@ struct GalleryPage: View {
         SectionGroup(String(localized: "Switches"), footer: String(localized: "Click or drag. Space toggles a focused switch.")) {
             SwitchRow(String(localized: "On"), icon: "power", isOn: $switches[0])
             SwitchRow(String(localized: "Off"), icon: "moon", isOn: $switches[1])
-            SwitchRow(String(localized: "Tinted"), icon: "paintpalette", isOn: $switches[2], tint: .blue)
+            SwitchRow(String(localized: "Tinted"), icon: "paintpalette", isOn: $switches[2], tint: .ink)
             SwitchRow(String(localized: "Busy"), icon: "hourglass", isOn: $busySwitch, isBusy: true)
             SwitchRow(String(localized: "Disabled"), icon: "lock", isOn: .constant(true)).disabled(true)
             SwitchRow(String(localized: "Disabled, off"), icon: "lock", isOn: .constant(false)).disabled(true)
@@ -63,7 +64,7 @@ struct GalleryPage: View {
     private var valuesSection: some View {
         SectionGroup(String(localized: "Sliders and steppers")) {
             SliderRow(String(localized: "Volume"), icon: "speaker.wave.2", value: $volume, in: 0...100, unit: "%")
-            SliderRow(String(localized: "Steps"), icon: "slider.horizontal.3", value: $steps, in: 0...10, step: 1, tint: .orange)
+            SliderRow(String(localized: "Steps"), icon: "slider.horizontal.3", value: $steps, in: 0...10, step: 1)
             SliderRow(String(localized: "Disabled"), value: .constant(30), in: 0...100, unit: "%").disabled(true)
             StepperRow(String(localized: "Retries"), icon: "arrow.clockwise", value: $count, in: 0...5)
             StepperRow(String(localized: "Interval"), icon: "timer", value: .constant(0.5), in: 0...2, step: 0.25, unit: " s")
@@ -117,6 +118,11 @@ struct GalleryPage: View {
             ValueRow(String(localized: "Address"), value: "192.0.2.10", icon: "network", copyable: true)
             ValueRow(String(localized: "Status"), value: String(localized: "Connected"), icon: "checkmark.shield", tint: Tint.color("ok"))
             ValueRow(String(localized: "Long value"), value: "a-very-long-identifier-that-does-not-fit-0123456789", icon: "textformat")
+            EqualColumns {
+                StatView(String(localized: "Volume"), value: formatNumber(volume, step: 1, unit: "%"), icon: "speaker.wave.2")
+                StatView(String(localized: "Steps"), value: formatNumber(steps, step: 1), icon: "slider.horizontal.3")
+                StatView(String(localized: "Retries"), value: formatNumber(count, step: 1), icon: "arrow.clockwise")
+            }
             HStack(spacing: 14) {
                 StatusLabel(String(localized: "Active"), level: .ok)
                 StatusLabel(String(localized: "Slow"), level: .warn)
@@ -140,11 +146,11 @@ struct GalleryPage: View {
                 IconBadge("xmark", tint: Tint.color("error"))
                 IconBadge("moon.fill", tint: Tint.color("off"))
                 IconBadge("questionmark", tint: Tint.color("not-a-colour"))
-                IconBadge("no.such.symbol", tint: .purple)
+                IconBadge("no.such.symbol", tint: .ink)
             }
             if showsBanner {
                 InlineBanner(String(localized: "The helper could not be reached. Try again or reinstall it from Settings."),
-                             kind: .error) { withAnimation(Motion.snappy) { showsBanner = false } }
+                             kind: .error) { withAnimation(Motion.resolve(Motion.snappy, reduceMotion: reduceMotion)) { showsBanner = false } }
             }
             InlineBanner(String(localized: "This mod runs commands as administrator."), kind: .warning)
         }
@@ -152,7 +158,7 @@ struct GalleryPage: View {
 
     private var listSection: some View {
         SectionGroup(String(localized: "Lists")) {
-            ListRow("en0", subtitle: String(localized: "Wi-Fi"), value: "192.0.2.10", icon: "wifi", tint: .blue)
+            ListRow("en0", subtitle: String(localized: "Wi-Fi"), value: "192.0.2.10", icon: "wifi", tint: .ink)
             ListRow("utun4", subtitle: String(localized: "Tunnel"), value: String(localized: "up"), icon: "lock.shield", tint: .green) {}
             ListRow(String(localized: "Plain row"), value: "42")
             ListRow(String(localized: "Clickable row")) {}
@@ -181,16 +187,16 @@ struct GalleryPage: View {
 
     private var chartsSection: some View {
         SectionGroup(String(localized: "Charts"), footer: String(localized: "Fed one sample a second while this page is open.")) {
-            SeriesChart(String(localized: "Latency"), series: [ChartSeries(tint: .blue, values: samples)], unit: " ms")
-            SeriesChart(String(localized: "Load"), series: [ChartSeries(tint: .purple, values: samples)], style: .area, min: 0, max: 100, unit: "%")
+            SeriesChart(String(localized: "Latency"), series: [ChartSeries(tint: .ink, values: samples)], unit: " ms")
+            SeriesChart(String(localized: "Load"), series: [ChartSeries(tint: .ink, values: samples)], style: .area, min: 0, max: 100, unit: "%")
             SeriesChart(String(localized: "Traffic"), series: [
-                ChartSeries(String(localized: "In"), tint: .cyan, values: samples),
-                ChartSeries(String(localized: "Out"), tint: .orange, values: secondSamples),
+                ChartSeries(String(localized: "In"), tint: .ink, values: samples),
+                ChartSeries(String(localized: "Out"), tint: .ink.opacity(0.5), values: secondSamples),
             ], unit: " KB/s")
-            SeriesChart(String(localized: "Requests"), series: [ChartSeries(tint: .green, values: bars)], style: .bar, capacity: 24)
+            SeriesChart(String(localized: "Requests"), series: [ChartSeries(tint: .ink, values: bars)], style: .bar, capacity: 24)
             SeriesChart(String(localized: "Two series"), series: [
-                ChartSeries(String(localized: "A"), tint: .pink, values: Array(bars.suffix(12))),
-                ChartSeries(String(localized: "B"), tint: .indigo, values: Array(secondSamples.suffix(12))),
+                ChartSeries(String(localized: "A"), tint: .ink, values: Array(bars.suffix(12))),
+                ChartSeries(String(localized: "B"), tint: .ink.opacity(0.5), values: Array(secondSamples.suffix(12))),
             ], style: .bar, capacity: 12)
             SeriesChart(String(localized: "No data"), series: [ChartSeries(values: [])])
         }
@@ -203,7 +209,7 @@ struct GalleryPage: View {
             }
             Tile(action: {}) {
                 HStack {
-                    IconBadge("hand.tap.fill", tint: .blue)
+                    IconBadge("hand.tap.fill", tint: .ink)
                     StyledText(String(localized: "An interactive tile reacts to hover and press."))
                 }
             }

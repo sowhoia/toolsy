@@ -1,8 +1,8 @@
 import SwiftUI
 
 extension View {
-    /// The surface of a group inside the glass panel: a thin pane of clear glass, lit from above, that separates content
-    /// without competing with the material, or the finish a mod's tile was given. Increase Contrast adds a visible edge.
+    /// The surface of a group on the panel: a flat pane a shade lighter than what it lies on, which separates content
+    /// without drawing attention to itself, or the finish a mod's tile was given. Increase Contrast adds a visible edge.
     func groupSurface(_ surface: TileSurface = TileSurface(), radius: CGFloat = Metrics.tileRadius) -> some View {
         modifier(GroupSurface(surface: surface, radius: radius))
     }
@@ -12,9 +12,17 @@ extension View {
         groupSurface(TileSurface(tint: tint), radius: radius)
     }
 
-    /// The Liquid Glass material of the panel itself and of layers floating above it.
-    func panelGlass(radius: CGFloat = Metrics.panelRadius) -> some View {
-        modifier(PanelGlass(radius: radius))
+    /// The material of the panel itself and of layers floating above it: Liquid Glass under a ground that content is easy
+    /// to read on. With `isClearing` the ground thins out towards the bottom, where the panel becomes clear glass.
+    func panelGlass(radius: CGFloat = Metrics.panelRadius, isClearing: Bool = false) -> some View {
+        modifier(PanelGlass(radius: radius, isClearing: isClearing))
+    }
+
+    /// A cell on a tile: a fact, a row of facts, a choice.
+    func cellSurface(radius: CGFloat = Metrics.cellRadius, isSelected: Bool = false) -> some View {
+        background {
+            RoundedRectangle(cornerRadius: radius, style: .continuous).fill(Color.primary.opacity(isSelected ? 0.14 : 0.06))
+        }
     }
 }
 
@@ -41,6 +49,12 @@ struct TileSurface: Equatable {
     var hasLamp = false
     /// The mod is on.
     var isLit = false
+
+    /// A tile that can be chosen or switched on: then it turns to ink and its texts to the panel's colour. The content has
+    /// to be laid `onTile` of it.
+    static func choice(_ isChosen: Bool) -> TileSurface {
+        TileSurface(finish: .solid, tint: .ink, isLit: isChosen)
+    }
 
     /// Whether the tile is filled with its colour, and its texts and controls have to be read on that.
     var isFilled: Bool { finish == .solid && isLit && tint != nil }
@@ -126,11 +140,9 @@ private struct GroupSurface: ViewModifier {
             }
             .overlay {
                 Group {
-                    // The upper edge of the pane catches the light.
+                    // Barely there: what tells a tile from the panel is its shade.
                     if surface.finish != .outline {
-                        shape.strokeBorder(LinearGradient(colors: dark ? [.white.opacity(0.2), .white.opacity(0.04)]
-                                                                       : [.white.opacity(0.95), .white.opacity(0.3)],
-                                                          startPoint: .top, endPoint: .bottom), lineWidth: 0.75)
+                        shape.strokeBorder(dark ? Color.white.opacity(0.045) : .black.opacity(0.04), lineWidth: 0.75)
                     }
                     if contrast == .increased {
                         shape.strokeBorder(Color.primary.opacity(0.4), lineWidth: 1)
@@ -145,9 +157,7 @@ private struct GroupSurface: ViewModifier {
     }
 
     private func pane(_ shape: RoundedRectangle) -> some View {
-        shape.fill(LinearGradient(colors: colorScheme == .dark ? [.white.opacity(0.105), .white.opacity(0.055)]
-                                                               : [.white.opacity(0.7), .white.opacity(0.45)],
-                                  startPoint: .top, endPoint: .bottom))
+        shape.fill(Color.white.opacity(colorScheme == .dark ? 0.075 : 0.82))
     }
 }
 
@@ -215,15 +225,16 @@ private struct SolidLight: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        Color.clear
-            .overlay(alignment: .topLeading) {
-                let geometry = LampGeometry(radius: radius)
-                // Large enough to reach the far corner of the largest tile.
-                geometry.place(Circle().fill(tint).opacity(isLit ? 1 : 0), size: geometry.reach * 2, scale: isLit || reduceMotion ? 1.7 : 0.02)
-            }
+        GeometryReader { proxy in
+            let geometry = LampGeometry(radius: radius)
+            // To the far corner of the tile, which may be as wide as the window.
+            let whole = hypot(proxy.size.width, proxy.size.height) / geometry.reach
+            geometry.place(Circle().fill(tint).opacity(isLit ? 1 : 0), size: geometry.reach * 2, scale: isLit || reduceMotion ? whole : 0.02)
+        }
             .overlay {
+                // Ink is flat: only colour is a light.
                 LinearGradient(colors: [.white.opacity(0.16), .white.opacity(0)], startPoint: .top, endPoint: .bottom)
-                    .opacity(isLit ? 1 : 0)
+                    .opacity(isLit && tint != .ink ? 1 : 0)
             }
             .animation(Motion.resolve(Motion.light, reduceMotion: reduceMotion), value: isLit)
             .allowsHitTesting(false)
@@ -232,7 +243,13 @@ private struct SolidLight: View {
 
 private struct PanelGlass: ViewModifier {
     let radius: CGFloat
+    let isClearing: Bool
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    /// How far above the bottom the ground begins to thin out: over the bar with the tabs and a little of the last tiles.
+    private static let clearing: CGFloat = 150
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
@@ -240,6 +257,7 @@ private struct PanelGlass: ViewModifier {
         // drawn vibrant, which turns every colour of the panel pastel in Dark Mode (a green switch
         // goes mint) and dull in Light Mode. Behind it, the panel shows the system colours as they are.
         content
+            .background { ground.clipShape(shape).allowsHitTesting(false) }
             .background {
                 if #available(macOS 26, *) {
                     shape.fill(.clear).glassEffect(.regular, in: shape)
@@ -253,6 +271,31 @@ private struct PanelGlass: ViewModifier {
                     shape.strokeBorder(Color.primary.opacity(0.5), lineWidth: 1)
                 }
             }
+    }
+
+    private var ground: some View {
+        let color = colorScheme == .dark ? Color(white: 0.035) : Color(white: 0.925)
+        let isEven = !isClearing || reduceTransparency || contrast == .increased
+        return VStack(spacing: 0) {
+            color.opacity(0.95)
+            LinearGradient(stops: [.init(color: color.opacity(0.95), location: 0),
+                                   .init(color: color.opacity(isEven ? 0.95 : 0.72), location: 0.55),
+                                   .init(color: color.opacity(isEven ? 0.95 : 0.3), location: 1)],
+                           startPoint: .top, endPoint: .bottom)
+                .frame(height: Self.clearing)
+        }
+    }
+}
+
+/// A section of the full-size window, on the same surface as a panel tile but with more room for its contents.
+struct WorkspaceCard<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        content
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(20)
+            .groupSurface(radius: 20)
     }
 }
 
@@ -419,6 +462,25 @@ struct SectionRows<Content: View>: View {
                 }
             }
         }
+    }
+}
+
+/// The title over a group of tiles.
+struct SectionTitle: View {
+    private let text: String
+
+    init(_ text: String) {
+        self.text = text
+    }
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 13, weight: .semibold))
+            .lineLimit(1)
+            .accessibilityAddTraits(.isHeader)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, Metrics.gridTilePadding)
+            .padding(.top, 8)
     }
 }
 

@@ -13,7 +13,6 @@ struct FoldableTitle: View {
     }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var isHovered = false
 
     var body: some View {
         Button {
@@ -21,21 +20,18 @@ struct FoldableTitle: View {
         } label: {
             HStack(spacing: 8) {
                 Text(title)
-                    .font(.tileTitle)
-                    .foregroundStyle(isHovered ? .primary : .secondary)
+                    .font(.system(size: 13, weight: .semibold))
                 Spacer(minLength: 8)
                 Image(systemName: "chevron.right")
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(isHovered ? .secondary : .tertiary)
+                    .foregroundStyle(.secondary)
                     .rotationEffect(.degrees(isExpanded ? 90 : 0))
             }
             // A row's height to aim at, though the title is one line of small text.
             .frame(minHeight: Metrics.rowMinHeight)
             .contentShape(.rect)
         }
-        .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
-        .animation(Motion.fade, value: isHovered)
+        .buttonStyle(RowButtonStyle())
         .accessibilityAddTraits(.isHeader)
         .accessibilityValue(isExpanded ? String(localized: "Expanded") : String(localized: "Collapsed"))
         .accessibilityHint(isExpanded ? String(localized: "Folds the section") : String(localized: "Unfolds the section"))

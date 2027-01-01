@@ -201,8 +201,8 @@ struct MacConditionWordsTests {
         let little = MacCondition.diskNearlyFull(Disk.free(20))
         #expect(low.headline == little.headline)
         #expect(low.sentence != little.sentence)
-        #expect(low.tint == .red)
-        #expect(little.tint == .orange)
+        #expect(storageTint(Disk.free(9)) == .red)
+        #expect(storageTint(Disk.free(20)) == .orange)
     }
 
     @Test func theQueueUnderTheRingHasRoomForAnyNumber() {

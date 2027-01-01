@@ -1,9 +1,29 @@
 import SwiftUI
 
+/// Two groups of related controls, in reading order on the panel and side by side in the window.
+struct PageColumns<Leading: View, Trailing: View>: View {
+    @ViewBuilder let leading: Leading
+    @ViewBuilder let trailing: Trailing
+    @Environment(PanelState.self) private var panel
+
+    var body: some View {
+        if panel.isExpanded {
+            HStack(alignment: .top, spacing: 16) {
+                VStack(spacing: 16) { leading }.frame(maxWidth: .infinity)
+                VStack(spacing: 16) { trailing }.frame(maxWidth: .infinity)
+            }
+        } else {
+            leading
+            trailing
+        }
+    }
+}
+
 /// A page of the panel: a header with back button, title and trailing accessory, and content
 /// that scrolls once it is taller than the screen allows, with its edges fading out.
 struct PageScaffold<Details: View, Accessory: View, Content: View>: View {
-    private let title: String
+    private let title: String?
+    private let scrollID: String?
     private let subtitle: String?
     private let badge: PageBadge?
     private let board: TileBoard?
@@ -18,10 +38,13 @@ struct PageScaffold<Details: View, Accessory: View, Content: View>: View {
 
     /// `subtitle` and `badge` give a page about one thing (a mod) its name, icon and details; `details` is a second line
     /// that is more than a text. Tiles are dragged over the page on its `board`, and it scrolls for one held at its edge.
-    init(_ title: String, subtitle: String? = nil, badge: PageBadge? = nil, board: TileBoard? = nil, @ViewBuilder content: () -> Content,
+    /// With no title, the details take the whole header, including in the window.
+    init(_ title: String?, subtitle: String? = nil, badge: PageBadge? = nil, board: TileBoard? = nil,
+         scrollID: String? = nil, @ViewBuilder content: () -> Content,
          @ViewBuilder details: () -> Details = { EmptyView() },
          @ViewBuilder accessory: () -> Accessory = { EmptyView() }) {
         self.title = title
+        self.scrollID = scrollID
         self.subtitle = subtitle
         self.badge = badge
         self.board = board
@@ -31,27 +54,33 @@ struct PageScaffold<Details: View, Accessory: View, Content: View>: View {
     }
 
     var body: some View {
-        // The content is inset by `edgeRoom` inside the scroll view so glass at its edges (a
-        // button's rim) is not clipped; the spacing under the header gives that room back.
-        let edgeRoom: CGFloat = 2
+        // The content is inset inside the scroll view so that what reaches over its edges (a button's rim, and at the top
+        // the badge in the corner of a tile) is not clipped; the spacing under the header gives that room back.
+        let topRoom: CGFloat = 7, bottomRoom: CGFloat = 2
         ScrollViewReader { proxy in
-            VStack(spacing: Metrics.tileSpacing - edgeRoom) {
-                PageHeader(title: title, subtitle: subtitle, badge: badge, showsBack: !panel.path.isEmpty, onBack: panel.pop) {
+            VStack(spacing: Metrics.tileSpacing - topRoom) {
+                if title == nil {
                     details
-                } accessory: {
-                    accessory
+                } else if let title, !panel.isExpanded || panel.currentPage.tab == nil && panel.currentPage != .settings {
+                    PageHeader(title: title, subtitle: subtitle, badge: badge, showsBack: !panel.path.isEmpty, onBack: panel.pop) {
+                        details
+                    } accessory: {
+                        accessory
+                    }
                 }
-                ContentHeight(limit: max(0, panel.maxHeight - 2 * Metrics.panelPadding
-                                            - Metrics.headerHeight - Metrics.tileSpacing + edgeRoom)) {
+                ContentHeight(limit: panel.isExpanded ? nil : max(0, panel.maxPageHeight - Metrics.headerHeight - Metrics.tileSpacing + topRoom)) {
                     ScrollView {
                         Group {
                             if let board { stack.tileBoard(board) } else { stack }
                         }
-                        .padding(.vertical, edgeRoom)
+                        .padding(.top, topRoom)
+                        .padding(.bottom, bottomRoom)
                         .padding(.horizontal, Metrics.panelPadding)
                     }
-                    .scrollIndicators(.automatic)
+                    // The panel is as wide as its tiles, so a scroller would lie on them; its fading edge says that there is more.
+                    .scrollIndicators(panel.isExpanded ? .automatic : .hidden)
                     .scrollPosition($position)
+                    .onChange(of: scrollID) { position.scrollTo(edge: .top) }
                     .modifier(BoardScrolling(board: board, position: $position))
                     .onScrollGeometryChange(for: ScrollEdges.self, of: ScrollEdges.init) { _, new in
                         if new != edges { edges = new }
@@ -75,11 +104,16 @@ struct PageScaffold<Details: View, Accessory: View, Content: View>: View {
                 panel.scrollTarget = nil
                 withAnimation(Motion.resolve(Motion.gentle, reduceMotion: reduceMotion)) { proxy.scrollTo(target, anchor: .top) }
             }
+            .onChange(of: panel.revealTarget) { _, target in
+                guard let target else { return }
+                panel.revealTarget = nil
+                withAnimation(Motion.resolve(Motion.gentle, reduceMotion: reduceMotion)) { proxy.scrollTo(target) }
+            }
         }
     }
 
     private var stack: some View {
-        VStack(spacing: Metrics.tileSpacing) { content }
+        VStack(spacing: panel.isExpanded ? 16 : Metrics.tileSpacing) { content }
     }
 }
 
@@ -118,11 +152,13 @@ private struct BoardScrolling: ViewModifier {
 /// is part of the layout, so it changes in the same transaction as the content and animates with it.
 /// Measured into state instead, it arrived a frame late and unanimated: a page appeared at zero
 /// height, and a group that collapsed cut off everything below it until the rows had moved up.
-private struct ContentHeight: Layout {
-    let limit: CGFloat
+struct ContentHeight: Layout {
+    /// The dashboard window supplies its own height.
+    let limit: CGFloat?
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         guard let scrollView = subviews.first else { return .zero }
+        guard let limit else { return scrollView.sizeThatFits(proposal) }
         // Without a proposed height a scroll view asks for all of its content.
         let content = scrollView.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
         return CGSize(width: proposal.width ?? content.width, height: min(content.height, limit))
@@ -194,8 +230,10 @@ struct PageHeader<Details: View, Accessory: View>: View {
             }
             VStack(alignment: .leading, spacing: 0) {
                 Text(title)
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(isTitleAlone ? .pageTitle : .system(size: 15, weight: .bold))
+                    .tracking(isTitleAlone ? -0.4 : 0)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                     .accessibilityAddTraits(.isHeader)
                 if let subtitle {
                     Text(subtitle)
@@ -205,12 +243,18 @@ struct PageHeader<Details: View, Accessory: View>: View {
                 }
                 details
             }
-            .padding(.leading, showsBack || badge != nil ? 0 : 7)
+            // On the edge the texts of the tiles below have.
+            .padding(.leading, showsBack || badge != nil ? 0 : Metrics.gridTilePadding - Self.margin)
             Spacer(minLength: 8)
             accessory
         }
         // Round buttons sit as far from the side of the glass as from its top, concentric with its corner.
-        .padding(.horizontal, (Metrics.headerHeight - Metrics.iconButtonSize) / 2)
+        .padding(.horizontal, Self.margin)
         .frame(height: Metrics.headerHeight)
     }
+
+    private static var margin: CGFloat { (Metrics.headerHeight - Metrics.iconButtonSize) / 2 }
+
+    /// The page of a tab, with nothing in its header but its name.
+    private var isTitleAlone: Bool { subtitle == nil && !showsBack && Details.self == EmptyView.self }
 }

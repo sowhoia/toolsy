@@ -142,19 +142,26 @@ extension DebugScript.Runner {
         case "return": key("\r", code: 36)
         case "tab": key("\t", code: 48)
         case "escape": key("\u{1b}", code: 53)
+        case "up": key("\u{f700}", code: 126)
+        case "down": key("\u{f701}", code: 125)
+        case "left": key("\u{f702}", code: 123)
+        case "right": key("\u{f703}", code: 124)
+        case "command-k": key("k", code: 40, modifiers: .command)
+        case "command-n": key("n", code: 45, modifiers: .command)
         default: throw ScriptError("unknown key \(name)")
         }
         try await Task.sleep(for: .milliseconds(200))
     }
 
-    func key(_ characters: String, code: UInt16) {
+    func key(_ characters: String, code: UInt16, modifiers: NSEvent.ModifierFlags = []) {
         guard let window else { return }
         for type in [NSEvent.EventType.keyDown, .keyUp] {
             if let event = NSEvent.keyEvent(
-                with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                with: type, location: .zero, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime,
                 windowNumber: window.windowNumber, context: nil, characters: characters,
                 charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code
             ) {
+                if type == .keyDown, modifiers.contains(.command), window.performKeyEquivalent(with: event) { continue }
                 window.sendEvent(event)
             }
         }

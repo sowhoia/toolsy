@@ -114,6 +114,30 @@ struct CleanUpModelTests {
         #expect(model.recentEstimate(at: scanned + CleanUpModel.shelfLife) == nil)
     }
 
+    @Test func aKindOrEverythingIsChosenAtOnce() async throws {
+        try test.file("cache/file")
+        try test.file("more/file")
+        try test.file("model/file", bytes: 1 << 20)
+        try test.file("used/file")
+        programs.work(in: test.path("used/file"))
+        let model = model(rule("one", .packages, .always, "cache", "more", "used"), rule("models", .models, .never, "model"))
+        try await scan(model)
+        let packages = try #require(model.sections.first { $0.id == .packages })
+        let models = try #require(model.sections.first { $0.id == .models })
+        #expect(model.choice == .recommended && model.selection(of: packages) == .all && model.selection(of: models) == .none)
+        #expect(model.selectedBytes(in: packages) == 2 * 4096 && model.selectedBytes(in: models) == 0)
+        model.setSelected(true, models)
+        #expect(model.choice == .all, "what is in use cannot be chosen")
+        model.setSelected(false, try item("more", in: model))
+        #expect(model.choice == nil && model.selection(of: packages) == .some)
+        model.choose(.none)
+        #expect(model.choice == CleanUpModel.Choice.none && model.selectedCount == 0)
+        model.choose(.all)
+        #expect(model.selectedCount == 3)
+        model.choose(.recommended)
+        #expect(model.selectedCount == 2 && model.selection(of: models) == .none)
+    }
+
     @Test func whatIsNotWorthARowIsLeftOut() async throws {
         try test.file("small/file")
         try test.file("big/file", bytes: 1 << 20)
@@ -139,6 +163,22 @@ struct CleanUpModelTests {
         try await test.waitUntil("the scan") { !model.isBusy }
         #expect(model.sections.flatMap(\.places).map(\.id) == ["one", "two", "three"])
         #expect(Set(model.selection.map(\.path.name)) == ["gated", "c"])
+    }
+
+    /// What a scan has yet to find of a kind would be chosen again after the user had cleared the kind.
+    @Test func aKindIsNotChosenAsAWholeDuringAScan() async throws {
+        try test.file("a/file")
+        try test.file("gated/file")
+        let model = model(rule("one", .packages, .always, "a"), rule("two", .packages, .always, "gated"))
+        gate.close()
+        model.scan()
+        try await test.waitUntil("the second place") { gate.isWaiting && !model.sections.isEmpty }
+        model.setSelected(false, try #require(model.sections.first))
+        #expect(model.selectedCount == 1)
+        gate.open()
+        try await test.waitUntil("the scan") { !model.isBusy }
+        model.setSelected(false, try #require(model.sections.first))
+        #expect(model.selectedCount == 0)
     }
 
     @Test func aStoppedScanKeepsWhatItHasFound() async throws {

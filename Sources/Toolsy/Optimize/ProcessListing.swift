@@ -1,5 +1,5 @@
+import Foundation
 import Observation
-import SwiftUI
 
 /// Which programs a list shows, in which order, and which of them is unfolded: the model of the Processes page and of the
 /// lists in the dashboard's details.
@@ -49,16 +49,11 @@ final class ProcessListing {
 
     // MARK: Samples
 
-    /// Takes a new sample. Rows that change places move with `animation`; new values alone change no geometry worth animating.
-    func take(_ groups: [ProcessGroup], animation: Animation? = nil) {
+    /// Replace the ranking in one frame. Animating a sort would move names and figures through other rows.
+    func take(_ groups: [ProcessGroup]) {
         guard !groups.isEmpty else { return }
         self.groups = groups
-        let new = isHeld ? held() : listed(after: rows.map(\.id))
-        if !hasSamples || new.map(\.id) == rows.map(\.id) {
-            show(new)
-        } else {
-            withAnimation(animation) { show(new) }
-        }
+        show(isHeld ? held() : listed(after: rows.map(\.id)))
     }
 
     private var isHeld: Bool {
@@ -122,7 +117,8 @@ final class ProcessListing {
     private func held() -> [ProcessRow] {
         total = found().count
         let latest = Dictionary(groups.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        return rows.map { ProcessRow(latest[$0.id] ?? $0.group, measure: measure, hasEnded: latest[$0.id] == nil) }
+        let maximum = highest
+        return rows.map { ProcessRow(latest[$0.id] ?? $0.group, measure: measure, highest: maximum, hasEnded: latest[$0.id] == nil) }
     }
 
     /// The programs that belong in the list; those of `previous` keep their places through noise.
@@ -131,8 +127,12 @@ final class ProcessListing {
         total = found.count
         var top = ProcessRow.members(of: found, count: isWhole ? found.count : count, previous: previous, by: measure)
         if let unfolded, !top.contains(where: { $0.id == unfolded }) { top += found.filter { $0.id == unfolded } }
-        return ProcessRow.order(top, previous: previous, by: measure).map { ProcessRow($0, measure: measure) }
+        let maximum = highest
+        return ProcessRow.order(top, previous: previous, by: measure).map { ProcessRow($0, measure: measure, highest: maximum) }
     }
+
+    /// Of all programs, also those a search leaves out: its bars then mean the same.
+    private var highest: Double { groups.reduce(0) { max($0, measure.value(of: $1)) } }
 
     // MARK: Searching
 

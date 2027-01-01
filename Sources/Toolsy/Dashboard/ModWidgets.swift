@@ -35,7 +35,7 @@ struct ModWidgetFace: View {
                           capacity: ModInterface.chartCapacity(chart, tileCapacity: tileCapacity, state: mod.state))
         }
         if let gauge = widget.gauge {
-            return .gauge(fraction(of: mod.state[gauge.bind]?.numberValue, in: gauge), tint: tint, style: style?.gauge ?? .edge)
+            return .gauge(fraction(of: mod.state[gauge.bind]?.numberValue, in: gauge), tint: tint, style: style?.gauge ?? .capsule)
         }
         return .none
     }

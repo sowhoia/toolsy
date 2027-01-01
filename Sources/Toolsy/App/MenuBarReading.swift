@@ -1,12 +1,14 @@
 import AppKit
 
-/// A mod in the menu bar, beside Toolsy's icon.
+/// A metric or mod in the menu bar, beside Toolsy's icon.
 struct MenuBarReading: Equatable {
     let name: String
     let symbol: String
     let value: String?
     /// Faint while the mod is off.
     let isOn: Bool
+    /// A sample at the widest setting. A metric reserves its full width even before the first measurement.
+    var widthSample: String?
 
     nonisolated static let longestValue = 14
 
@@ -26,18 +28,29 @@ enum MenuBarImage {
     private static let height: CGFloat = 18
     private static let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
 
-    static func make(_ readings: [MenuBarReading]) -> NSImage {
-        let icon = symbol(Self.icon, size: 14)
-        var parts: [(width: CGFloat, draw: (CGFloat) -> Void)] = [part(icon, opacity: 1)]
+    static func make(_ readings: [MenuBarReading], hideIcon: Bool = false) -> NSImage {
+        var parts: [(width: CGFloat, draw: (CGFloat) -> Void)] = []
+        if !hideIcon || readings.isEmpty { parts.append(part(symbol(Self.icon, size: 14), opacity: 1)) }
         for reading in readings {
-            parts.append((9, { _ in }))
+            if !parts.isEmpty { parts.append((9, { _ in })) }
             let opacity: CGFloat = reading.isOn ? 1 : 0.4
             parts.append(part(symbol(reading.symbol, size: 12) ?? symbol("questionmark.square.dashed", size: 12), opacity: opacity))
             if let value = reading.value {
                 let text = NSAttributedString(string: value, attributes: [.font: font, .foregroundColor: NSColor.black])
                 let size = text.size()
                 parts.append((4, { _ in }))
-                parts.append((size.width.rounded(.up), { x in text.draw(at: NSPoint(x: x, y: (height - size.height) / 2)) }))
+                let width = (reading.widthSample.map { ($0 as NSString).size(withAttributes: [.font: font]).width }
+                             ?? size.width).rounded(.up)
+                // The spare width goes after the value, so that it stays beside its own symbol.
+                parts.append((width, { x in
+                    NSGraphicsContext.saveGraphicsState()
+                    let transform = NSAffineTransform()
+                    transform.translateX(by: x, yBy: (height - size.height) / 2)
+                    transform.scaleX(by: min(1, width / max(1, size.width)), yBy: 1)
+                    transform.concat()
+                    text.draw(at: .zero)
+                    NSGraphicsContext.restoreGraphicsState()
+                }))
             }
         }
         let image = NSImage(size: NSSize(width: parts.map(\.width).reduce(0, +), height: height), flipped: false) { _ in

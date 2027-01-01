@@ -471,7 +471,7 @@ one headline value and, optionally, a small chart or gauge.
 | `tint` | the mod's tint | Template resolving to a [colour](#colours). |
 | `size` | `"small"` | How many of the dashboard's three columns the tile takes unless the user chooses otherwise: `"small"` 1, `"medium"` 2, `"wide"` 3. The user can also give it two rows, where a `gauge` or a `chart` gets more room. |
 | `chart` | | A chart under the value, across the tile: **`series`** (1–3 of `{ "bind", "label", "tint" }`), `style` (`"line"`, `"area"`, `"bar"`; default `"area"`), `points` (2–120, default 30), `min`, `max` (`min` < `max` when both are given). Series record history like those of a [chart](#displays). |
-| `gauge` | | How full something is, drawn as the user has all gauges drawn: along the edge of the tile unless they chose otherwise: **`bind`** (number), `min` (0), `max` (100), `min` < `max`. |
+| `gauge` | | How full something is, drawn as the user has all gauges drawn: as a bar unless they chose otherwise: **`bind`** (number), `min` (0), `max` (100), `min` < `max`. |
 | `detail` | | Controls shown under the tile while it is expanded, with the rules of `ui` as if they were the `children` of a top-level section. They count toward the 200 controls of the manifest. Without `detail`, a click on the tile opens the mod's page. |
 | `when` | | [Expression](#expressions). The tile is on the dashboard only while it is true. |
 

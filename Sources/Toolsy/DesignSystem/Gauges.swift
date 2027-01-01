@@ -3,6 +3,8 @@ import SwiftUI
 
 /// How a tile shows how full something is.
 enum GaugeStyle: String, Codable, CaseIterable, Sendable {
+    /// A bar under the reading.
+    case capsule
     /// A scale along the edge of the tile, as on a diver's watch.
     case edge
     /// A scale under the reading.
@@ -44,7 +46,7 @@ struct BarGauge: View, Equatable {
     /// `updatesOften` is for values fed on a schedule (a mod's service): the text then changes at once
     /// instead of rolling its digits, which redraws glyphs on the CPU for every frame of every change.
     init(_ label: String? = nil, icon: String? = nil, value: Double, in range: ClosedRange<Double> = 0...100,
-         text: String, tint: Color = .accentColor, updatesOften: Bool = false) {
+         text: String, tint: Color = .ink, updatesOften: Bool = false) {
         self.label = label
         self.icon = icon
         self.value = value
@@ -76,14 +78,14 @@ struct BarGauge: View, Equatable {
     }
 }
 
-/// The bare scale of a gauge.
+/// The bare bar of a gauge.
 struct LevelBar: View {
     let fraction: Double
-    var tint: Color = .accentColor
-    var height: CGFloat = 10
+    var tint: Color = .ink
+    var height: CGFloat = 6
 
     var body: some View {
-        GaugeFill(form: .scale, fraction: fraction, tint: tint)
+        GaugeFill(form: .bar, fraction: fraction, tint: tint)
             .frame(height: height)
     }
 }
@@ -91,15 +93,14 @@ struct LevelBar: View {
 /// A small upright bar that fills from the bottom, such as the load of one core; at zero a dot remains.
 struct LevelColumn: View {
     let fraction: Double
-    var tint: Color = .accentColor
+    var tint: Color = .ink
 
     var body: some View {
         GaugeFill(form: .column, fraction: fraction, tint: tint)
     }
 }
 
-/// A dial lit clockwise from the top, with text in its centre: a mod's `gauge` with style `ring`, and the tall tiles
-/// of the dashboard.
+/// A ring that fills clockwise from the top, with text in its centre: a mod's `gauge` with style `ring`.
 struct RingGauge: View, Equatable {
     private let value: Double
     private let range: ClosedRange<Double>
@@ -117,7 +118,7 @@ struct RingGauge: View, Equatable {
     }
 
     /// `updatesOften`: see `BarGauge`.
-    init(value: Double, in range: ClosedRange<Double> = 0...100, text: String, tint: Color = .accentColor,
+    init(value: Double, in range: ClosedRange<Double> = 0...100, text: String, tint: Color = .ink,
          size: CGFloat = 52, label: String? = nil, updatesOften: Bool = false) {
         self.value = value
         self.range = range
@@ -129,11 +130,11 @@ struct RingGauge: View, Equatable {
     }
 
     var body: some View {
-        let lineWidth = max(4, size * 0.11)
+        let lineWidth = max(4, size * 0.1)
         let animatesText = !updatesOften && !reduceMotion
         VStack(spacing: 6) {
             ZStack {
-                GaugeFill(form: .dial(tick: lineWidth), fraction: fraction(value, in: range), tint: tint)
+                GaugeFill(form: .ring(width: lineWidth), fraction: fraction(value, in: range), tint: tint)
                 Text(text)
                     .font(figures.font(size * 0.24, weight: .semibold))
                     .minimumScaleFactor(0.6)
@@ -204,8 +205,12 @@ nonisolated struct TickScale: Equatable {
 /// gauges fed every second would keep the panel animating without rest.
 struct GaugeFill: NSViewRepresentable, Equatable {
     enum Form: Equatable {
+        /// A capsule that fills from its leading end and shows at least a dot.
+        case bar
         /// A scale of ticks that lights up from its leading end.
         case scale
+        /// A circle that fills clockwise from the top.
+        case ring(width: CGFloat)
         /// An upright capsule that fills from the bottom and always shows at least a dot.
         case column
         /// A dial: a scale bent into a circle, lit clockwise from the top.
@@ -226,6 +231,8 @@ struct GaugeFill: NSViewRepresentable, Equatable {
 
     func updateNSView(_ view: GaugeFillView, context: Context) {
         let moves = !context.environment.accessibilityReduceMotion
+        // On a tile of ink the scheme is the inverse of the panel's, which a layer would not know.
+        view.follow(context.environment.colorScheme)
         view.show(form, fraction: fraction, tint: NSColor(tint), animated: moves)
         if moves { view.comeUp(openedAt: context.environment.panelOpenedAt) }
     }
@@ -266,6 +273,11 @@ final class GaugeFillView: NSView {
     // A gauge is only looked at: clicks belong to the row or tile it sits in.
     override func hitTest(_ point: NSPoint) -> NSView? {
         nil
+    }
+
+    func follow(_ scheme: ColorScheme) {
+        let name: NSAppearance.Name = scheme == .dark ? .darkAqua : .aqua
+        if appearance?.name != name { appearance = NSAppearance(named: name) }
     }
 
     func show(_ form: GaugeFill.Form, fraction: Double, tint: NSColor, animated: Bool) {
@@ -355,6 +367,12 @@ final class GaugeFillView: NSView {
             ticks = TickScale(length: length, isClosed: false)
             path.move(to: CGPoint(x: 0, y: bounds.midY))
             path.addLine(to: CGPoint(x: length, y: bounds.midY))
+        case .bar:
+            ticks = TickScale(count: 0, pitch: 0)
+            lineWidth = Swift.min(bounds.height, bounds.width)
+            length = Swift.max(bounds.width - lineWidth, 0)
+            path.move(to: CGPoint(x: lineWidth / 2, y: bounds.midY))
+            path.addLine(to: CGPoint(x: lineWidth / 2 + length, y: bounds.midY))
         case .column:
             // A line with round caps is a capsule, and its caps add a line width to it, so even the smallest value
             // shows as a full dot.
@@ -363,11 +381,11 @@ final class GaugeFillView: NSView {
             length = Swift.max(bounds.height - lineWidth, 0)
             path.move(to: CGPoint(x: bounds.midX, y: bounds.maxY - lineWidth / 2))
             path.addLine(to: CGPoint(x: bounds.midX, y: bounds.maxY - lineWidth / 2 - length))
-        case .dial(let tick):
+        case .dial(let tick), .ring(let tick):
             lineWidth = tick
             let radius = Swift.max((Swift.min(bounds.width, bounds.height) - lineWidth) / 2, 0)
             length = 2 * .pi * radius
-            ticks = TickScale(length: length, isClosed: true)
+            ticks = isSolid ? TickScale(count: 0, pitch: 0) : TickScale(length: length, isClosed: true)
             // Angles grow clockwise in a view whose origin is at the top.
             path.addArc(center: CGPoint(x: bounds.midX, y: bounds.midY), radius: radius,
                         startAngle: -.pi / 2, endAngle: 1.5 * .pi, clockwise: false)
@@ -400,16 +418,17 @@ final class GaugeFillView: NSView {
             fill.path = path
             fill.lineWidth = lineWidth
             for shape in [track, fill] {
-                shape.lineCap = form == .column ? .round : .butt
+                shape.lineCap = isSolid ? .round : .butt
                 shape.lineDashPattern = ticks.count > 0
                     ? [NSNumber(value: Double(TickScale.tick)), NSNumber(value: Double(ticks.pitch - TickScale.tick))] : nil
             }
             if case .level = form {
                 // The wash is the fill; the track is the line it ends in.
-                track.strokeColor = tint.cgColor
-                fill.strokeColor = tint.withAlphaComponent(0.3).cgColor
+                // The edge can pass behind a digit or a caption anywhere on the tile.
+                track.strokeColor = tint.withAlphaComponent(0.52).cgColor
+                fill.strokeColor = tint.withAlphaComponent(0.18).cgColor
             } else {
-                track.strokeColor = NSColor.labelColor.withAlphaComponent(0.16).cgColor
+                track.strokeColor = NSColor.labelColor.withAlphaComponent(0.14).cgColor
                 fill.strokeColor = tint.cgColor
             }
         }
@@ -434,6 +453,13 @@ final class GaugeFillView: NSView {
         case .scale, .dial, .edge:
             fill.strokeEnd = ticks.lit(fraction)
             (track.strokeStart, track.strokeEnd) = (0, 1)
+        case .ring:
+            fill.strokeEnd = fraction
+            (track.strokeStart, track.strokeEnd) = (0, 1)
+        case .bar:
+            let filled = bounds.width * fraction - lineWidth
+            fill.strokeEnd = pathLength > 0 ? Swift.min(Swift.max(filled, 0.01) / pathLength, 1) : 0
+            (track.strokeStart, track.strokeEnd) = (0, 1)
         case .level:
             fill.strokeEnd = fraction
             track.strokeEnd = fraction
@@ -445,6 +471,14 @@ final class GaugeFillView: NSView {
             (track.strokeStart, track.strokeEnd) = (0, 1)
         }
         fill.opacity = fraction > 0 || form == .column ? 1 : 0
+    }
+
+    /// Drawn in one stroke with round ends rather than in ticks.
+    private var isSolid: Bool {
+        switch form {
+        case .bar, .ring, .column: true
+        case .scale, .dial, .edge, .level: false
+        }
     }
 
     /// How thick the line is that a level ends in.

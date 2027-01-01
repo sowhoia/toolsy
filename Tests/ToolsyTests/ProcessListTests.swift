@@ -14,6 +14,14 @@ private func order(_ top: [ProcessGroup], after previous: [String], by measure: 
 }
 
 struct ProcessRowTests {
+    @Test func aRowKnowsItsPartOfTheHighest() {
+        let share = { (cpu: Double, highest: Double?) in ProcessRow(group("a", cpu: cpu), measure: .cpu, highest: highest).share }
+        #expect(share(200, 200) == 1 && share(50, 200) == 0.25)
+        #expect(share(50.1, 200) == 0.25, "noise draws nothing anew")
+        #expect(share(0, 0) == 0 && share(50, nil) == 0)
+        #expect(ProcessRow(group("a", cpu: 5), measure: .cpu, highest: 5, hasEnded: true).share == 0)
+    }
+
     @Test func valuesAreFormattedAsActivityMonitorShowsThem() {
         #expect(ProcessRow(group("a", memory: 1536 * megabyte), measure: .memory).value == Format.memory(1536 * megabyte))
         // 100 % is one core; a decimal only below 10 %.

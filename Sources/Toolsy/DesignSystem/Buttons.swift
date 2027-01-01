@@ -16,8 +16,8 @@ struct GlassButton: View {
     private let fillsWidth: Bool
     private let action: () -> Void
 
-    /// `tint` colours a prominent button.
-    init(_ title: String, icon: String? = nil, kind: ButtonKind = .normal, tint: Color = .accentColor,
+    /// `tint` colours a prominent button; Toolsy's own are of ink.
+    init(_ title: String, icon: String? = nil, kind: ButtonKind = .normal, tint: Color = .ink,
          isBusy: Bool = false, fillsWidth: Bool = false, action: @escaping () -> Void) {
         self.title = title
         self.icon = icon
@@ -77,7 +77,7 @@ struct SymbolButton: View {
     let symbol: String
     let label: String
     var kind = ButtonKind.normal
-    var tint = Color.accentColor
+    var tint = Color.ink
     var isBusy = false
     var fillsWidth = false
     let action: () -> Void
@@ -104,11 +104,14 @@ struct SymbolButton: View {
 struct IconButton: View {
     private let symbol: String
     private let label: String
+    private let isOn: Bool
     private let action: () -> Void
 
-    init(_ symbol: String, label: String, action: @escaping () -> Void) {
+    /// `isOn` marks the button of the page that is open.
+    init(_ symbol: String, label: String, isOn: Bool = false, action: @escaping () -> Void) {
         self.symbol = symbol
         self.label = label
+        self.isOn = isOn
         self.action = action
     }
 
@@ -118,9 +121,10 @@ struct IconButton: View {
                 .font(.system(size: 13, weight: .semibold))
                 .frame(width: Metrics.iconButtonSize, height: Metrics.iconButtonSize)
         }
-        .buttonStyle(LiquidGlassButtonStyle(shape: Circle(), pressedScale: 1.1))
+        .buttonStyle(LiquidGlassButtonStyle(shape: Circle(), tint: isOn ? .ink : nil, pressedScale: 1.1))
         .help(label)
         .accessibilityLabel(label)
+        .accessibilityAddTraits(isOn ? .isSelected : [])
     }
 }
 
@@ -129,10 +133,11 @@ struct IconButton: View {
 struct CornerBadge: View {
     let symbol: String
     let label: String
-    var hoverTint = Color.accentColor
+    var hoverTint = Color.ink
     let action: () -> Void
     @State private var isHovered = false
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private static let size: CGFloat = 20
 
@@ -141,7 +146,7 @@ struct CornerBadge: View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 9.5, weight: .bold))
-                .foregroundStyle(isHovered ? .white : .primary.opacity(0.8))
+                .foregroundStyle(isHovered ? (hoverTint.prefersDarkLabel(in: colorScheme) ? .black : .white) : .primary.opacity(0.8))
                 .contentTransition(.symbolEffect(.replace))
                 .frame(width: Self.size, height: Self.size)
                 .background {
@@ -150,7 +155,7 @@ struct CornerBadge: View {
                         .shadow(color: .black.opacity(dark ? 0.35 : 0.16), radius: 3, y: 1)
                     GlassRim(shape: Circle(), intensity: 0.9, lineWidth: 0.75)
                 }
-                .scaleEffect(isHovered ? 1.12 : 1)
+                .scaleEffect(isHovered && !reduceMotion ? 1.12 : 1)
                 .padding(5)
                 .contentShape(.circle)
         }

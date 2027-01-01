@@ -30,13 +30,15 @@ struct LeftRunningCard: View {
         let all = Self.processes(of: programs)
         let shown = showsAll ? all : Array(all.prefix(Self.mostRows))
         let one = all.count == 1 ? all[0].group.name : nil
-        AdviceCard(String(localized: "Stop what was left running"), text: AdviceWords.leftRunning(programs),
-                   symbol: "terminal.fill", severity: severity) {
-            GlassButton(one.map { String(localized: "Stop “\($0)”…") } ?? String(localized: "Stop All…"),
-                        isBusy: !stopping.isEmpty, fillsWidth: true) { askToStop(all) }
-                .debugAnchor("advice-action:left-running")
-            FoldableTitle(String(localized: "Processes: \(all.count)"), isExpanded: $isUnfolded)
-                .debugAnchor("advice-unfold:left-running")
+        let title = one.map { String(localized: "Left running: \($0)") } ?? String(localized: "Left running (\(all.count))")
+        let label = one.map { String(localized: "Stop “\($0)”…") } ?? String(localized: "Stop All…")
+        VStack(alignment: .leading, spacing: 8) {
+            AdviceCard(title: title, words: .leftRunning(programs), severity: severity,
+                       disclosure: ($isUnfolded, "left-running", String(localized: "Processes: \(all.count)"))) {
+                GlassButton(one == nil ? label : String(localized: "Stop…"), isBusy: !stopping.isEmpty) { askToStop(all) }
+                    .accessibilityLabel(label)
+                    .debugAnchor("advice-action:left-running")
+            }
             if isUnfolded {
                 VStack(spacing: 6) {
                     ForEach(shown) { process in

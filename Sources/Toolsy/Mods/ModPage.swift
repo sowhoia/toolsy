@@ -42,25 +42,23 @@ private struct ModPageContent: View {
     var body: some View {
         let manifest = mod.manifest
         let appearance = model.appearance(of: mod)
-        // Under a name of the user's own, the manifest's says which mod this is.
-        let subtitle = appearance.isRenamed ? [manifest.name, manifest.version] : [manifest.version, manifest.author].compactMap(\.self)
-        PageScaffold(
-            appearance.name,
-            subtitle: subtitle.joined(separator: " · "),
-            badge: PageBadge(symbol: appearance.symbol, tint: appearance.tint, isLit: !mod.hasSwitch || model.isSwitchedOn(mod),
-                             isLamp: mod.hasSwitch)
-        ) {
+        PageScaffold(appearance.name, subtitle: appearance.isRenamed ? appearance.originalName : nil,
+                     badge: PageBadge(symbol: appearance.symbol, tint: appearance.tint,
+                                      isLit: !mod.hasSwitch || model.isSwitchedOn(mod))) {
             AttentionBanners(mod: mod)
-            if manifest.ui.isEmpty {
-                PlainModTile(mod: mod)
-            } else {
+            ModHeadline(mod: mod)
+            if !manifest.ui.isEmpty {
                 ModControls(mod: mod)
             }
-            if !manifest.widgets.isEmpty {
-                ModWidgetsSection(mod: mod)
+            VStack(alignment: .leading, spacing: 8) {
+                Hairline().padding(.vertical, 6)
+                if !manifest.widgets.isEmpty {
+                    ModWidgetsSection(mod: mod)
+                }
+                PresentationSection(mod: mod)
+                AboutMod(mod: mod)
             }
-            PresentationSection(mod: mod)
-            AboutMod(mod: mod)
+            .padding(.horizontal, Metrics.gridTilePadding)
             if model.developerMode {
                 DeveloperSection(mod: mod)
             }
@@ -76,9 +74,63 @@ private struct ModPageContent: View {
     }
 }
 
+/// Read status here so that a countdown never rebuilds the controls or interrupts a drag.
+private struct ModHeadline: View {
+    let mod: Mod
+    @Environment(ModsModel.self) private var model
+
+    var body: some View {
+        let title = leadingTitle
+        VStack(alignment: .leading, spacing: 6) {
+            if let status = mod.status, !status.isEmpty {
+                if let remaining = ModTileFace.status(status, beyond: title) {
+                    statusLine(remaining, isHeadline: title == nil)
+                }
+            } else if mod.hasSwitch {
+                statusLine(model.isSwitchedOn(mod) ? String(localized: "On") : String(localized: "Off"), isHeadline: title == nil)
+            }
+            if mod.manifest.ui.isEmpty {
+                Text(mod.hasSwitch
+                     ? String(localized: "This mod has no settings. Turn it on or off with the switch above.")
+                     : String(localized: "This mod has no settings."))
+                    .font(.rowLabel)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, Metrics.gridTilePadding)
+        .padding(.top, 4)
+    }
+
+    /// A leading title can already show the reading in the status, for instance a countdown.
+    private var leadingTitle: String? {
+        guard let first = mod.manifest.ui.first, case .text(let text) = first.kind, text.style == .title,
+              mod.isVisible(first) else { return nil }
+        let title = mod.render(text.text)
+        return title.isEmpty ? nil : title
+    }
+
+    private func statusLine(_ status: String, isHeadline: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            if let level = mod.level.flatMap({ StatusLevel(rawValue: $0.rawValue) }),
+               !mod.hasSwitch || level == .warn || level == .error {
+                Circle().fill(level.color).frame(width: 8, height: 8)
+                    .alignmentGuide(.firstTextBaseline) { $0[.bottom] + (isHeadline ? 4 : 1) }
+            }
+            Text(status)
+                .font(.system(size: isHeadline ? 28 : 13, weight: isHeadline ? .bold : .semibold).monospacedDigit())
+                .tracking(isHeadline ? -0.6 : 0)
+                .fixedSize(horizontal: false, vertical: true)
+                .tickingValue()
+        }
+    }
+}
+
 /// Missing administrator access with the one action that fixes it, and the mod's current error.
 private struct AttentionBanners: View {
     let mod: Mod
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(ModsModel.self) private var model
 
     var body: some View {
@@ -95,44 +147,9 @@ private struct AttentionBanners: View {
         }
         if let error = mod.error {
             InlineBanner(ModInterface.displayedError(error, of: mod.manifest, named: name), kind: .error) {
-                withAnimation(Motion.snappy) { mod.dismissError() }
+                withAnimation(Motion.resolve(Motion.snappy, reduceMotion: reduceMotion)) { mod.dismissError() }
             }
             .debugAnchor("error-banner")
-        }
-    }
-}
-
-/// The page of a mod whose manifest declares no interface: what it is and how it is doing.
-private struct PlainModTile: View {
-    let mod: Mod
-    @Environment(ModsModel.self) private var model
-
-    var body: some View {
-        let appearance = model.appearance(of: mod)
-        Tile {
-            VStack(spacing: 6) {
-                IconBadge(appearance.symbol, tint: appearance.tint, size: 44, isLit: !mod.hasSwitch || model.isSwitchedOn(mod))
-                    .padding(.bottom, 4)
-                if let status = mod.status, !status.isEmpty {
-                    StatusLabel(status, level: mod.level.flatMap { StatusLevel(rawValue: $0.rawValue) } ?? .off)
-                        .equatable()
-                }
-                if let summary = mod.manifest.summary, !summary.isEmpty {
-                    Text(summary)
-                        .font(.system(size: 13))
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Text(mod.hasSwitch
-                     ? String(localized: "This mod has no settings. Turn it on or off with the switch above.")
-                     : String(localized: "This mod has no settings."))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 8)
         }
     }
 }
@@ -147,12 +164,13 @@ private struct ModWidgetsSection: View {
 
     var body: some View {
         let appearance = model.appearance(of: mod)
-        SectionGroup(String(localized: "Widgets")) {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Widgets").font(.tileTitle).foregroundStyle(.secondary).accessibilityAddTraits(.isHeader)
             ForEach(mod.manifest.widgets, id: \.id) { widget in
                 let id = WidgetID.mod(mod.id, widget: widget.id)
                 let info = WidgetInfo(id: id, content: .mod(mod, widget, appearance))
                 let switchTitle = widget.title.flatMap { $0.isEmpty || $0.contains("{{") ? nil : $0 } ?? appearance.name
-                HStack(spacing: 10) {
+                HStack(spacing: 8) {
                     ModWidgetBadge(info: info)
                     VStack(alignment: .leading, spacing: 1) {
                         ModWidgetTitle(info: info)
@@ -179,12 +197,11 @@ private struct PresentationSection: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let appearance = model.appearance(of: mod)
         let preferences = model.preferences
-        SectionGroup {
+        SectionRows {
             ListRow(String(localized: "Appearance"), subtitle: String(localized: "Name, colour, icon and tile"),
                     value: preferences.look(of: mod.id).isEmpty ? nil : String(localized: "Your own"),
-                    icon: appearance.symbol, tint: appearance.tint) {
+                    icon: "paintpalette") {
                 panel.push(.modAppearance(mod.id))
             }
             .debugAnchor("mod-appearance")
@@ -202,7 +219,11 @@ private struct ModWidgetBadge: View {
     let info: WidgetInfo
 
     var body: some View {
-        IconBadge(info.symbol, tint: info.tint, size: 24)
+        SymbolImage(info.symbol, renderingMode: .monochrome)
+            .font(.system(size: 14, weight: .medium))
+            .foregroundStyle(info.tint)
+            .frame(width: 18)
+            .accessibilityHidden(true)
     }
 }
 
@@ -216,7 +237,7 @@ private struct ModWidgetTitle: View {
 }
 
 /// Leaf readout for a mod widget's live value so frequent state patches do not re-evaluate the
-/// enclosing `SectionGroup`, `IconBadge`, and `GlassSwitch` rows.
+/// enclosing rows or their switches.
 private struct ModWidgetValueText: View {
     let mod: Mod
     let template: String
@@ -226,7 +247,7 @@ private struct ModWidgetValueText: View {
             .font(.caption.monospacedDigit())
             .foregroundStyle(.secondary)
             .lineLimit(1)
-            .contentTransition(.identity)
+            .tickingValue()
     }
 }
 
@@ -236,21 +257,21 @@ private struct AboutMod: View {
 
     var body: some View {
         let manifest = mod.manifest
-        // The plain page already shows the summary.
-        let summary = manifest.ui.isEmpty ? nil : manifest.summary.flatMap { $0.isEmpty ? nil : $0 }
-        let website = manifest.homepage.flatMap(URL.init(string:))
-        if summary != nil || website != nil {
-            SectionGroup(String(localized: "About This Mod")) {
-                if let summary {
-                    StyledText(summary)
-                }
-                if let website {
-                    ListRow(String(localized: "Website"), value: website.host(), icon: "safari", tint: .blue) {
-                        NSWorkspace.shared.open(website)
-                    }
+        VStack(alignment: .leading, spacing: 6) {
+            Text("About This Mod")
+                .font(.tileTitle)
+                .foregroundStyle(.secondary)
+                .accessibilityAddTraits(.isHeader)
+            if let summary = manifest.summary, !summary.isEmpty {
+                StyledText(summary)
+            }
+            if let website = manifest.homepage.flatMap(URL.init(string:)) {
+                ListRow(String(localized: "Website"), value: website.host(), icon: "safari") {
+                    NSWorkspace.shared.open(website)
                 }
             }
         }
+        .padding(.top, 4)
     }
 }
 
@@ -259,10 +280,22 @@ private struct RemoveModButton: View {
     @Environment(ModsModel.self) private var model
 
     var body: some View {
-        GlassButton(String(localized: "Remove Mod…"), icon: "trash", kind: .destructive,
-                    isBusy: model.removing.contains(mod.id), fillsWidth: true) {
-            model.remove(mod)
+        let manifest = mod.manifest
+        HStack(spacing: 12) {
+            Text([manifest.author, manifest.version].compactMap { $0 }.joined(separator: " · "))
+                .font(.system(size: 11, weight: .medium).monospacedDigit())
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            GlassButton(String(localized: "Remove Mod…"), icon: "trash", kind: .destructive,
+                        isBusy: model.removing.contains(mod.id)) {
+                model.remove(mod)
+            }
+            .fixedSize()
+            .debugAnchor("remove-mod")
         }
-        .debugAnchor("remove-mod")
+        .padding(.horizontal, Metrics.gridTilePadding)
+        .padding(.vertical, 6)
     }
 }

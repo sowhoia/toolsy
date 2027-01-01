@@ -30,7 +30,7 @@ struct CleanUpPlaceRow: View, Equatable {
                     if place.isInUse {
                         InUseMark()
                     } else {
-                        CheckBox(place.title, hint: place.cost, state: state, set: actions.choosePlace)
+                        CheckBox(place.title, hint: place.cost, state: selection.checkState, set: actions.choosePlace)
                             .debugAnchor("cleanup-check:\(place.id)")
                             .besideRowLabel()
                     }
@@ -46,14 +46,6 @@ struct CleanUpPlaceRow: View, Equatable {
             CleanUpItemRow(item: item, captions: [item.isInUse ? CleanUpItem.inUse(by: item.users) : place.cost],
                            isChosen: selection == .all, actions: actions)
                 .debugAnchor("cleanup-place:\(place.id)")
-        }
-    }
-
-    private var state: CheckState {
-        switch selection {
-        case .none: .off
-        case .some: .mixed
-        case .all: .on
         }
     }
 
@@ -80,7 +72,7 @@ struct CleanUpPlaceRow: View, Equatable {
                 Button(action: actions.showAll) {
                     Text("Show All (\(place.items.count))")
                         .font(.rowLabel)
-                        .foregroundStyle(Color.accentColor)
+                        .fontWeight(.medium)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(.rect)
                 }
@@ -187,8 +179,8 @@ private struct CleanUpRowText: View {
                         .truncationMode(.middle)
                     if let isUnfolded {
                         Image(systemName: "chevron.right")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(.tertiary)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.secondary)
                             .rotationEffect(.degrees(isUnfolded ? 90 : 0))
                     }
                     Spacer(minLength: 8)

@@ -7,10 +7,10 @@ private let megabyte: Int64 = 1_000_000
 /// An item of 10 MB that costs what its place costs, unless told otherwise.
 private func item(_ title: String, in place: String = "place", size: Int64 = 10 * megabyte, cost: String = "Comes back.",
                   detail: String? = nil, isAtLeast: Bool = false, activity: CleanUpActivity? = nil,
-                  isPreselected: Bool = true, users: [String] = []) -> CleanUpItem {
+                  isPreselected: Bool = true, users: [String] = [], appPath: String? = nil) -> CleanUpItem {
     CleanUpItem(id: CleanUpItem.ID(place: place, path: CleanUpPath(stringLiteral: "Library/Caches/\(title)")), title: title,
                 detail: detail, cost: cost, size: size, isAtLeast: isAtLeast, activity: activity,
-                isPreselected: isPreselected, users: users, appPath: nil)
+                isPreselected: isPreselected, users: users, appPath: appPath)
 }
 
 /// A place of that size with one item of the same name.
@@ -101,6 +101,76 @@ struct CleanUpOrderTests {
     }
 }
 
+struct CleanUpResultsTests {
+    @Test func wordsMatchTheSameItemAcrossItsNamePlaceAppAndFolder() {
+        let app = item("Café", detail: "org.example.Editor", appPath: "/Applications/Writer.app")
+        let others = (1...12).map { item("Other \($0)") }
+        let apps = CleanUpSection(id: .apps, places: [place("Caches of apps", others + [app])])
+        let logs = CleanUpSection(id: .logs, places: [place("Logs", [item("Writer.log")])])
+        func search(_ query: String, group: CleanUpSection.Kind? = nil) -> CleanUpResults {
+            CleanUpResults([apps, logs], query: query, group: group)
+        }
+        let match = search("  CAFE    apps editor  ~/library/Caches writer.app ")
+        #expect(match.visible.map(\.id) == [.apps])
+        #expect(match.visible.first?.places.first?.items == [app])
+        #expect(match.count == 1 && match.total == 14 && match.visible.first?.size == app.size)
+        #expect(search("Other editor").visible.isEmpty)
+        #expect(search("writer").count == 2)
+        #expect(search("writer", group: .logs).visible == [logs])
+        let elsewhere = search("editor", group: .logs)
+        #expect(elsewhere.visible.isEmpty && elsewhere.groups.first?.places.first?.items == [app])
+        let cleared = search(" \t ")
+        #expect(!cleared.isSearching && cleared.visible == [apps, logs])
+    }
+
+    @Test func choicesOnlyAffectVisibleMatchesAndHiddenSelectionsAreExplicit() async throws {
+        let home = try CleanUpTestHome()
+        try home.file(".npm/_cacache/content")
+        try home.file("Library/Caches/pip/http")
+        try home.file("Library/Caches/Example/file")
+        try home.file("Library/Caches/Elsewhere/file")
+        let busy = try home.file("Library/Caches/ExampleBusy/file")
+        let model = home.model { $0.readUse = { _ in FileUse(of: busy) } }
+        model.scan()
+        try await home.waitUntil("the scan") { !model.isBusy }
+        let results = CleanUpResults(model.sections, query: "Library/Caches", group: nil)
+        #expect(results.count == 4 && results.total == 5)
+        #expect(results.hiddenSelection(in: model).map(\.path.name) == ["_cacache"])
+        #expect(results.choice(in: model) == .recommended)
+        results.choose(.none, in: model)
+        #expect(model.selection.map(\.path.name) == ["_cacache"])
+        results.choose(.all, in: model)
+        #expect(results.choice(in: model) == .all)
+        #expect(Set(model.selection.map(\.path.name)) == ["_cacache", "pip", "Example", "Elsewhere"])
+        results.choose(.recommended, in: model)
+        #expect(Set(model.selection.map(\.path.name)) == ["_cacache", "pip"])
+
+        let apps = CleanUpResults(model.sections, query: "example", group: .apps)
+        let section = try #require(apps.visible.first)
+        let place = try #require(section.places.first)
+        #expect(place.items.filter(\.isInUse).map(\.title) == ["ExampleBusy"])
+        model.setSelected(true, section)
+        #expect(Set(model.selection.map(\.path.name)) == ["_cacache", "pip", "Example"])
+        model.setSelected(false, place)
+        #expect(model.selection.count == 2 && apps.hiddenSelection(in: model) == model.selection)
+        apps.choose(.all, in: model)
+        #expect(apps.hiddenSelection(in: model).count == 2)
+        let packages = CleanUpResults(model.sections, query: "", group: .packages)
+        packages.choose(.none, in: model)
+        #expect(model.selection.map(\.path.name) == ["Example"])
+        #expect(packages.hiddenSelection(in: model) == model.selection)
+        packages.choose(.all, in: model)
+        let all = CleanUpResults(model.sections, query: "", group: nil)
+        #expect(all.hiddenSelection(in: model).isEmpty && model.selectedCount == 3)
+        apps.deselectHidden(in: model)
+        #expect(apps.hiddenSelection(in: model).isEmpty)
+        #expect(model.chosenPlaces.flatMap(\.items).map(\.title) == ["Example"])
+        let empty = CleanUpResults(model.sections, query: "no matches", group: nil)
+        empty.choose(.all, in: model)
+        #expect(empty.hiddenSelection(in: model) == model.selection && model.selectedCount == 1)
+    }
+}
+
 struct CleanUpRowTextTests {
     private let now = Date(timeIntervalSinceReferenceDate: 800_000_000)
     private let day: TimeInterval = 86_400
@@ -111,6 +181,35 @@ struct CleanUpRowTextTests {
         #expect(CleanUpAmount(5 * megabyte).text == size)
         #expect(CleanUpAmount(5 * megabyte, isAtLeast: true).text == "≥ " + size)
         #expect(CleanUpAmount(5 * megabyte, isAtLeast: true).spoken == "at least " + size)
+    }
+
+    @Test func workspaceTotalsOnlyCountUnreadablePartsOfIncludedItems() {
+        let free = item("Free")
+        let partial = item("Partial", size: 5 * megabyte, isAtLeast: true)
+        let busy = item("Busy", size: 7 * megabyte, isAtLeast: true, users: ["node"])
+        let places = [place("Caches", [free, busy]), place("Builds", [partial])]
+        #expect(CleanUpAmount(in: places) == CleanUpAmount(22 * megabyte, isAtLeast: true))
+        #expect(CleanUpAmount(in: places) { !$0.isInUse } == CleanUpAmount(15 * megabyte, isAtLeast: true))
+        #expect(CleanUpAmount(in: places) { $0.id == free.id } == CleanUpAmount(10 * megabyte))
+        #expect(CleanUpAmount(in: places) { _ in false } == CleanUpAmount(0))
+    }
+
+    @Test func theScaleAndSelectionExcludeBusyFilesAndKeepTheirLowerBounds() {
+        let busy = item("Busy", users: ["Editor"])
+        let partial = item("Partial", isAtLeast: true)
+        let free = item("Free")
+        let sections = [
+            CleanUpSection(id: .packages, places: [place("Builds", [free, busy, partial])]),
+            CleanUpSection(id: .apps, places: [place("Caches", [item("Cache", size: megabyte)])]),
+        ]
+        let sizes = CleanUpBreakdown(sections, selection: [free.id, busy.id])
+        #expect(sizes.available == CleanUpAmount(21 * megabyte, isAtLeast: true))
+        #expect(sizes.selected == CleanUpAmount(10 * megabyte))
+        #expect(sizes.parts == [.init(available: 20 * megabyte, selected: 10 * megabyte), .init(available: megabyte)])
+        let more = CleanUpBreakdown(sections, selection: [free.id, partial.id])
+        #expect(more.selected == CleanUpAmount(20 * megabyte, isAtLeast: true))
+        #expect(more.selectedBytes == 20 * megabyte)
+        #expect(CleanUpBreakdown(sections, selection: []).selected == CleanUpAmount(0))
     }
 
     @Test func theLastUseIsToldToTheDay() {
@@ -171,11 +270,11 @@ struct CleanUpRowTextTests {
     }
 
     @Test func theButtonNamesTheAmountOrTheReasonItIsDisabled() {
-        let ready = CleanUpButtonText(isScanning: false, selectedCount: 2, selectedBytes: 20 * megabyte)
-        #expect(ready.isEnabled && ready.title == "Clean Up \(Format.storage(20 * megabyte))…")
-        let empty = CleanUpButtonText(isScanning: false, selectedCount: 0, selectedBytes: 0)
+        let ready = CleanUpButtonText(isScanning: false, selectedCount: 2, selected: CleanUpAmount(20 * megabyte))
+        #expect(ready.isEnabled && ready.title == "Clean \(Format.storage(20 * megabyte))")
+        let empty = CleanUpButtonText(isScanning: false, selectedCount: 0, selected: CleanUpAmount(0))
         #expect(!empty.isEnabled && empty.title == "Nothing selected")
-        let early = CleanUpButtonText(isScanning: true, selectedCount: 2, selectedBytes: 20 * megabyte)
+        let early = CleanUpButtonText(isScanning: true, selectedCount: 2, selected: CleanUpAmount(20 * megabyte))
         #expect(!early.isEnabled && early.title == "Scanning…")
     }
 }

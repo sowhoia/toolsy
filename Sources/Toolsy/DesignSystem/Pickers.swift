@@ -27,13 +27,15 @@ struct SegmentedPicker<Value: Hashable>: View {
         self.showsOnlyIcons = showsOnlyIcons
     }
 
-    private static var height: CGFloat { 28 }
+    private static var height: CGFloat { Metrics.controlHeight }
     private static var padding: CGFloat { 2 }
     /// How far the lens reaches past the selected segment on each side.
     private static var lensGrowth: CGSize { CGSize(width: 5, height: 4) }
 
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.colorScheme) private var colorScheme
     @State private var width: CGFloat = 0
     @State private var hovered: Int?
     @State private var isLifted = false
@@ -52,7 +54,10 @@ struct SegmentedPicker<Value: Hashable>: View {
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            Capsule().fill(Color.primary.opacity(0.08))
+            Capsule().fill(Color.ink.opacity(0.085))
+            if contrast == .increased {
+                Capsule().strokeBorder(Color.ink.opacity(0.5), lineWidth: 1)
+            }
             if let hovered, hovered != selectedIndex, !isPressed {
                 Capsule()
                     .fill(Color.primary.opacity(0.06))
@@ -62,7 +67,10 @@ struct SegmentedPicker<Value: Hashable>: View {
             }
             // At rest the selection is a raised piece of glass under its label.
             if let selectedIndex {
-                GlassChip(shape: Capsule())
+                let isHovered = hovered == selectedIndex
+                Capsule()
+                    .fill(Color.white.opacity(colorScheme == .light ? (isHovered ? 1 : 0.9) : (isHovered ? 0.23 : 0.16)))
+                    .overlay { Capsule().strokeBorder(Color.ink.opacity(contrast == .increased ? 0.6 : 0.08), lineWidth: 1) }
                     .frame(width: segmentWidth, height: Self.height - 2 * Self.padding)
                     .offset(x: segmentFrame(selectedIndex).minX, y: Self.padding)
                     .opacity(isLifted ? 0 : 1)
@@ -71,6 +79,9 @@ struct SegmentedPicker<Value: Hashable>: View {
                 labels
             }
         }
+        // Labels still have the previous segment width during a resize. Measure the available
+        // width independently so the old labels cannot keep the whole window from shrinking.
+        .frame(minWidth: 0, maxWidth: .infinity)
         .frame(height: Self.height)
         .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width = $0 }
         .contentShape(.capsule)
@@ -125,12 +136,12 @@ struct SegmentedPicker<Value: Hashable>: View {
         HStack(spacing: 0) {
             ForEach(options) { option in
                 HStack(spacing: 4) {
-                    if let icon = option.icon { SymbolImage(icon) }
+                    if let icon = option.icon { SymbolImage(icon, renderingMode: .monochrome) }
                     if !showsOnlyIcons { Text(option.label).lineLimit(1).minimumScaleFactor(0.85) }
                 }
                 .font(.system(size: 12, weight: option.value == selection ? .semibold : .regular))
-                .foregroundStyle(.primary)
-                .padding(.horizontal, 6)
+                .foregroundStyle(Color.primary.opacity(option.value == selection ? 1 : 0.8))
+                .padding(.horizontal, 5)
                 .frame(width: segmentWidth, height: Self.height)
             }
         }
@@ -219,13 +230,15 @@ struct MenuPicker<Value: Hashable>: View {
     private let options: [PickerOption<Value>]
     private let label: String
     private let fillsWidth: Bool
+    private let icon: String?
 
     /// `fillsWidth` stretches the capsule across the width it is offered, as in a row of a card's quick controls.
-    init(selection: Binding<Value>, options: [PickerOption<Value>], label: String, fillsWidth: Bool = false) {
+    init(selection: Binding<Value>, options: [PickerOption<Value>], label: String, fillsWidth: Bool = false, icon: String? = nil) {
         _selection = selection
         self.options = options
         self.label = label
         self.fillsWidth = fillsWidth
+        self.icon = icon
     }
 
     @State private var isHovered = false
@@ -254,7 +267,7 @@ struct MenuPicker<Value: Hashable>: View {
                 choice(showsIcon: true)
                 choice(showsIcon: false)
             }
-            .font(.system(size: 13))
+            .font(.system(size: 12.5, weight: .medium).monospacedDigit())
             .frame(maxWidth: fillsWidth ? .infinity : nil)
             .padding(.horizontal, 12)
             .frame(height: Metrics.controlHeight)
@@ -264,6 +277,7 @@ struct MenuPicker<Value: Hashable>: View {
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
+        .contentShape(.focusEffect, .capsule)
         .fixedSize(horizontal: !fillsWidth, vertical: true)
         .opacity(isEnabled ? 1 : 0.45)
         .onHover { isHovered = $0 }
@@ -274,8 +288,11 @@ struct MenuPicker<Value: Hashable>: View {
 
     private func choice(showsIcon: Bool) -> some View {
         HStack(spacing: 6) {
-            if showsIcon, let icon = current?.icon { SymbolImage(icon) }
-            Text(current?.label ?? "—").lineLimit(1)
+            if showsIcon, let symbol = current?.icon ?? icon {
+                SymbolImage(symbol, renderingMode: .monochrome).foregroundStyle(.secondary)
+            }
+            Text(current?.label ?? "—").lineLimit(1).minimumScaleFactor(0.9)
+            if fillsWidth { Spacer(minLength: 0) }
             Image(systemName: "chevron.up.chevron.down")
                 .font(.system(size: 9, weight: .semibold))
                 .foregroundStyle(.secondary)
@@ -315,7 +332,7 @@ struct PickerRow<Value: Hashable>: View {
 
     var body: some View {
         if isSegmented {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 8) {
                 if let label { ControlLabel(label, icon: icon).accessibilityHidden(true) }
                 if options.isEmpty {
                     NoOptions(label: label, fillsWidth: true)

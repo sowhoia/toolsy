@@ -85,40 +85,35 @@ struct MemoryDetail: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             MemoryMetricsHeader()
-            MemoryOptimizerControls()
             MemoryFactsGrid()
+            MemoryOptimizeButton()
+            MemoryReport()
+            Hairline()
             ProcessList(title: String(localized: "Using the most memory"), measure: .memory, count: 5)
         }
         .debugAnchor("detail:memory")
     }
 }
 
-/// The ring gauge, headline usage, pressure badge and optimize action. Reads 1 Hz `monitor.memory`
-/// while isolating `MemoryOptimizer` observation in `MemoryOptimizeButton`.
+/// Keep changes to the readings separate from the optimizer and its status.
 private struct MemoryMetricsHeader: View {
     @Environment(SystemMonitor.self) private var monitor
 
     var body: some View {
         let memory = monitor.memory
-        let used = memory.map { Double($0.used) / Double(max($0.total, 1)) } ?? 0
-        HStack(alignment: .center, spacing: 14) {
-            // In whole percents, as its text reads: following every few megabytes would update the
-            // ring every second for a change nobody can see.
-            RingGauge(value: (used * 100).rounded(), text: memory != nil ? Format.percent(used) : "—",
-                      tint: memoryTint(memory?.pressure), size: 56, updatesOften: true)
+        let used = memory.map { Double($0.used) / Double(max($0.total, 1)) }
+        let amount = memory.map { String(localized: "\(Format.memory($0.used)) of \(Format.memory($0.total))") } ?? "—"
+        DetailLevel(fraction: used, tint: memoryTint(memory?.pressure)) {
+            Text(amount)
                 .accessibilityLabel(String(localized: "Used"))
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text(memory.map { String(localized: "\(Format.memory($0.used)) of \(Format.memory($0.total))") } ?? "—")
-                        .font(.system(size: 13, weight: .semibold).monospacedDigit())
-                        .lineLimit(1)
-                        .tickingValue()
-                    Spacer(minLength: 6)
-                    if let pressure = memory?.pressure {
-                        StatusLabel(pressureText(pressure), level: pressureLevel(pressure))
-                    }
-                }
-                MemoryOptimizeButton()
+                .accessibilityValue(amount)
+                .font(.tileTitle.monospacedDigit())
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .tickingValue()
+            Spacer(minLength: 0)
+            if let pressure = memory?.pressure {
+                StatusLabel(pressureText(pressure), level: pressureLevel(pressure))
             }
         }
     }
@@ -142,32 +137,23 @@ private struct MemoryMetricsHeader: View {
 
 /// The "Free Up Memory" button, observing only `MemoryOptimizer` so 1 Hz memory ticks skip it.
 struct MemoryOptimizeButton: View {
+    var isProminent = true
     @Environment(MemoryOptimizer.self) private var optimizer
 
     var body: some View {
-        GlassButton(String(localized: "Free Up Memory"), icon: "sparkles", kind: .prominent,
+        GlassButton(String(localized: "Free Up Memory"), icon: "sparkles", kind: isProminent ? .prominent : .normal,
                     isBusy: optimizer.isBusy, fillsWidth: true, action: optimizer.optimize)
             .debugAnchor("memory-optimize")
     }
 }
 
-/// The optimisation status banner, observing only `MemoryOptimizer` against the constant installed RAM.
-struct MemoryOptimizerControls: View {
-    @Environment(MemoryOptimizer.self) private var optimizer
-
-    var body: some View {
-        OptimizationStatus(message: OptimizationMessage(optimizer.phase, total: ProcessInfo.processInfo.physicalMemory),
-                           onDismiss: optimizer.dismissResult)
-    }
-}
-
 /// The six memory breakdown figures, observing only 1 Hz `monitor.memory`.
-private struct MemoryFactsGrid: View {
+struct MemoryFactsGrid: View {
     @Environment(SystemMonitor.self) private var monitor
 
     var body: some View {
         let memory = monitor.memory
-        Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
+        Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 10) {
             GridRow {
                 DetailFact(label: String(localized: "Apps"), value: memory.map { Format.memory($0.app) } ?? "—")
                 DetailFact(label: String(localized: "Wired"), value: memory.map { Format.memory($0.wired) } ?? "—")
@@ -178,83 +164,6 @@ private struct MemoryFactsGrid: View {
                 DetailFact(label: String(localized: "Free"), value: memory.map { Format.memory($0.free) } ?? "—")
                 DetailFact(label: String(localized: "Swap"), value: memory.map { Format.memory($0.swapUsed) } ?? "—")
             }
-        }
-    }
-}
-
-/// The line under the optimise button: what it does, then what it is doing, then what it achieved. It
-/// keeps its height in every state but a longer message's.
-struct OptimizationStatus: View {
-    let message: OptimizationMessage
-    /// Scripts find it by this name, as the Optimise page shows two of them.
-    var anchor = "memory"
-    let onDismiss: () -> Void
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: symbol)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(tint ?? .secondary)
-                .frame(width: 16)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(message.title)
-                    .font(message.tone == .about ? .caption : .system(size: 12, weight: .semibold))
-                    .foregroundStyle(message.tone == .about ? .secondary : .primary)
-                if let detail = message.detail {
-                    Text(detail)
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityElement(children: .combine)
-            if message.isResult {
-                Button(action: onDismiss) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 10, weight: .bold))
-                        .frame(width: 20, height: 20)
-                }
-                .buttonStyle(RowButtonStyle())
-                .foregroundStyle(.secondary)
-                .help(String(localized: "Dismiss"))
-                .accessibilityLabel(String(localized: "Dismiss"))
-                .debugAnchor("\(anchor)-dismiss")
-            }
-        }
-        .padding(.vertical, 8)
-        .background {
-            // Reaches a little past the text, as the highlight of a row does, so the text stays in line
-            // with the rest of the detail.
-            RoundedRectangle(cornerRadius: Metrics.innerRadius, style: .continuous)
-                .fill(tint?.opacity(0.14) ?? Color.primary.opacity(message.tone == .about ? 0 : 0.06))
-                .padding(.horizontal, -8)
-        }
-        .animation(Motion.fade, value: message)
-        .onChange(of: message) { _, message in
-            if let announcement = message.announcement { VoiceOver.announce(announcement) }
-        }
-        .debugAnchor("\(anchor)-status")
-    }
-
-    private var symbol: String {
-        switch message.tone {
-        case .about: "info.circle"
-        case .working: "hourglass"
-        case .freed: "checkmark.circle.fill"
-        case .nothingFreed: "checkmark.circle"
-        case .partial: "exclamationmark.triangle.fill"
-        case .failed: "exclamationmark.octagon.fill"
-        }
-    }
-
-    /// Nil for the neutral states.
-    private var tint: Color? {
-        switch message.tone {
-        case .about, .working, .nothingFreed: nil
-        case .freed: .green
-        case .partial: .orange
-        case .failed: .red
         }
     }
 }

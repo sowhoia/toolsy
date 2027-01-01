@@ -8,7 +8,7 @@ enum CheckState: Equatable, Sendable {
     var isOnAfterClick: Bool { self != .on }
 }
 
-/// A round check box of glass: a ring, filled with the accent colour once it is chosen. Click it, or press Space when it
+/// A round check box of glass: a ring, filled with ink once it is chosen. Click it, or press Space when it
 /// has the keyboard focus. Its label is not drawn: it stands beside the row it belongs to, and `label` tells VoiceOver
 /// what that is.
 struct CheckBox: View {
@@ -91,17 +91,12 @@ struct CheckMark: View {
             Circle().strokeBorder(Color.primary.opacity(contrast == .increased ? 0.8 : isHovered ? 0.5 : 0.32),
                                   lineWidth: 1.5)
             ZStack {
-                Circle().fill(Color.accentColor)
-                Circle().fill(LinearGradient(colors: [.white.opacity(0.24), .white.opacity(0)],
-                                             startPoint: .top, endPoint: .center))
+                Circle().fill(Color.ink)
                 if contrast == .increased {
                     Circle().strokeBorder(Color.primary.opacity(0.5), lineWidth: 1)
-                } else {
-                    GlassRim(shape: Circle(), intensity: 0.7, lineWidth: 0.75)
                 }
             }
-            .opacity(isFilled ? 1 : 0)
-            .brightness(isHovered ? 0.05 : 0)
+            .opacity(isFilled ? isHovered ? 0.78 : 1 : 0)
             // Both symbols are always there, so that the one that goes does not turn into the other while it fades.
             symbol("checkmark", isShown: state == .on)
             symbol("minus", isShown: state == .mixed)
@@ -114,7 +109,7 @@ struct CheckMark: View {
     private func symbol(_ name: String, isShown: Bool) -> some View {
         Image(systemName: name)
             .font(.system(size: 10, weight: .bold))
-            .foregroundStyle(Color.accentColor.prefersDarkLabel(in: colorScheme) ? .black : .white)
+            .foregroundStyle(Color.ink.prefersDarkLabel(in: colorScheme) ? .black : .white)
             .opacity(isShown ? 1 : 0)
     }
 }
@@ -142,7 +137,7 @@ private struct CheckBoxStyle: ButtonStyle {
             configuration.label
                 .scaleEffect(configuration.isPressed && !reduceMotion ? 1.12 : 1)
                 .opacity(isEnabled ? 1 : 0.45)
-                .animation(Motion.liquid, value: configuration.isPressed)
+                .animation(Motion.resolve(Motion.liquid, reduceMotion: reduceMotion), value: configuration.isPressed)
                 .contentShape(.focusEffect, .circle)
         }
     }

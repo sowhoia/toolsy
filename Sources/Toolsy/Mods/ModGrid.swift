@@ -32,7 +32,7 @@ extension ModsModel {
 }
 
 /// The mods of a list in the user's order: tiles of a grid, icons, or, in Customise only, the rows of a list. A tile opens
-/// its mod's page, its round badge switches the mod and its quick controls work in place. In Customise (`isEditing`) the
+/// its mod's page, its switch changes the mod's state and its quick controls work in place. In Customise (`isEditing`) the
 /// grid holds every mod of the list, hidden ones dimmed: a tile is dragged into another place, in this list, in another
 /// one or among the widgets, hidden or shown with its badge, and clicked for its options.
 struct ModGrid: View {
@@ -108,7 +108,7 @@ private struct LiftedMod: View {
     @Environment(ModsModel.self) private var model
 
     var body: some View {
-        let surface = model.surface(of: mod)
+        let surface = model.surface(of: mod).keySurface
         Group {
             switch style {
             case .grid: ModTileFace(mod: mod, span: span).onTile(surface).groupSurface(surface)
@@ -197,6 +197,18 @@ extension ModsModel {
     }
 }
 
+extension TileSurface {
+    /// The switch carries the light. Keep just a trace of it on a quiet key, and the permanent wash on a tinted one.
+    var keySurface: TileSurface {
+        guard hasLamp else { return self }
+        switch finish {
+        case .quiet: return TileSurface(tint: isLit ? tint?.opacity(0.55) : nil)
+        case .tinted: return TileSurface(finish: .tinted, tint: tint)
+        case .solid, .outline: return self
+        }
+    }
+}
+
 /// A mod's tile in the list: a click opens the mod's page, and its switch and quick controls work in place.
 struct ModTile: View {
     let mod: Mod
@@ -206,7 +218,7 @@ struct ModTile: View {
 
     var body: some View {
         let appearance = model.appearance(of: mod)
-        let surface = model.surface(of: mod)
+        let surface = model.surface(of: mod).keySurface
         ModTileFace(mod: mod, span: span, isLive: true)
             .onTile(surface)
             .tileButton(surface, label: appearance.name, value: mod.status ?? mod.manifest.summary ?? "", hint: String(localized: "Opens the mod")) {
@@ -273,7 +285,7 @@ private struct EditableModTile: View {
     var body: some View {
         let appearance = model.appearance(of: mod)
         let isHidden = model.preferences.isHidden(mod.id)
-        let surface = isSelected ? TileSurface(tint: .accentColor) : span == nil ? TileSurface() : model.surface(of: mod)
+        let surface = isSelected ? TileSurface.choice(true) : span == nil ? TileSurface() : model.surface(of: mod).keySurface
         Group {
             if let span { ModTileFace(mod: mod, span: span) } else { ModIconFace(mod: mod) }
         }
@@ -307,7 +319,7 @@ struct ModTileFace: View {
     @Environment(\.tileIsFilled) private var tileIsFilled
     @Environment(\.modTint) private var tint
 
-    static let badgeSize: CGFloat = 36
+    static let badgeSize = Metrics.controlHeight
 
     private enum Arrangement {
         /// The badge at the top and the name at the bottom, as in Control Center.
@@ -352,17 +364,23 @@ struct ModTileFace: View {
             HStack(alignment: .center, spacing: 4) {
                 badge(appearance)
                 Spacer(minLength: 0)
-                if isLive, let corner = controls.corner {
+                if let corner = controls.corner {
                     ModQuickControl(mod: mod, control: corner.control, place: .end)
                         .debugAnchor("quick:\(mod.id)/\(corner.index)")
                 }
             }
-            Spacer(minLength: 8)
-            if let reading {
-                value(reading, visual: visual, size: 25).padding(.bottom, 3)
+            if span.rows > 1 {
+                names(appearance, reading: reading).padding(.top, 8)
             }
-            title(appearance).padding(.bottom, 1)
-            status(reading)
+            Spacer(minLength: 2)
+            if let reading {
+                value(reading, visual: visual, size: 25)
+                if !controls.row.isEmpty { Spacer(minLength: 2) }
+            }
+            if span.rows == 1 {
+                title(appearance).padding(.bottom, 1)
+                status(reading)
+            }
             if !controls.row.isEmpty {
                 VStack(spacing: FittedRow().spacing) {
                     ForEach(controls.row, id: \.index) { item in
@@ -379,16 +397,17 @@ struct ModTileFace: View {
         // A line that reaches the bottom of the tile leaves the value the place under the name.
         let isOverChart = if case .chart(_, let style, _, _, _) = visual { controls.row.isEmpty && style != .bar } else { false }
         return VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 11) {
-                badge(appearance)
+            HStack(spacing: 8) {
                 names(appearance, reading: reading)
                 Spacer(minLength: 0)
+                badge(appearance)
             }
             if !isOverChart { Spacer(minLength: 8) }
             if let reading {
                 value(reading, visual: visual, size: 46)
                     .padding(.top, isOverChart ? 6 : 0)
                 drawing(visual, hasControls: !controls.row.isEmpty)
+                if case .none = visual, !controls.row.isEmpty { Spacer(minLength: 0) }
             } else if span.rows > 1, let summary = mod.manifest.summary, mod.status?.isEmpty == false {
                 // A large tile of a mod with nothing to measure says what the mod does.
                 Text(summary)
@@ -407,8 +426,7 @@ struct ModTileFace: View {
     }
 
     private func line(_ appearance: ModAppearance, control: (index: Int, control: ModControl)?) -> some View {
-        HStack(spacing: 11) {
-            badge(appearance)
+        HStack(spacing: 12) {
             names(appearance, reading: nil)
                 .layoutPriority(1)
             Spacer(minLength: 0)
@@ -417,13 +435,14 @@ struct ModTileFace: View {
                     .fixedSize()
                     .debugAnchor("quick:\(mod.id)/\(control.index)")
             }
+            badge(appearance)
         }
         .frame(maxHeight: .infinity)
     }
 
     // MARK: Parts
 
-    /// The round switch of a mod that has one, or its icon.
+    /// The switch doubles as the mod's symbol.
     @ViewBuilder
     private func badge(_ appearance: ModAppearance) -> some View {
         if mod.hasSwitch, isLive {
@@ -436,7 +455,7 @@ struct ModTileFace: View {
     }
 
     private func names(_ appearance: ModAppearance, reading: ModTileReading?) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
+        VStack(alignment: .leading, spacing: 2) {
             title(appearance)
             status(reading)
         }
@@ -444,7 +463,11 @@ struct ModTileFace: View {
 
     private func title(_ appearance: ModAppearance) -> some View {
         HStack(spacing: 5) {
-            FittedText(appearance.name, size: 13)
+            Text(appearance.name)
+                .font(.system(size: span.columns == 1 ? 12.5 : 15, weight: .bold))
+                .tracking(-0.2)
+                .lineLimit(1)
+                .minimumScaleFactor(0.86)
                 .allowsHitTesting(false)
                 // On a tile that works, its button says the name and the status.
                 .accessibilityHidden(isLive)
@@ -501,13 +524,24 @@ struct ModTileFace: View {
 
     private func value(_ reading: ModTileReading, visual: TileVisual, size: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 5) {
-            Readout(text: mod.render(reading.widget.value), size: size)
+            let text = mod.render(reading.widget.value)
+            if case .none = visual, Reading(text) == nil {
+                Text(text)
+                    .font(.system(size: span.columns == 1 ? 19 : 32, weight: .bold).monospacedDigit())
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.65)
+                    .tickingValue()
+            } else {
+                Readout(text: text, size: size)
+            }
             if case .gauge(let fraction, let tint, .scale) = visual {
-                LevelBar(fraction: fraction, tint: tint, height: span.columns == 1 ? 10 : 16)
+                GaugeFill(form: .scale, fraction: fraction, tint: tint).frame(height: span.columns == 1 ? 10 : 16)
+            } else if case .gauge(let fraction, let tint, .capsule) = visual {
+                LevelBar(fraction: fraction, tint: tint, height: span.columns == 1 ? 6 : 9)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .opacity(mod.hasSwitch && !mod.isEnabled ? 0.5 : 1)
+        .opacity(mod.hasSwitch && !mod.isEnabled ? 0.74 : 1)
         .allowsHitTesting(false)
     }
 
@@ -545,26 +579,30 @@ struct ModTileFace: View {
     }
 }
 
-/// A mod's round badge with its name under it: the icon style of the list.
+/// A mod's badge with its name under it: the icon style of the list.
 struct ModIconFace: View {
     let mod: Mod
-    /// See `ModTileFace.leavesRoomForControls`.
+    /// In the live list the switch is a separate button over the name's button.
     var leavesRoomForSwitch = false
     @Environment(ModsModel.self) private var model
 
-    static let badgeSize: CGFloat = 46
+    static let badgeSize: CGFloat = 36
     static let padding: CGFloat = 10
 
     var body: some View {
         let appearance = model.appearance(of: mod)
         VStack(spacing: 7) {
             if mod.hasSwitch, leavesRoomForSwitch {
-                Color.clear.frame(width: Self.badgeSize, height: Self.badgeSize)
+                Color.clear.frame(height: Self.badgeSize)
             } else {
                 ModBadge(mod: mod, appearance: appearance, size: Self.badgeSize)
             }
             HStack(spacing: 3) {
-                FittedText(appearance.name, size: 11, weight: .medium)
+                Text(appearance.name)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
                 ModAttention(mod: mod)
             }
         }
@@ -575,21 +613,79 @@ struct ModIconFace: View {
     }
 }
 
-/// A mod's badge on its tile, drawn and nothing more.
-private struct ModBadge: View {
-    let mod: Mod
+/// A bare symbol needs contrast with the panel even for a very dark or light custom tint.
+struct ModSymbol: View {
     let appearance: ModAppearance
-    let size: CGFloat
-    @Environment(ModsModel.self) private var model
+    var size: CGFloat = 17
+    @Environment(\.tileIsFilled) private var tileIsFilled
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        IconBadge(appearance.symbol, tint: appearance.tint, size: size, isLit: !mod.hasSwitch || model.isSwitchedOn(mod),
-                  isRound: true)
+        let tint = appearance.tint
+        let light = colorScheme == .light
+        let blendsIn = tint.prefersDarkLabel(in: colorScheme, above: light ? 0.45 : 0.15) == light
+        let colour = blendsIn ? tint.mix(with: .ink, by: 0.4) : tint
+        SymbolImage(appearance.symbol, renderingMode: .monochrome)
+            .font(.system(size: size, weight: .semibold))
+            .foregroundStyle(tileIsFilled ? Color.primary : colour)
+            .accessibilityHidden(true)
     }
 }
 
-/// A mod's main switch on its tile: its badge as a round button that is lit in the mod's colour while the mod is on, as
-/// the switches of Control Center are. While the switch changes, a spinner takes the place of the symbol.
+/// A mod's symbol rides on the thumb of its switch. Its position says on or off even without colour.
+struct ModBadge: View {
+    static func trackWidth(for size: CGFloat) -> CGFloat { size * 1.75 }
+
+    let mod: Mod
+    let appearance: ModAppearance
+    let size: CGFloat
+    var isBusy = false
+    @Environment(ModsModel.self) private var model
+    @Environment(\.tileIsFilled) private var tileIsFilled
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        if mod.hasSwitch {
+            let on = model.isSwitchedOn(mod)
+            let width = Self.trackWidth(for: size)
+            let track = tileIsFilled ? Color.ink : appearance.tint
+            let light = track.prefersDarkLabel(in: colorScheme, above: 0.3)
+            let thumb = on && light ? Color.black : .white
+            let symbol = on ? (light ? Color.white : .black) : (light ? track.mix(with: .black, by: 0.35) : track)
+            ZStack {
+                Capsule().fill(on ? track : Color.primary.opacity(0.13))
+                Capsule().strokeBorder(Color.primary.opacity(contrast == .increased ? 0.5 : 0.12), lineWidth: 1)
+                Image(systemName: "power")
+                    .font(.system(size: size * 0.34, weight: .bold))
+                    .foregroundStyle(on ? thumb : .secondary)
+                    .offset(x: (on ? -1 : 1) * size * 0.43)
+                Circle()
+                    .fill(thumb)
+                    .overlay {
+                        if isBusy {
+                            ProgressView().controlSize(.mini).colorScheme(thumb == .black ? .dark : .light)
+                        } else {
+                            SymbolImage(appearance.symbol, renderingMode: .monochrome)
+                                .font(.system(size: size * 0.46, weight: .semibold))
+                                .foregroundStyle(symbol)
+                        }
+                    }
+                    .padding(2)
+                    .offset(x: (on ? 1 : -1) * (width - size) / 2)
+            }
+            .frame(width: width, height: size)
+            .animation(Motion.resolve(Motion.snappy, reduceMotion: reduceMotion), value: on)
+            .accessibilityHidden(true)
+        } else {
+            ModSymbol(appearance: appearance, size: size * 0.72)
+                .frame(height: size)
+        }
+    }
+}
+
+/// While the main switch changes, a spinner takes the place of the symbol.
 private struct ModPowerButton: View {
     let mod: Mod
     let size: CGFloat
@@ -604,7 +700,7 @@ private struct ModPowerButton: View {
             model.setEnabled(mod, !isOn)
             NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
         } label: {
-            IconBadge(appearance.symbol, tint: appearance.tint, size: size, isLit: isOn, isRound: true, isBusy: isBusy)
+            ModBadge(mod: mod, appearance: appearance, size: size, isBusy: isBusy)
         }
         .buttonStyle(PowerButtonStyle())
         .disabled(model.removing.contains(mod.id))
@@ -617,7 +713,7 @@ private struct ModPowerButton: View {
     }
 }
 
-/// A round button that swells a little under the pointer and gives under a press.
+/// The track lifts under the pointer and gives under a press.
 private struct PowerButtonStyle: ButtonStyle {
     @State private var isHovered = false
     @Environment(\.isEnabled) private var isEnabled
@@ -629,10 +725,10 @@ private struct PowerButtonStyle: ButtonStyle {
             .brightness(configuration.isPressed ? -0.04 : hovered ? 0.05 : 0)
             .scaleEffect(reduceMotion ? 1 : configuration.isPressed ? 0.92 : hovered ? 1.06 : 1)
             .opacity(isEnabled ? 1 : 0.45)
-            .contentShape(.circle)
-            .contentShape(.focusEffect, .circle)
-            .animation(Motion.liquid, value: configuration.isPressed)
-            .animation(Motion.snappy, value: hovered)
+            .contentShape(.capsule)
+            .contentShape(.focusEffect, .capsule)
+            .animation(Motion.resolve(Motion.snappy, reduceMotion: reduceMotion), value: configuration.isPressed)
+            .animation(Motion.resolve(Motion.snappy, reduceMotion: reduceMotion), value: hovered)
             .onHover { isHovered = $0 }
     }
 }
@@ -651,6 +747,7 @@ struct ModTileOptions: View {
                 ModSizeRow(mod: mod)
             }
             ModPlacementRows(mod: mod)
+            WidgetPageRow(id: .tile(ofMod: mod.id))
             ListRow(String(localized: "Appearance"), subtitle: String(localized: "Name, colour, icon and tile"),
                     icon: appearance.symbol, tint: appearance.tint) {
                 panel.push(.modAppearance(mod.id))

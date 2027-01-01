@@ -7,7 +7,7 @@ struct CoreBars: View {
     let kinds: [CoreKind]?
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: 8) {
+        HStack(alignment: .bottom, spacing: 20) {
             if let kinds, kinds.count == cores.count {
                 group(String(localized: "E"), help: String(localized: "Efficiency cores"),
                       loads: zip(kinds, cores).filter { $0.0 == .efficiency }.map(\.1))
@@ -26,11 +26,11 @@ struct CoreBars: View {
             HStack(alignment: .bottom, spacing: 3) {
                 if let label {
                     Text(label)
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(.tertiary)
-                        .padding(.trailing, 1)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.trailing, 4)
                 }
-                CoreBarsCanvas(loads: loads, tint: Color.blue.opacity(0.85))
+                CoreBarsCanvas(loads: loads, tint: .primary)
             }
             .help(help)
             .accessibilityElement(children: .ignore)
@@ -43,33 +43,35 @@ struct CoreBars: View {
 /// Draws a group of upright core-load bars inside a single `NSView` (one combined track `CAShapeLayer`
 /// plus one fill `CAShapeLayer` per core) so Core Animation runs smooth fill transitions on the render
 /// server without creating 10–24 individual `NSViewRepresentable` views.
-private struct CoreBarsCanvas: NSViewRepresentable, Equatable {
+struct CoreBarsCanvas: NSViewRepresentable, Equatable {
     let loads: [Double]
     let tint: Color
-    var barWidth: CGFloat = 4
-    var barSpacing: CGFloat = 3
-    var barHeight: CGFloat = 16
+    var barWidth: CGFloat = 6
+    var barSpacing: CGFloat = 5
+    var barHeight: CGFloat = 26
 
     func makeNSView(context: Context) -> CoreBarsNSView {
         CoreBarsNSView()
     }
 
     func updateNSView(_ view: CoreBarsNSView, context: Context) {
+        let name: NSAppearance.Name = context.environment.colorScheme == .dark ? .darkAqua : .aqua
+        if view.appearance?.name != name { view.appearance = NSAppearance(named: name) }
         view.show(loads: loads, tint: NSColor(tint), barWidth: barWidth, barSpacing: barSpacing,
                   animated: !context.environment.accessibilityReduceMotion)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: CoreBarsNSView, context: Context) -> CGSize? {
         let width = loads.isEmpty ? 0 : CGFloat(loads.count) * barWidth + CGFloat(loads.count - 1) * barSpacing
-        return CGSize(width: width, height: barHeight)
+        return CGSize(width: min(proposal.width ?? width, width), height: barHeight)
     }
 }
 
-private final class CoreBarsNSView: NSView {
+final class CoreBarsNSView: NSView {
     private let track = CAShapeLayer()
     private var fills: [CAShapeLayer] = []
     private var loads: [Double] = []
-    private var tint = NSColor.controlAccentColor
+    private var tint = NSColor.labelColor
     private var barWidth: CGFloat = 4
     private var barSpacing: CGFloat = 3
     private var lastLayoutSize: CGSize = .zero
@@ -80,7 +82,6 @@ private final class CoreBarsNSView: NSView {
         super.init(frame: .zero)
         wantsLayer = true
         track.fillColor = nil
-        track.lineCap = .round
         layer?.addSublayer(track)
     }
 
@@ -150,7 +151,6 @@ private final class CoreBarsNSView: NSView {
         while fills.count < loads.count {
             let fill = CAShapeLayer()
             fill.fillColor = nil
-            fill.lineCap = .round
             layer?.addSublayer(fill)
             fills.append(fill)
         }
@@ -158,18 +158,21 @@ private final class CoreBarsNSView: NSView {
             fills.removeLast().removeFromSuperlayer()
         }
 
-        let length = Swift.max(bounds.height - barWidth, 0)
-        let bottomY = bounds.maxY - barWidth / 2
-        let topY = bottomY - length
+        // A small tile has to fit the same number of cores as the full breakdown.
+        let width = CGFloat(loads.count) * (barWidth + barSpacing) - barSpacing
+        let factor = width > 0 ? min(1, bounds.width / width) : 1
+        let stroke = barWidth * factor
+        let bottomY = bounds.maxY
+        let topY = bounds.minY
 
         let trackPath = CGMutablePath()
         let singleBarPath = CGMutablePath()
-        singleBarPath.move(to: CGPoint(x: barWidth / 2, y: bottomY))
-        singleBarPath.addLine(to: CGPoint(x: barWidth / 2, y: topY))
+        singleBarPath.move(to: CGPoint(x: stroke / 2, y: bottomY))
+        singleBarPath.addLine(to: CGPoint(x: stroke / 2, y: topY))
 
-        let step = barWidth + barSpacing
+        let step = (barWidth + barSpacing) * factor
         for index in loads.indices {
-            let centerX = CGFloat(index) * step + barWidth / 2
+            let centerX = CGFloat(index) * step + stroke / 2
             trackPath.move(to: CGPoint(x: centerX, y: bottomY))
             trackPath.addLine(to: CGPoint(x: centerX, y: topY))
         }
@@ -182,14 +185,14 @@ private final class CoreBarsNSView: NSView {
             track.frame = bounds
             track.contentsScale = scale
             track.path = trackPath
-            track.lineWidth = barWidth
+            track.lineWidth = stroke
             track.strokeColor = trackColor
 
             for (index, fill) in fills.enumerated() {
-                fill.frame = CGRect(x: CGFloat(index) * step, y: 0, width: barWidth, height: bounds.height)
+                fill.frame = CGRect(x: CGFloat(index) * step, y: 0, width: stroke, height: bounds.height)
                 fill.contentsScale = scale
                 fill.path = singleBarPath
-                fill.lineWidth = barWidth
+                fill.lineWidth = stroke
                 fill.strokeColor = fillColor
             }
         }
@@ -201,16 +204,14 @@ private final class CoreBarsNSView: NSView {
         CATransaction.begin()
         defer { CATransaction.commit() }
         if animated {
-            CATransaction.setAnimationDuration(0.45)
+            CATransaction.setAnimationDuration(0.28)
             CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
         } else {
             CATransaction.setDisableActions(true)
         }
 
-        let pathLength = Swift.max(bounds.height - barWidth, 0)
         for (index, fill) in fills.enumerated() {
-            let filled = bounds.height * loads[index] - barWidth
-            let strokeEnd: CGFloat = pathLength > 0 ? Swift.min(Swift.max(filled, 0.01) / pathLength, 1) : 0
+            let strokeEnd = CGFloat(loads[index])
             if fill.strokeEnd != strokeEnd {
                 fill.strokeEnd = strokeEnd
             }

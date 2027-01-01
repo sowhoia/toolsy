@@ -41,7 +41,7 @@ struct GlassSlider: View {
     private let onCommit: ((Double) -> Void)?
 
     init(value: Binding<Double>, in range: ClosedRange<Double>, step: Double? = nil,
-         displayStep: Double? = nil, unit: String? = nil, tint: Color = .accentColor,
+         displayStep: Double? = nil, unit: String? = nil, tint: Color = .ink,
          label: String, onChange: ((Double) -> Void)? = nil, onCommit: ((Double) -> Void)? = nil) {
         _value = value
         self.range = range
@@ -54,14 +54,15 @@ struct GlassSlider: View {
         self.onCommit = onCommit
     }
 
-    private static let thumb = CGSize(width: 30, height: 20)
+    private static let thumb = CGSize(width: 22, height: 18)
     /// How far the lens reaches past the resting thumb on each side.
-    private static let lensGrowth = CGSize(width: 7, height: 5)
-    private static let trackHeight: CGFloat = 6
-    private static let height: CGFloat = 28
+    private static let lensGrowth = CGSize(width: 5, height: 4)
+    private static let trackHeight: CGFloat = 5
+    private static let height = Metrics.controlHeight
 
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
     @State private var isDragging = false
     @GestureState private var gestureIsActive = false
     @State private var isHovered = false
@@ -77,7 +78,9 @@ struct GlassSlider: View {
             let x = travel * fraction
             LensedScene(lens: thumbFrame(at: x), lift: isDragging && !reduceMotion ? 1 : 0, magnification: 1.35, knob: true) {
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Color.primary.opacity(0.14)).frame(height: Self.trackHeight)
+                    Capsule()
+                        .fill(Color.primary.opacity(contrast == .increased ? 0.38 : isHovered && isEnabled ? 0.25 : 0.15))
+                        .frame(height: Self.trackHeight)
                     Capsule().fill(tint).frame(width: Self.thumb.width / 2 + x, height: Self.trackHeight)
                 }
                 .frame(width: proxy.size.width, height: Self.height)
@@ -100,7 +103,6 @@ struct GlassSlider: View {
         }
         .frame(height: Self.height)
         .opacity(isEnabled ? 1 : 0.4)
-        .brightness(isHovered && isEnabled ? 0.03 : 0)
         .onHover { isHovered = $0 }
         .animation(Motion.resolve(Motion.liquid, reduceMotion: reduceMotion), value: isDragging)
         .animation(Motion.fade, value: isHovered)
@@ -108,6 +110,7 @@ struct GlassSlider: View {
             if !active, isDragging { end() }  // cancelled: the panel closed mid-drag
         }
         .focusable(isEnabled, interactions: .activate)
+        .contentShape(.focusEffect, .capsule)
         .onKeyPress(keys: [.leftArrow, .rightArrow, .downArrow, .upArrow]) { press in
             nudge(up: press.key == .rightArrow || press.key == .upArrow)
             return .handled
@@ -166,10 +169,10 @@ struct SliderRow: View {
     private let tint: Color
     private let onChange: ((Double) -> Void)?
     private let onCommit: ((Double) -> Void)?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isEnabled) private var isEnabled
 
     init(_ label: String, icon: String? = nil, value: Binding<Double>, in range: ClosedRange<Double>,
-         step: Double? = nil, unit: String? = nil, tint: Color = .accentColor,
+         step: Double? = nil, unit: String? = nil, tint: Color = .ink,
          onChange: ((Double) -> Void)? = nil, onCommit: ((Double) -> Void)? = nil) {
         self.label = label
         self.icon = icon
@@ -194,10 +197,9 @@ struct SliderRow: View {
                 Spacer(minLength: 8)
                 // Without a step the value is continuous; show it to a sensible precision.
                 Text(formatNumber(value, step: step ?? displayStep, unit: unit))
-                    .font(.rowValue)
-                    .foregroundStyle(.secondary)
-                    .contentTransition(reduceMotion ? .identity : .numericText(value: value))
-                    .animation(reduceMotion ? nil : Motion.snappy, value: value)
+                    .font(.rowValue.weight(.medium))
+                    .foregroundStyle(isEnabled ? .primary : .secondary)
+                    .tickingValue()
             }
             .accessibilityHidden(true)
             GlassSlider(value: $value, in: range, step: step, displayStep: displayStep, unit: unit,
@@ -216,7 +218,6 @@ struct StepperRow: View {
     private let unit: String?
     private let onCommit: ((Double) -> Void)?
     @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(_ label: String, icon: String? = nil, value: Binding<Double>, in range: ClosedRange<Double>? = nil,
          step: Double = 1, unit: String? = nil, onCommit: ((Double) -> Void)? = nil) {
@@ -238,11 +239,10 @@ struct StepperRow: View {
                 StepButton(symbol: "minus", label: String(localized: "Decrease")) { change(by: -step) }
                     .disabled(range.map { value <= $0.lowerBound } ?? false)
                 Text(formatNumber(value, step: step, unit: unit))
-                    .font(.rowValue)
+                    .font(.rowValue.weight(.medium))
                     .foregroundStyle(isEnabled ? .primary : .tertiary)
                     .frame(minWidth: 36)
-                    .contentTransition(reduceMotion ? .identity : .numericText(value: value))
-                    .animation(reduceMotion ? nil : Motion.snappy, value: value)
+                    .tickingValue()
                 StepButton(symbol: "plus", label: String(localized: "Increase")) { change(by: step) }
                     .disabled(range.map { value >= $0.upperBound } ?? false)
             }
@@ -276,7 +276,7 @@ private struct StepButton: View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 11, weight: .bold))
-                .frame(width: 26, height: 24)
+                .frame(width: Metrics.controlHeight, height: Metrics.controlHeight - 4)
         }
         .buttonStyle(StepButtonStyle())
         .accessibilityLabel(label)
