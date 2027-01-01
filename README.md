@@ -1,339 +1,365 @@
-# Toolsy
+# ![Toolsy, a menu bar toolkit for macOS](docs/images/toolsy.webp)
 
-A menu bar app for macOS 15 and later. Its panel opens on a dashboard of the Mac — CPU, memory,
-battery, network, storage, GPU and disk activity — that you arrange yourself, and below it a grid of
-**mods**: small features you install from a file and switch on and off, such as keeping the Mac
-awake or a focus timer. Mods can show switches, sliders, pickers, text fields, buttons, gauges,
-charts and lists, put their own tiles on the dashboard, offer buttons, toggles and pickers right on
-their tile and in the menu bar icon's menu, send notifications, and do their work with administrator
-privileges without asking for the password every time.
+<p align="center">
+  Spot busy apps, free up space and pin a focus timer to your menu bar.
+</p>
 
-Toolsy is native (Swift, AppKit, SwiftUI, Liquid Glass on macOS 26), has no third-party dependencies
-and idles at zero CPU: nothing runs while the panel is closed except what a mod, an alert or Overload
-Protection you switched on needs, a clean-up you started, and a check for updates about once a day
-(which you can switch off).
+<p align="center">
+  <a href="https://github.com/sowhoia/toolsy/releases/latest"><strong>Download</strong></a>
+  &ensp;<a href="#install">Install</a>
+  &ensp;<a href="#mods">Mods</a>
+  &ensp;<a href="#writing-mods">Write&nbsp;a&nbsp;mod</a>
+</p>
+
+<p align="center">
+  <img src="docs/images/dashboard.webp" width="348"
+       alt="Toolsy in dark mode with seven live system widgets, Focus Timer and Keep Awake">
+  <img src="docs/images/customise.webp" width="322"
+       alt="Customise in light mode with a live preview of number styles, gauges and mod tiles">
+</p>
 
 ## Install
 
-**From a release.** Download the release archive from the repository's Releases page, unzip it and
-move `Toolsy.app` to `/Applications`. It runs on Apple silicon and Intel Macs, and `SHA256SUMS`
-beside it lists the checksum of every file of the release. If macOS refuses to open it the first
-time because it cannot check it for malicious software, open **System Settings → Privacy &
-Security** and click **Open Anyway**. From then on Toolsy updates itself (see [Updates](#updates)).
+**macOS 15 or later** · Apple silicon and Intel · English and Russian
 
-**From source.** Requires macOS 15 or later and Xcode 26 (or its command line tools).
+1. Download the Toolsy ZIP from the [latest release](https://github.com/sowhoia/toolsy/releases/latest).
+2. Unzip it, move `Toolsy.app` to `/Applications` and open it.
+3. Click the wrench and screwdriver in the menu bar. To try [Focus Timer](Mods/timer), drag
+   `timer.toolsymod` from the same release onto the icon and review the installation prompt.
+
+Toolsy opens at login by default. You can turn this off in **Settings → Open at Login**.
+
+<details>
+<summary>If macOS blocks the first launch</summary>
+
+Check that the archive came from the release page and matches its entry in `SHA256SUMS`.
+If you trust the download, open **System Settings → Privacy & Security** and choose **Open Anyway**.
+
+</details>
+
+<details>
+<summary>Build from source</summary>
+
+Use Xcode 26 or later, or the corresponding Command Line Tools. Run these commands from the repository root.
+The install script replaces any existing copy in `/Applications` and starts the new one.
 
 ```sh
-scripts/install.sh       # builds, installs /Applications/Toolsy.app, restarts it
-scripts/build-mods.sh    # builds the mods in Mods/ into dist/*.toolsymod
+scripts/install.sh
+scripts/build-mods.sh
 ```
 
-Toolsy starts at login (switch it off in its settings). To install a mod, drop its
-`.toolsymod` file on the menu bar icon or the panel, press **+**, or double-click the file.
-To remove one, open its page and choose **Remove mod…**.
+The second command packs and validates the [included mods](Mods) and puts the `.toolsymod`
+files in `dist/`. To build without installing, see [Development](#development).
+
+</details>
 
 ## The dashboard
 
-The panel opens on the name of the Mac, a line with its chip, thermal state and uptime, and a grid
-of tiles, three columns wide. A tile reads like an instrument: a large figure inside a scale that runs
-along the tile's own edge, or over a line that reaches from side to side. Click a tile to unfold its
-details under its row: CPU lists the apps and the system's own processes (such as WindowServer) using
-the most of it, memory the apps holding the most, the battery its cycles and how much it holds next
-to when it was new, and the memory detail can also free up memory (below).
+Click a tile to open its details below the row. **CPU** shows the busiest apps and system
+processes. **Memory** ranks apps by RAM use. **Battery** shows cycle count and capacity.
+You can also track network traffic, free space, GPU and disk activity.
 
-**Customise** (the grid button, or a tile's context menu) shows the same page with its tiles loose.
-Under **Arrangement** you drag any tile where you want it, the widgets on the dashboard and the mods
-anywhere (see [Your mods](#your-mods)); click one for its options or remove it with the badge on its
-corner, and add widgets from the list underneath. A tile is small, medium or wide (one, two or three
-columns), or tall or large (one or two columns and two rows). A chart is an area, a line or bars; a
-gauge runs along the edge, lies under the figure as a scale, fills the tile up or is a round dial; the
-CPU and the GPU can be drawn both ways. Under **Look** you choose, for all tiles at once, the face of
-the figures (extended, plain, rounded, mono or serif), the style of the gauges and the finish of the
-mods' tiles, and whether the header names the Mac.
+Choose **Customise** with the button at the top of the dashboard or by right-clicking a tile.
 
-The built-in widgets are CPU, Memory, Battery (on a Mac with one), Network, Storage, GPU and Disk
-Activity. The dashboard measures only the widgets on it, and only while the panel is open.
+- **Arrangement** lets you drag a timer next to the CPU chart, give a graph a full row or add a
+  widget from the list. Click any tile to change its size and style.
+- **Look** changes the figures, gauges and mod tiles together. Try a dial, a scale or a gauge
+  around the edge of each tile. Turn off **Device Info** to hide the Mac model, chip, thermal
+  state and uptime.
 
-Mods can add widgets of their own. A mod's widgets are placed on the dashboard when the mod is
-installed for the first time; afterwards you switch each one on or off on the mod's page or in the
-list of Customise. A mod's widget unfolds the quick controls the mod gives it, or opens the mod's page;
-its context menu opens the mod or turns it on or off.
+Add pages with **+** and name them. The page **Tools** is there from the start, and a ready-made set fills a new one.
 
-## Freeing up memory
+Dashboard sampling stops when you close the panel. Mods, alerts, Overload Protection, clipboard history, a clean-up
+in progress and update checks can still run in the background.
 
-The memory detail has a **Free Up Memory** button. It flushes the disk cache and then puts the Mac
-under brief, mild memory pressure for three seconds, which is how macOS itself asks every app to
-return memory it can do without. It closes nothing and never uses the level at which apps may drop
-work in use. Afterwards it says how much memory the apps gave back, measured a second later as the
-fall of Memory used, and how far the file cache shrank. That cache is memory macOS hands out the
-moment anything needs it, so clearing it gains nothing by itself, and the Mac reads those files from
-disk again. It needs Toolsy's administrator helper: the first time, Toolsy asks whether to install
-it, and macOS asks for your password once.
+## Tools
+
+- **Clipboard** keeps what you copy once you turn it on: text, links, colours, pictures and files. Search it, pin what
+  you need, save templates, copy several entries at once or paste them one after the other. The quick list opens at the
+  pointer over any app. Pause the history for a while or leave an app out of it. Copies from password managers are never
+  kept, and everything stays on your Mac.
+- **Shelf** holds files on their way from one place to another. Drop them on the menu bar icon, then drag them out
+  together, share, compress or convert them.
+- **Notes** takes a thought or a checklist without opening another app.
+- **Network** measures your speed, shows your addresses, the programs listening on ports and the charge of your devices.
+- **Tiles that act**: volume and microphone, Dark Mode, Night Shift, a screenshot, text from the screen, the colour picker, the
+  lock, ejecting disks, clocks of other cities, your apps, sites and shortcuts.
+
+Press **⌘K** to find a page, an app, a note or a copy, and to work out a sum. The button in the bottom right corner opens
+Toolsy in a window. Set global keys in **Settings → Shortcuts**, and choose there which readings stay in the menu bar.
 
 ## Optimising the Mac
 
-The gauge button at the top of the dashboard, or **Optimise…** in the menu bar icon's menu, opens a
-page that says in words how the Mac is doing, shows the processor, memory and startup disk, and
-lists what would help. There is no score, and nothing is offered that does not help: each
-suggestion comes with its numbers, what it costs and the one button that does it.
+Click the headline above the dashboard or the gauge in the bar at the bottom, or right-click the
+menu bar icon and choose **Optimise…**.
+Toolsy shows what’s keeping your Mac busy and suggests actions based on current readings.
 
-- **Apps not used for a while** that hold memory, to quit together or one by one. Never one that
-  plays sound, keeps the display on or is working.
-- **Programs left running** although what started them has ended, such as development servers of a
-  Terminal window that was closed: which folder they run in, since when and how much they hold, to
-  stop one or all.
-- **A program working hard in the background**, to slow down.
-- **Memory is short**, with what holds the most, and **the startup disk is nearly full**, with the
-  way to Clean Up.
+- **Processes** lets you search by name and sort by CPU, memory or energy use. You can quit an
+  idle app, stop a leftover development server or slow down a background job while it finishes.
+- **Clean Up** finds caches, Xcode build data, test browsers, downloaded models and old logs.
+  See what you’ll need to rebuild or download again before you confirm. Toolsy skips files
+  in use and measures how much space you freed. **Apps** removes a program with the files it left behind and
+  **Large Files** finds what takes the most room. Both go to the Trash and can be undone.
 
-**Processes** lists every app and program by CPU, memory or energy (in watts, where the Mac tells
-it), and searches them. Programs are grouped and named after what they run: “vite · node ×3” rather
-than three rows called node. Click one to see what it is, and to slow it down, quit or stop it, or
-reopen an app that has grown too large. What belongs to macOS or runs as another user is listed
-too, as it is what uses the CPU, and left alone.
+<details>
+<summary>Slow Down and Overload Protection</summary>
 
-**Slow Down** gives a program the lowest priority: on Apple silicon it runs on the efficiency
-cores, and its disk access waits for everybody else's. It goes on working, only slower, without
-heating the Mac or holding up what you do. **Full Speed**, switching to the app, or quitting Toolsy
-brings it back; if Toolsy ever crashes, its next start does. Only what the program runs as root,
-through `sudo`, is out of Toolsy's reach and stays slow until it ends.
+**Slow Down** lowers a program’s priority for CPU, disk and network access. On Apple silicon,
+it runs on the efficiency cores. The job keeps running and may take longer. Choose **Full Speed**,
+switch to the app or quit Toolsy to restore its priority. After a crash, Toolsy restores it on
+the next launch. A child process running as root can stay at low priority until it exits.
 
-**Overload Protection**, off until you switch it on, does that by itself. When far more work is
-waiting than the processor can do, it slows down the programs that ask for the most, never the app
-you are using or have just used, one that plays sound or keeps the display on, or one you told it
-to leave alone, and brings them back once there is room. It says so once, with a notification.
-Programs that run at a low priority already give way by themselves, so it does not count them.
-While nothing is wrong it reads two numbers every ten seconds and nothing else. A command in a
-Terminal window is a program of its own, not a part of Terminal: tell Toolsy to leave it alone if
-you wait for it.
+**Overload Protection** is off by default. When the CPU queue gets too long, it temporarily slows
+heavy background programs and restores them as the queue clears. It skips apps you’re using or
+just used, programs playing audio or keeping the display awake, and anything you’ve excluded.
+To protect a long-running command, exclude the command itself. Toolsy treats it separately from Terminal.
 
-**Clean Up** finds files you can do without: Xcode's build data, the caches of package managers and
-apps, browsers for tests, downloaded models and old logs. Each line says what removing it costs;
-only what comes back by itself or nobody needs any more is ticked. You choose what goes; what a
-running program is using cannot be chosen. It deletes nothing else and nothing without asking, and
-says afterwards how much more free space the disk really has.
+</details>
 
-## Alerts
+<details>
+<summary>What Free Up Memory does</summary>
 
-Settings has four alerts, each off until you switch it on: memory pressure getting high, the Mac
-getting hot, the battery at 20 % or less while on battery power, and less than 10 GB free on the
-startup disk. Each notifies once when its condition starts and again only after it has cleared. They
-follow the system's own events; only the disk, which reports nothing, is looked at when its alert is
-switched on, on wake and about every half hour. An alert that is off costs nothing.
+In **Memory** or **Optimise**, **Free Up Memory** uses the administrator helper to flush the file
+cache and ask apps to release memory through a three-second memory pressure warning. Apps stay open.
 
-## Updates
+Toolsy reports the drop in memory use separately from the drop in cached files. macOS can already
+reclaim the cache on demand. Clearing it may mean reading those files from disk again.
 
-Toolsy checks for a new version shortly after it starts and then about once a day, says so once
-with a notification, and offers it at the top of the panel and in Settings. **Update and Restart**
-downloads it, checks it, puts it in the place of the running app and opens the new version, which
-says what it was updated from; **What's New** opens the release's page. Put the offer away with its
-cross and the panel offers the next version again; Settings keeps offering this one. Nothing is
-downloaded before you click, and nothing changes until every check has passed:
-
-- the release's archive must carry a signature by Toolsy's release key, whose public half is in the
-  app (`ToolsyUpdatePublicKey` in its Info.plist), over the version, the size and the SHA-256 of
-  exactly that archive;
-- the app in it must be Toolsy in that version, for this Mac and its version of macOS, with an
-  intact code signature, by the same Developer ID team once Toolsy is signed with one;
-- Toolsy waits until no dialog is open, no mod or helper is being installed and no clean-up is
-  removing files, and the new app takes the old one's place in a single rename, so one or the other
-  is there at every moment.
-
-A copy that cannot replace itself (one macOS runs from where it was downloaded, or one in a folder
-you may not change) offers the download instead and says why. The check asks GitHub's API for the
-latest release of this repository and sends nothing about you: an `Accept` header,
-`Toolsy/<version>` as its user agent and a fixed language, without cookies or a cache; downloading
-the update sends the same. Switch off **Check for Updates Automatically** in Settings to stop
-checking, or use **Check Now**. After an update, macOS asks once more for the administrator password
-the next time the helper is needed (see [Administrator access](#administrator-access)).
-
-Settings also has **Copy Diagnostics**: text for a bug report with the versions, this Mac, the mods
-and what they ran lately, never their settings or what they printed.
+</details>
 
 ## Mods
 
-A mod is a folder with a `mod.json` manifest and, optionally, the programs it runs. Toolsy
-renders the manifest natively and starts the programs on demand, in their own processes — a
-mod is never loaded into the app, can be written in any language, and costs nothing while it
-is off.
+A mod adds a tool to the panel. Install one by opening a `.toolsymod` file, dropping it on the
+panel or menu bar icon, or clicking **+**. The round badge switches a mod on or off. Click
+anywhere else on the tile to open its controls.
 
-Mods in this repository:
+<p align="center">
+  <img src="docs/images/focus-timer.webp" width="336"
+       alt="Focus Timer counting down a work session with Pause and Reset controls">
+  <img src="docs/images/keep-awake.webp" width="336"
+       alt="Keep Awake set to one hour with the option to keep the display on">
+</p>
 
-| Mod | What it does |
+| Mod | What you can do |
 | --- | --- |
-| [`Mods/keep-awake`](Mods/keep-awake) | Keeps the Mac awake for a while or until switched off, optionally with the display on. |
-| [`Mods/timer`](Mods/timer) | A focus timer: work and break phases with a notification when each ends. |
-| [`Mods/network-info`](Mods/network-info) | Addresses, router, DNS and Wi-Fi details of the current connection, read locally. |
-| [`Mods/showcase`](Mods/showcase) | A harmless demo of every part of the mod format. |
+| [Focus Timer](Mods/timer) | Set work and break lengths and get notified when each ends. |
+| [Keep Awake](Mods/keep-awake) | Prevent idle sleep for a set time or until switched off. Keep the display on if needed. |
+| [Network Info](Mods/network-info) | Check your address, router, DNS and Wi-Fi details locally. Copy an address in one click. |
+| [Showcase](Mods/showcase) | Try the controls, charts and widgets available to mod authors. |
 
-Each mod's README says what it runs and what it never does. `scripts/build-mods.sh` packs them all.
+**Install only mods you trust.** A mod’s programs can read and change your files and use the network.
+The confirmation shows the signing key’s fingerprint for signed packages and lists any commands that
+will run as administrator. Toolsy warns if an update changes the named author, changes the signing key
+or drops a previous signature.
 
-Installing asks first, and the confirmation says what matters: every mod runs its own programs with
-your permissions, so it can open and change your files and use the network; which commands run as
-root, for a mod that has them; and who signed the package. An author can sign packages with a key
-of their own, and Toolsy remembers which key signed each installed mod: an update signed by another
-key, or not signed at all, comes with a warning that it may not be from the same author, as does an
-update that names another author.
+<details>
+<summary>Arrange mods and pin controls to the menu bar</summary>
 
-### Your mods
+Right-click Toolsy’s menu bar icon to reset a timer or change how long your Mac stays awake.
+For a countdown beside the icon, select the timer tile in **Customise** and choose
+**In the Menu Bar → Icon and Value**. The countdown stays current while the mod is on,
+even with the panel closed.
 
-The mods are tiles in a grid like the dashboard's, a bento box you arrange yourself. The round badge of
-a mod is its switch: a click turns the mod on or off, and while it is on the badge is a lamp that lights
-the tile in the mod's colour; one that is off keeps its icon, unlit. A square badge marks a mod without a
-switch. A click anywhere else on a tile opens the mod's page.
+- Drag tiles onto the dashboard or into a **New Group**. Each group can appear above or below the
+  widgets as a **Grid**, a **List** or **Icons**. Deleting a group keeps its mods.
+- Open **Appearance** to change a mod’s name, icon, colour and finish. Choose which controls and
+  readings appear on the tile. Larger tiles can show a chart or gauge.
+- Click the eye to hide a mod without stopping it. Find it again under **Hidden**. To uninstall it,
+  open its page and choose **Remove Mod…**.
 
-A mod can put a few **quick controls** on its tile: buttons, toggles and pickers for what you do with it
-most, such as resetting the timer, copying the address or choosing how long to keep the Mac awake. A
-medium tile shows two of them along its bottom and a wide one four, or one alone at its end; where their
-texts do not all fit, buttons and then toggles show their symbol alone. A small tile shows a button with
-an icon in its corner. A tall or large tile also shows a value the mod measures, with its chart or gauge.
-A mod starts as a small tile when it has no quick control or only such a button, and as a medium tile
-otherwise.
+Toolsy adds a mod’s widgets on first install. Manage them in **Customise** or on the mod’s page.
 
-**Where a mod is** you decide by dragging its tile in Customise: into another place of its list, into
-one of your groups, or onto the dashboard among the widgets.
+</details>
 
-- **New Group** makes a list with a name of your own. Each list, and the one of the mods in no group, is
-  a **Grid** of tiles, a **List** of rows or **Icons**, four badges to a row, and stands above or below
-  the widgets. Deleting a group keeps its mods.
-- The eye on the corner of a tile hides a mod you rarely open. It keeps working and keeps its widgets,
-  and waits in **Hidden** at the end of the list.
-- **In the Menu Bar**, among a tile's options, shows the mod's icon beside Toolsy's, with its value if you
-  like: a timer's time left, a VPN's latency. A value there stays fresh with the panel closed, so its mod
-  reads it as often as it does with the panel open, while the mod is on.
+<details>
+<summary>Administrator access</summary>
 
-**How a mod looks** is set on its **Appearance** page, from its tile's options, its context menu or its
-page, with a live preview:
+Installing a mod with administrator commands authorises those commands to run as root without
+further prompts. The first time a mod or **Free Up Memory** needs the helper, macOS asks for
+your administrator password.
 
-- **Look**: a name, a colour (one of the palette, any point of the spectrum or a hex value) and an icon
-  (one of those offered or any SF Symbol by its name). They apply wherever Toolsy shows the mod, and
-  each falls back to the mod's own, which **Use the Mod's Own Look** brings back. The mod's page then
-  names it as its author did under your name.
-- **Tile**: a finish, **Quiet** (lit only while the mod is on), **Tinted**, **Solid** or **Outline**,
-  which wins over the one of all tiles; its size; and what it shows: the status, the quick controls, and
-  which value, drawn how.
-- **Place**: the same places as above, without dragging.
+The helper starts on demand and exits when idle. It accepts requests only from the build of Toolsy
+that installed it and runs only the copy of the mod it stored at installation. If the mod’s files
+change, reinstall it from its package to restore administrator access.
 
-A right click on the menu bar icon lists the mods that have a switch or quick controls, but the hidden
-ones, ticked while on: one click switches a mod that has only its switch, and a mod with quick controls
-has a submenu with its switch, its quick controls and a way to its page. Nothing of this needs the panel
-open.
+After updating or rebuilding Toolsy, authorise the helper again when prompted. You can remove it
+in **Settings** without a password. See [Privileged execution](docs/ARCHITECTURE.md#privileged-execution)
+for the design and threat model.
+
+</details>
 
 ## Writing mods
 
-`toolsy-mod` writes, checks, runs and packs mods without the app. It ships inside Toolsy:
+A mod is a folder with a `mod.json` manifest and any programs it calls. Define controls, charts
+and widgets in the manifest. Toolsy renders them natively and runs commands in separate
+processes, so you can use any language.
+
+Use the `toolsy-mod` command bundled with Toolsy to build a battery widget. In a new folder,
+create the mod, preview it with a reading from your Mac and pack it for installation.
 
 ```sh
 alias toolsy-mod=/Applications/Toolsy.app/Contents/Helpers/toolsy-mod
-toolsy-mod new my-mod --template widget     # a working mod to start from: basic, switch, service, widget
-toolsy-mod validate my-mod                  # the checks installing runs, and likely mistakes
-toolsy-mod run my-mod read                  # one command, run exactly as Toolsy runs it
-toolsy-mod preview my-mod                   # what the quick controls, page and widgets show for a state
-toolsy-mod pack my-mod -o my-mod.toolsymod
-toolsy-mod keygen author.key                # once: a key to sign your mods; keep it private
-toolsy-mod pack my-mod --sign author.key    # a signed package
+toolsy-mod new my-mod --template widget
+toolsy-mod validate my-mod
+reading=$(toolsy-mod run my-mod read --json | /usr/bin/jq -ce '.output.patch')
+toolsy-mod preview my-mod --state "$reading"
+toolsy-mod pack my-mod
 ```
 
-**Developer mode**, a switch in Toolsy's settings, helps while you work on an installed mod: Toolsy
-reloads a mod when its `mod.json` changes and restarts its service when its other files change, and
-each mod's page ends with a Reload button, its folder and its recent runs with their errors.
+Open `my-mod.toolsymod` to install it. Turn on **Settings → Developer Mode** to reload the installed
+mod when its manifest changes and restart its service when other files change. The mod’s page shows
+its folder, a **Reload** button and recent runs with any errors.
 
-Two documents describe mods:
+- [Mod format](docs/MOD_FORMAT.md) covers the `basic`, `switch`, `service` and `widget` templates,
+  controls, events and command protocol.
+- [Authoring guide for AI](docs/MOD_AUTHORING_FOR_AI.md) is a self-contained specification.
+  Give it to a model with a description of the mod you want. It includes steps to build,
+  test and package the mod.
 
-- [docs/MOD_FORMAT.md](docs/MOD_FORMAT.md) — the format, for people.
-- [docs/MOD_AUTHORING_FOR_AI.md](docs/MOD_AUTHORING_FOR_AI.md) — a self-contained specification for
-  AI models that write mods. Give it to the model together with a sentence describing the mod you
-  want; it tells the model how to choose the mod's shape (and which actions deserve quick controls),
-  write it from a template, check every command with `toolsy-mod`, and hand you the files, the packed
-  mod and what it runs. If the model cannot run commands, it gives you the exact `toolsy-mod` commands
-  to run and asks for their output.
+<details>
+<summary>Sign a mod for distribution</summary>
 
-## Administrator access
+Create a private key once, outside the mod folder. Back it up and use the same key for updates.
 
-Some mods must act as root. The first time you install one, Toolsy installs a small helper;
-that is the only time macOS asks for an administrator password. Installing such a mod is what
-allows it: the confirmation lists the commands that will run as root, and from then on the mod
-works without prompts. Freeing up memory uses the same helper.
+```sh
+toolsy-mod keygen author.key
+toolsy-mod pack my-mod --sign author.key
+```
 
-The helper starts on demand and exits when idle. It accepts requests only from the build of
-Toolsy it was installed by, and it runs only the copy of a mod it stored when you installed it.
-If the files of an installed mod are changed later, its root commands stop until you install
-it again from its file. After Toolsy itself is updated or rebuilt the helper has to be
-authorised once more. Remove the helper from Toolsy's settings; that needs no password. The
-design and its threat model are described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+</details>
 
-## Where things are
+## Settings and updates
+
+Toolsy checks GitHub shortly after launch and about once a day. Select **What’s New** to read the
+release notes or **Update and Restart** to download and install the update. Dismiss the banner
+to skip this version on the dashboard. The update stays available in **Settings**.
+
+<details>
+<summary>Alerts for memory, heat, battery and disk space</summary>
+
+In **Settings**, choose when to get notified. The four alerts cover high memory pressure, a hot
+Mac, 20% battery or less while unplugged, and less than 10 GB free on the startup disk.
+
+All are off by default. Each fires once until the condition clears. Toolsy listens for system events
+and checks disk space when you enable its alert, on wake and about every 30 minutes.
+
+</details>
+
+<details>
+<summary>Update checks, verification and diagnostics</summary>
+
+In **Settings**, turn off **Auto-check for updates** or choose **Check for updates**. The request
+uses `Toolsy/<version>` as its user agent and a fixed language, with no cookies or cache.
+
+Before replacing the app, Toolsy verifies the release signature, archive size and SHA-256,
+then checks the app’s identity, version, code signature and compatibility with your Mac.
+It waits for operations such as mod installation and file removal to finish. If Toolsy cannot
+replace itself, **Download Update** opens the release page. See [Updating Toolsy](docs/ARCHITECTURE.md#updating-toolsy)
+for the full sequence.
+
+**Copy Diagnostics** includes version numbers, Mac details, installed mods and recent commands.
+It excludes mod settings and command output.
+
+</details>
+
+<details>
+<summary>Files on disk and uninstall instructions</summary>
+
+Toolsy keeps your files in `~/Library/Application Support/Toolsy/`. Two files store your layout.
+`Dashboard.json` holds the widgets, tile positions, figures and gauges. `ModPreferences.json`
+holds your groups, menu bar items, hidden mods and tile styles.
 
 | Path | Contents |
 | --- | --- |
-| `~/Library/Application Support/Toolsy/Mods/` | Installed mods, one folder each |
-| `~/Library/Application Support/Toolsy/State/` | Each mod's settings and switch position |
-| `~/Library/Application Support/Toolsy/Data/` | Each mod's own files |
-| `~/Library/Application Support/Toolsy/Run/` | The running service of each mod, so a crash leaves none behind |
-| `~/Library/Application Support/Toolsy/Signers/` | The key that signed each installed mod, for mods that came signed |
-| `~/Library/Application Support/Toolsy/Dashboard.json` | The dashboard's widgets, the mods' tiles among them, their order and options, and the face of the figures and the style of the gauges |
-| `~/Library/Application Support/Toolsy/ModPreferences.json` | The order of the mods, the hidden ones and those in the menu bar, your groups, the style and place of each list, the size, finish, parts and value of each tile, and the names, colours and icons you gave them |
-| `~/Library/Application Support/Toolsy/Settings.json` | The alerts switched on, overload protection and the programs it leaves alone, whether to check for updates and the version that ran last |
-| `~/Library/Application Support/Toolsy/Slowed.json` | The programs slowed down now, so that a crash leaves none of them slow; there only while there are any |
-| `~/Library/Application Support/Toolsy/DeveloperMode` | Present while developer mode is on |
-| `/Library/PrivilegedHelperTools/app.toolsy.helper` | The helper (only after administrator access was set up) |
-| `/Library/LaunchDaemons/app.toolsy.helper.plist` | Its launchd job |
-| `/Library/Application Support/Toolsy/` | The copies of mods allowed to run as root |
+| `Mods/` | Installed mods, one folder each |
+| `State/` | Each mod’s settings and switch position |
+| `Data/` | Each mod’s own files |
+| `Run/` | Records of running mod services for crash recovery |
+| `Signers/` | Public keys for installed mods from signed packages |
+| `Settings.json` | Alerts, Overload Protection, its exceptions, menu bar readings, recent commands and update settings |
+| `Shortcuts.json` | Your global keys |
+| `Clipboard/` | The clipboard history and snippets, readable only by you and left out of backups |
+| `Shelf.json`, `Shelf/` | The list of files on the shelf, and the ones that exist only there |
+| `Notes.json` | Your notes |
+| `SpeedTests.json` | The last 30 speed tests |
+| `Subscriptions.json` | Your subscriptions and the payments recorded for them |
+| `Slowed.json` | Programs to restore to full speed after a crash |
+| `DeveloperMode` | Present while Developer Mode is on |
 
-To uninstall: remove the helper in Toolsy's settings, quit Toolsy, then delete
-`/Applications/Toolsy.app` and `~/Library/Application Support/Toolsy`.
+The optional helper lives at `/Library/PrivilegedHelperTools/app.toolsy.helper`. Its launchd job
+is `/Library/LaunchDaemons/app.toolsy.helper.plist`. The helper stores approved copies of mods
+in `/Library/Application Support/Toolsy/`.
+
+To uninstall Toolsy, remove the helper in **Settings** if present, quit the app and delete
+`/Applications/Toolsy.app`. Delete `~/Library/Application Support/Toolsy/` only if you also want
+to remove your mods, settings and saved data.
+
+</details>
 
 ## Development
 
-```
-Package.swift            the app (target Toolsy)
-Sources/Toolsy/          shell, design system, dashboard, system readings, mods UI
-Packages/ToolsyShared/   the contract: mod format, command protocol, process runner
-Packages/ToolsyEngine/   mod runtime and the toolsy-mod tool
-Packages/ToolsyPrivileged/  the root helper, its XPC interface and client
-Mods/                    mods maintained here
-scripts/                 build-app.sh, build-mods.sh, install.sh, release.sh, sign-update.swift,
-                         make-icon.swift
-docs/                    MOD_FORMAT.md, MOD_AUTHORING_FOR_AI.md, ARCHITECTURE.md
-.github/workflows/       ci.yml: what every push and pull request is checked with
-AGENTS.md                the rules for coding agents working on this repository
-```
+Toolsy uses Swift, AppKit and SwiftUI, with Liquid Glass on macOS 26 and later. It has no
+third-party dependencies. Start with the [architecture guide](docs/ARCHITECTURE.md) and
+[repository rules](AGENTS.md).
+
+<details>
+<summary>Source layout and tests</summary>
+
+| Source | Responsibility |
+| --- | --- |
+| [Toolsy](Sources/Toolsy) | Menu bar, dashboard, system readings, optimisation and mod controls |
+| [ToolsyShared](Packages/ToolsyShared) | Manifest format, command protocol and process runner |
+| [ToolsyEngine](Packages/ToolsyEngine) | Mod runtime and `toolsy-mod` |
+| [ToolsyPrivileged](Packages/ToolsyPrivileged) | Administrator helper, XPC interface and client |
+| [Mods](Mods) | Mods maintained in this repository |
+| [Scripts](scripts) | Build, install, release and icon generation |
 
 ```sh
-swift test                                          # app
+swift test --no-parallel
 (cd Packages/ToolsyShared && swift test)
-(cd Packages/ToolsyEngine && swift test)            # also checks the docs and every mod in Mods/
-(cd Packages/ToolsyPrivileged && swift test)
-scripts/build-app.sh --debug                        # build/Toolsy.app
+(cd Packages/ToolsyEngine && swift test)
+(cd Packages/ToolsyPrivileged && swift test --no-parallel)
+scripts/build-app.sh --debug
 ```
 
-`scripts/build-app.sh` builds universal binaries (arm64 and x86_64) and keeps their debug symbols in
-`build/*.dSYM`; `--native` builds a release for this Mac's architecture only, `--debug` builds a debug
-app for this Mac only, and `--app-only` skips the embedded helper and `toolsy-mod`. It signs ad hoc by
-default; set `TOOLSY_SIGN_IDENTITY` to a Developer ID Application identity to sign with it and a
-secure timestamp.
-`scripts/release.sh` makes a release from a commit tagged `vX.Y.Z` whose version Info.plist,
-`ToolsyVersion.swift` and the newest heading of the changelog agree on: it builds and checks the
-app, notarizes and staples it with the notarytool profile `TOOLSY_NOTARY_PROFILE`, packs the mods and
-writes the archive, `SHA256SUMS` and the release notes to `dist/release/`, keeping the debug symbols
-there unpublished; `--publish` creates the GitHub release (`--ad-hoc`, `--skip-notarization` and
-`--allow-beta` exist for trying it out). It also signs the archive for the updater with the release
-key, `~/.config/toolsy/update-signing.key` unless `TOOLSY_UPDATE_KEY` names another file: a key made
-once with `toolsy-mod keygen`, kept out of the repository, whose public half is
-`ToolsyUpdatePublicKey` in `Resources/Info.plist` (`swift scripts/sign-update.swift --public-key
-<key>` prints it). Keep a backup of it: installed copies refuse an update signed with any other key
-and only link to its page. To move to a new key, publish one release signed with the old key whose
-Info.plist names the new one. CI runs the four test suites,
-ShellCheck, `scripts/build-mods.sh`, each mod's `test.sh` and a universal build on macOS 26. The mods'
-`build.sh` pack the same bytes from the same sources. `swift scripts/make-icon.swift` regenerates the
-app icon. Each mod in `Mods/` has a
-`test.sh` that runs its commands as Toolsy does. The engine's tests require every mod there to
-translate all of its text into Russian, with an entry even
-for text that reads the same (`"macOS": "macOS"`). The mod format, the `toolsy-mod` command line and
-the files on disk are contracts: existing mods and saved state must keep working.
+[CI](.github/workflows/ci.yml) runs these tests, ShellCheck, a universal build on macOS 26,
+mod packaging and each mod’s `test.sh` on pushes and pull requests to `main`. The engine tests
+check the mod documentation and validate every mod, including its Russian translations.
 
-The documentation is in English; the app is in English and Russian
-(`Resources/ru.lproj/Localizable.strings`).
+Documentation is in English. App translations live in
+[Localizable.strings](Resources/ru.lproj/Localizable.strings). Each mod provides its own
+`localizations`. Keep the mod format, `toolsy-mod` commands and files on disk compatible with
+existing mods and saved state.
+
+</details>
+
+<details>
+<summary>Build options and releases</summary>
+
+`scripts/build-app.sh` builds a universal `build/Toolsy.app` for arm64 and x86_64 and keeps
+debug symbols in `build/*.dSYM`. Use `--native` for a release build for this Mac, `--debug` for a
+local debug build or `--app-only` to omit the helper and `toolsy-mod`. Signing is ad hoc by default.
+Set `TOOLSY_SIGN_IDENTITY` to a Developer ID Application identity for a secure timestamp.
+
+Run `swift scripts/make-icon.swift` to regenerate the app icon. Each mod’s `build.sh` packs the
+same bytes from the same sources.
+
+[The release script](scripts/release.sh) requires a clean tree and a `vX.Y.Z` tag matching
+`Info.plist`, `ToolsyVersion.swift` and the newest dated entry in the [changelog](CHANGELOG.md).
+It builds and verifies the app, notarises and staples it using `TOOLSY_NOTARY_PROFILE`,
+signs the update archive and packs the mods.
+
+The updater’s public key is `ToolsyUpdatePublicKey` in `Resources/Info.plist`. The release script
+reads its private key from `~/.config/toolsy/update-signing.key` unless `TOOLSY_UPDATE_KEY`
+specifies another file. Keep the key backed up, outside the repository and reserved for real
+releases. The [signing script](scripts/sign-update.swift) refuses a key that does not match
+the public key in the app. Installed copies need an update signed with the key they already trust.
+
+Find the ZIP, its `.sig` file, mods, `SHA256SUMS`, release notes and debug symbols in
+`dist/release/`. Use `--publish` to create the GitHub release. The debug symbols stay local.
+The `--ad-hoc`, `--skip-notarization` and `--allow-beta` flags do not skip the update key check.
+
+</details>
 
 ## License and security
 
