@@ -5,6 +5,60 @@ All notable changes to Toolsy are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0] - 2027-01-02
+
+Tools for the small things of the day, pages for the dashboard, and a window with room for all of it.
+
+### Tools
+
+- **Clipboard** keeps what you copy, once you turn it on: text, links, colours, pictures and files. Search
+  it, pin entries, save snippets, copy several at once or paste them one after the other. A quick list opens
+  at the pointer over any app. Pause the history or leave an app out of it. Copies from password
+  managers are never read, and the history stays on your Mac, out of backups.
+- **Shelf** holds files on their way from one place to another. Drop them on the menu bar icon, then drag
+  them out together, share, compress or convert them, read the text in a picture or combine them into a PDF.
+- **Notes** takes a thought or a checklist.
+- **Network** measures your speed with macOS's own test and shows your addresses, the programs listening on
+  ports and the charge of your headphones, keyboard and mouse.
+- Tiles that act: volume and microphone, Dark Mode, Night Shift, a screenshot, text from the screen, the
+  colour picker, the lock, the screen saver, ejecting disks, clocks of other cities, and your apps, sites
+  and shortcuts.
+
+### Dashboard and window
+
+- Up to six pages, each with a name and a symbol. The page **Tools** is there from the start, also on a
+  dashboard you arranged, and ready-made sets fill a new one.
+- A bar at the bottom of the panel leads to the dashboard, Mac Health, Processes and Clean Up.
+- Toolsy also opens in a window, full screen, with all its pages in a sidebar.
+- **⌘K** finds a page, an app, a note or a copy, and works out a sum.
+- Global keys of your own, in **Settings → Shortcuts**. None is set until you want one.
+- CPU, memory, network and battery can stay in the menu bar, with Toolsy's icon or without it.
+- A tile is resized by its corner in Customise, and the catalogue of tiles has a search and categories.
+- The standard look is plainer: simple figures, and gauges drawn as a bar. The looks of 1.3.0 are still in
+  **Look**, and so is the switch for the new line that says how the Mac is doing.
+
+### Cleaning up and protection
+
+- **Apps** removes a program with the files it left behind, and **Large Files** finds what takes the most
+  room. Both only move to the Trash, and both can be undone. Apple's apps stay, and data is offered only for
+  an app whose signature proves whose it is.
+- **Clean Up** groups what it found by kind, and chooses what it recommends, everything or nothing at once.
+- **Antivirus** scans files with ClamAV, if you have installed it, when you ask for it. It leaves every file
+  in place. It also shows whether Gatekeeper, System Integrity Protection and FileVault are on.
+
+### Subscriptions
+
+- **Subscriptions** keeps what you pay for regularly: a calendar of payments, the total of a month by
+  currency, and a reminder before a payment if you want one.
+
+### Fixes
+
+- Checking an update's signature no longer holds up other work of the app.
+- Compiles with Xcode 26 again, as well as with Xcode 27.
+
+Going back to 1.3.0: the dashboard shows its first page there without the tiles of the tools, and the
+clipboard, the shelf, notes and subscriptions stay on disk unused.
+
 ## [1.3.0] - 2026-12-26
 
 A new look with much more of it yours to choose, and pages that help the Mac when it is busy, short of
